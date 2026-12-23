@@ -9,7 +9,7 @@ scripts/test-login
 
 The Rust tests refuse remote login and simulator addresses, malformed responses, duplicate fields and server-directed handoffs. Plain HTTP must never prompt or retry a challenge. Check [local chat](chat.md) separately for a full OpenSimulator session.
 
-The CLI and the Rust test binary must also run inside the pinned OpenSimulator image. After changing TLS or other native dependencies, run `scripts/test-chat` on Linux. A pass on the host alone can miss a newer C library requirement in either binary.
+The CLI and the Rust test binary must also run inside the pinned OpenSimulator image. After changing TLS or other native dependencies, run `scripts/test-chat` on Linux. A pass on the host alone can miss a newer C library requirement in either binary. On x86-64 and ARM64 GNU/Linux, [Cargo defaults](../../../../.cargo/config.toml) build bundled OpenSSL with GNU C17. C23 conversions can require glibc 2.38, newer than the Bookworm region. If a binary fails to start, inspect its required symbols with `readelf --dyn-syms --wide` and check for overriding target-specific C flags.
 
 The script drives the CLI on loopback. It generates temporary keys and certificates and sets `SSL_CERT_FILE` only for the child process. Leave the system trust store alone. The nine original cases cover the ordinary local login path.
 

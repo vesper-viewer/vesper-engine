@@ -1,0 +1,4 @@
+[env]
+# C23 conversions require glibc 2.38. The Bookworm region runs glibc 2.36.
+CFLAGS_x86_64_unknown_linux_gnu = "-std=gnu17"
+CFLAGS_aarch64_unknown_linux_gnu = "-std=gnu17"
