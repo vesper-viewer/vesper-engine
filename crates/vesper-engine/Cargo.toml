@@ -14,9 +14,7 @@ workspace = true
 md5 = "0.8"
 mio = { version = "1", features = ["net", "os-poll"] }
 roxmltree = "0.21"
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
-rustls-native-certs = "0.8"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "vendored"] }
 uuid = "1"
 vesper-proto = { path = "../vesper-proto" }
 

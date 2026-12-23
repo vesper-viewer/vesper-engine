@@ -9,6 +9,8 @@ scripts/test-login
 
 The Rust tests refuse remote login and simulator addresses, malformed responses, duplicate fields and server-directed handoffs. Plain HTTP must never prompt or retry a challenge. Check [local chat](chat.md) separately for a full OpenSimulator session.
 
+The CLI and the Rust test binary must also run inside the pinned OpenSimulator image. After changing TLS or other native dependencies, run `scripts/test-chat` on Linux. A pass on the host alone can miss a newer C library requirement in either binary.
+
 The script drives the CLI on loopback. It generates temporary keys and certificates and sets `SSL_CERT_FILE` only for the child process. Leave the system trust store alone. Expect nine passes.
 
 - An untrusted certificate and a trusted certificate for the wrong IP each fail before the client sends the login body.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{collections::HashMap, net::SocketAddrV4};
-use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use uuid::Uuid;
 use vesper_proto::{AgentData, SessionPass};
 
@@ -83,19 +83,9 @@ pub(crate) fn request(
     match scheme {
         "http" => {}
         "https" => {
-            let roots = rustls_native_certs::load_native_certs();
-            if roots.certs.is_empty() {
-                return Err(LoginError::Request("no trusted roots available".into()));
-            }
-            let certs = roots
-                .certs
-                .iter()
-                .map(|der| Certificate::from_der(der).to_owned());
             let tls = TlsConfig::builder()
-                .unversioned_rustls_crypto_provider(
-                    rustls::crypto::aws_lc_rs::default_provider().into(),
-                )
-                .root_certs(RootCerts::from(certs))
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
                 .build();
             config = config.https_only(true).tls_config(tls);
         }

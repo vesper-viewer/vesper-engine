@@ -48,7 +48,7 @@ Call `log_out` to cancel a login or end a session. A late success queues circuit
 
 ## Development
 
-The TLS dependency needs a C compiler and build tools. Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.
+On Linux the TLS dependency builds OpenSSL from source. Install a C compiler, Make and Perl. Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.
 
 ```sh
 rustup toolchain install --no-self-update
