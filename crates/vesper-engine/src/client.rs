@@ -318,10 +318,29 @@ impl Client {
     #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
     pub(crate) fn enter_supervised(
         &self,
-        grant: Grant,
+        peer: Uuid,
         cancelled: impl Fn() -> bool,
-    ) -> Result<Person, LoginError> {
-        self.enter(Mode::Supervised, cancelled, || Ok(grant))
+        authorize: impl FnOnce() -> Result<Grant, &'static str>,
+    ) -> Result<Person, &'static str> {
+        let mode = Mode::Supervised;
+        let transport = open_socket(mode.bind_address())
+            .map_err(|_| "Could not prepare the simulator connection. Nothing sent.")?;
+        let grant = authorize()?;
+        if transport
+            .socket
+            .connect(SocketAddr::V4(grant.simulator))
+            .is_err()
+        {
+            drop(transport);
+            return Err(if crate::logout::immediate_logout(grant).unwrap_or(false) {
+                "Could not enter the region. Logout confirmed."
+            } else {
+                "Login accepted. Logout unconfirmed. Check account status before any further attempt."
+            });
+        }
+        let cancelled = cancelled() || peer.as_bytes() == &grant.pass.agent.agent_id;
+        lock(&self.state).session.start_login().expect("new client");
+        Ok(self.activate(mode, grant, transport, cancelled))
     }
 
     fn enter(
@@ -334,16 +353,30 @@ impl Client {
             .session
             .start_login()
             .map_err(|_| LoginError::Busy)?;
-        let connected = connect(mode, request);
-        let cancelled = cancelled();
-        let mut state = lock(&self.state);
-        let (grant, socket, poll, waker) = match connected {
-            Ok(connected) => connected,
+        match connect(mode, request) {
+            Ok((grant, transport)) => Ok(self.activate(mode, grant, transport, cancelled())),
             Err(error) => {
-                state.session.login_failed().expect("login was started");
-                return Err(error);
+                lock(&self.state)
+                    .session
+                    .login_failed()
+                    .expect("login was started");
+                Err(error)
             }
-        };
+        }
+    }
+
+    fn activate(
+        &self,
+        mode: Mode,
+        grant: Grant,
+        Transport {
+            socket,
+            poll,
+            waker,
+        }: Transport,
+        cancelled: bool,
+    ) -> Person {
+        let mut state = lock(&self.state);
         let person = Person {
             id: Uuid::from_bytes(grant.pass.agent.agent_id),
             name: grant.name,
@@ -360,14 +393,17 @@ impl Client {
         if cancelled {
             state.session.log_out(clock::now());
         }
-        state
-            .session
-            .login_succeeded(grant.pass, clock::now())
-            .expect("login was started");
+        let now = clock::now();
+        if mode == Mode::Local {
+            state.session.login_succeeded(grant.pass, now)
+        } else {
+            state.session.login_succeeded_with_cleanup(grant.pass, now)
+        }
+        .expect("login was started");
         state.flush();
         let shared = Arc::clone(&self.state);
         thread::spawn(move || run(&shared, poll));
-        Ok(person)
+        person
     }
 
     /// Sends text once. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`] with this ID
@@ -519,16 +555,23 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().expect("client lock poisoned")
 }
 
+struct Transport {
+    socket: UdpSocket,
+    poll: Poll,
+    waker: Waker,
+}
+
 fn connect(
     mode: Mode,
     request: impl FnOnce() -> Result<Grant, LoginError>,
-) -> Result<(Grant, UdpSocket, Poll, Waker), LoginError> {
-    let (socket, poll, waker) = open_socket(mode.bind_address()).map_err(LoginError::Socket)?;
+) -> Result<(Grant, Transport), LoginError> {
+    let transport = open_socket(mode.bind_address()).map_err(LoginError::Socket)?;
     let grant = request()?;
-    socket
+    transport
+        .socket
         .connect(SocketAddr::V4(grant.simulator))
         .map_err(LoginError::Socket)?;
-    Ok((grant, socket, poll, waker))
+    Ok((grant, transport))
 }
 
 // Profile replies identify the two avatars but carry no session ID. Keep a retired
@@ -562,13 +605,17 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
     }
 }
 
-fn open_socket(bind: Ipv4Addr) -> io::Result<(UdpSocket, Poll, Waker)> {
+fn open_socket(bind: Ipv4Addr) -> io::Result<Transport> {
     let poll = Poll::new()?;
     let mut socket = fresh_socket(|| UdpSocket::bind((bind, 0).into()))?;
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Waker::new(poll.registry(), Token(1))?;
-    Ok((socket, poll, waker))
+    Ok(Transport {
+        socket,
+        poll,
+        waker,
+    })
 }
 
 fn run(state: &Mutex<State>, mut poll: Poll) {
@@ -885,7 +932,11 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         session_id: [2; 16],
     };
     let region = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let (socket, _poll, waker) = open_socket(Ipv4Addr::LOCALHOST).unwrap();
+    let Transport {
+        socket,
+        poll: _poll,
+        waker,
+    } = open_socket(Ipv4Addr::LOCALHOST).unwrap();
     socket.connect(region.local_addr().unwrap()).unwrap();
     let mut state = lock(&client.state);
     state.link = Some(Link {

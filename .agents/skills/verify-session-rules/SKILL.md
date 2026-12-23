@@ -22,7 +22,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib session::tests::model -- --nocapture
 ```
 
-Expect five passing tests. Each prints how many states it explored. The searches use the available cores.
+Expect six passing tests. Each prints how many states it explored. The searches use the available cores.
 
 [Stateright](https://github.com/stateright/stateright) explores every order of steps. It calls the real `Session` and the real packet codec, so there is no second description of the rules to keep in step. The simulator is [scripted](../../../crates/vesper-proto/src/session/tests/simulator.rs) to follow OpenSimulator.
 
@@ -33,6 +33,7 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 | Test | Steps in any order | Deliveries | Time limit |
 | --- | --- | --- | --- |
 | `sends_survive_loss_repeats_and_reordering` | Two identical chats from the viewer | 2 | 5 s |
+| `failed_chat_entry_keeps_the_grant_until_logout` | One chat login with missing or late replies. A failed entry must request logout and cannot activate on late admission. | 1 | 9 s |
 | `single_send_settles_without_retransmission` | One viewer chat with retries disabled, logout and circuit closure. Count actual transmissions before network duplication. | 2 | 10 s |
 | `incoming_chat_survives_loss_repeats_and_reordering` | Two identical chats from the region and two resends | 2 | 1 s |
 | `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
@@ -71,6 +72,7 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Send the logout request without waiting for pending sends | Logout is sent only after every send settles |
 | Omit movement completion when cancelling an opening circuit | Cancelled sessions send movement for presence cleanup |
 | Wait for the circuit acknowledgement on a cancelled login | A late success requests logout immediately |
+| Close an unreachable chat entry without requesting logout | A failed chat entry requests logout before closing |
 | Treat a circuit close as a successful logout | Only a matching reply confirms logout |
 | Increase the reply wait to six seconds | The reply wait lasts at most five seconds |
 | Let a cancelled login answer a challenge | Only a pending, uncancelled login can answer a challenge |
@@ -81,4 +83,4 @@ After you change the model, break the code in a scratch copy and confirm that th
 
 ## Keep it current
 
-The five searches cover circuit ownership, delivery and logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Record the tested revision with the results.
+The six searches cover circuit ownership, delivery and logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Record the tested revision with the results.

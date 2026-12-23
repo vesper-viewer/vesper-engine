@@ -151,8 +151,8 @@ impl Chat {
                 Ok(Event::Active { .. }) => break,
                 Ok(event) => {
                     self.show(event)?;
-                    if self.closed.is_some() {
-                        return Ok(());
+                    if self.closed.is_some() && !cancelled() {
+                        return Err(io::Error::other("Chat never became active."));
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => continue,

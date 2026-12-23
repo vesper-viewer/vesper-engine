@@ -14,7 +14,7 @@ scripts/test-chat-rehearsal
 scripts/test-chat-rehearsal --opensim
 ```
 
-The default build, the immediate sign-out feature alone and the rehearsal feature alone must each refuse to build this target. The [login tests](login.md) cover HTTPS trust and routing with synthetic inputs. The engine tests exercise cancellation and self-selection using a synthetic grant and a loopback socket. The session model checks that losing the acknowledgement never retransmits a supervised message and that pending sends resolve before logout. Use the [rehearsal](chat-rehearsal.md) for the shared terminal and two local avatars.
+The default build, the immediate sign-out feature alone and the rehearsal feature alone must each refuse to build this target. The [login tests](login.md) cover HTTPS trust and routing with synthetic inputs. A child process with a low file descriptor limit checks that a socket allocation failure stops the attempt before credentials. The engine tests exercise cancellation and self-selection using a synthetic grant and a loopback socket. The session model checks that losing the acknowledgement never retransmits a supervised message and that pending sends resolve before logout. Use the [rehearsal](chat-rehearsal.md) for the shared terminal and two local avatars.
 
 The consent check runs the shared prompts in a test target with no login step. The rehearsal runs the same draft, confirmation and single-send logic against synthetic HTTPS and UDP peers. Check that a queued line, a bracketed paste and a wrong destination cannot authorize a send. Verify the delayed and missing acknowledgement cases and both receivers in the disposable region. See the [rehearsal results to expect](chat-rehearsal.md#automated-walkthrough).
 

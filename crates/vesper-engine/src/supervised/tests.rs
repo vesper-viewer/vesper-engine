@@ -449,7 +449,7 @@ fn a_cancelled_chat_grant_never_opens_a_chat_window() {
         };
         grant.simulator = local;
         let peer = Uuid::from_bytes([if own_peer { 0x11 } else { 0x33 }; 16]);
-        let (chat, events) = Chat::enter(grant, peer, || fixture.cancelled()).unwrap();
+        let (chat, events) = Chat::enter(|| Ok(grant), peer, || fixture.cancelled()).unwrap();
         assert_eq!(chat.send_im("direct"), Err(SendError::NotActive));
         assert_eq!(chat.send_nearby("public"), Err(SendError::NotActive));
         let mut buf = [0; 4096];
@@ -481,4 +481,42 @@ fn a_cancelled_chat_grant_never_opens_a_chat_window() {
             Event::Closed(CloseReason::LoggedOut)
         );
     }
+}
+
+#[cfg(feature = "supervised-chat")]
+#[test]
+fn socket_failure_precedes_the_authorization_request() {
+    if std::env::var_os("VESPER_TEST_LOW_FDS").is_none() {
+        let status = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 24 && exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "supervised::tests::socket_failure_precedes_the_authorization_request",
+            ])
+            .env("VESPER_TEST_LOW_FDS", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let files: Vec<_> = (0..24)
+        .map_while(|_| std::fs::File::open("/dev/null").ok())
+        .collect();
+    assert!(files.len() < 24);
+    let fixture = Fixture::default();
+    let peer = crate::Uuid::from_bytes([0x33; 16]);
+    let authorize_chat = || {
+        let (mut grant, _) = authorize(&fixture, &fixture, |_, _| Ok(accepted()))?;
+        grant.simulator = "127.0.0.1:9000".parse().unwrap();
+        Ok::<_, &'static str>(grant)
+    };
+    let result = Chat::enter(authorize_chat, peer, || false);
+    drop(files);
+    assert!(result.is_err());
+    assert_eq!(
+        fixture.names.get(),
+        0,
+        "should not ask for credentials if no socket is available"
+    );
 }

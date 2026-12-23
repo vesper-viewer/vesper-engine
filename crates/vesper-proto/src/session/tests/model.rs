@@ -17,7 +17,7 @@ struct Limits {
     start_active: bool,
     logins: u8,
     viewer_chats: usize,
-    send_once: bool,
+    chat_check: bool,
     region_chats: usize,
     region_resends: usize,
     log_out_of_first_login: bool,
@@ -289,8 +289,12 @@ impl Model for Limits {
             Action::LoginSucceeds => {
                 world.seen.login = Login::Online;
                 let pass = pass(world.logins);
-                world.seen.login_result_refused =
-                    world.viewer.login_succeeded(pass, world.now).is_err();
+                world.seen.login_result_refused = if self.chat_check {
+                    world.viewer.login_succeeded_with_cleanup(pass, world.now)
+                } else {
+                    world.viewer.login_succeeded(pass, world.now)
+                }
+                .is_err();
             }
             Action::LoginFails => {
                 world.seen.login_result_refused = world.viewer.login_failed().is_err();
@@ -303,7 +307,7 @@ impl Model for Limits {
             }
             Action::ViewerChats => {
                 let chat = chat_out(world.logins, "ha");
-                let id = if self.send_once {
+                let id = if self.chat_check {
                     world.viewer.send_once(chat, world.now)
                 } else {
                     world.viewer.send(chat, world.now)
@@ -398,6 +402,7 @@ impl Model for Limits {
                 w.seen.active
                     || !(w.seen.greeted && w.seen.moved)
                     || w.seen.log_out_at.is_some()
+                    || w.seen.logout_sent_at.is_some()
                     || w.seen.login != Login::Online
             }),
             Property::always(
@@ -466,11 +471,36 @@ impl Model for Limits {
                 },
             ),
         ];
-        if self.send_once {
+        if self.chat_check {
             properties.push(Property::always(
                 "one datagram per accepted single send",
                 |_, w: &World| w.seen.chat_packets == w.seen.sends.len(),
             ));
+        }
+        if self.chat_check && !self.start_active {
+            properties.extend([
+                Property::always(
+                    "a failed chat entry requests logout before closing",
+                    |_, w: &World| {
+                        w.seen.active || w.seen.closed.is_none() || w.seen.logout_sent_at.is_some()
+                    },
+                ),
+                Property::always(
+                    "late entry replies cannot activate chat after automatic logout",
+                    |_, w: &World| w.seen.logout_sent_at.is_none() || !w.seen.active,
+                ),
+                Property::sometimes(
+                    "a region can confirm cleanup without chat becoming active",
+                    |_, w: &World| !w.seen.active && w.seen.closed == Some(CloseReason::LoggedOut),
+                ),
+                Property::sometimes(
+                    "an unanswered entry and logout finish within nine seconds",
+                    |_, w: &World| {
+                        w.region.agent.is_none()
+                            && w.seen.closed == Some(CloseReason::LogoutUnconfirmed)
+                    },
+                ),
+            ]);
         }
         if self.viewer_chats > 0 {
             properties.extend([
@@ -540,7 +570,7 @@ fn sends_survive_loss_repeats_and_reordering() {
         Limits {
             start_active: true,
             logins: 1,
-            send_once: false,
+            chat_check: false,
             viewer_chats: 2,
             region_chats: 0,
             region_resends: 0,
@@ -559,7 +589,7 @@ fn incoming_chat_survives_loss_repeats_and_reordering() {
         Limits {
             start_active: true,
             logins: 1,
-            send_once: false,
+            chat_check: false,
             viewer_chats: 0,
             region_chats: 2,
             region_resends: 2,
@@ -578,7 +608,7 @@ fn logout_settles_sends_first() {
         Limits {
             start_active: true,
             logins: 1,
-            send_once: false,
+            chat_check: false,
             viewer_chats: 1,
             region_chats: 1,
             region_resends: 0,
@@ -597,7 +627,7 @@ fn logins_never_overlap() {
         Limits {
             start_active: false,
             logins: 2,
-            send_once: false,
+            chat_check: false,
             viewer_chats: 0,
             region_chats: 0,
             region_resends: 0,
@@ -617,13 +647,32 @@ fn single_send_settles_without_retransmission() {
             start_active: true,
             logins: 1,
             viewer_chats: 1,
-            send_once: true,
+            chat_check: true,
             region_chats: 0,
             region_resends: 0,
             log_out_of_first_login: true,
             region_closes: true,
             max_deliveries: 2,
             until: Duration::from_secs(10),
+        },
+    );
+}
+
+#[test]
+fn failed_chat_entry_keeps_the_grant_until_logout() {
+    check(
+        "chat entry",
+        Limits {
+            start_active: false,
+            logins: 1,
+            viewer_chats: 0,
+            chat_check: true,
+            region_chats: 0,
+            region_resends: 0,
+            log_out_of_first_login: false,
+            region_closes: false,
+            max_deliveries: 1,
+            until: Duration::from_secs(9),
         },
     );
 }

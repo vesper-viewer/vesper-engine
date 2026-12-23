@@ -172,6 +172,7 @@ struct Connection {
     circuit_code: u32,
     circuit: Circuit,
     stage: Stage,
+    cleanup_on_entry_failure: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -233,6 +234,25 @@ impl Session {
         pass: SessionPass,
         now: Duration,
     ) -> Result<(), SessionError> {
+        self.open(pass, now, false)
+    }
+
+    /// Like [`Self::login_succeeded`], but request bounded logout if the region
+    /// never acknowledges the circuit or finishes admitting this avatar.
+    pub fn login_succeeded_with_cleanup(
+        &mut self,
+        pass: SessionPass,
+        now: Duration,
+    ) -> Result<(), SessionError> {
+        self.open(pass, now, true)
+    }
+
+    fn open(
+        &mut self,
+        pass: SessionPass,
+        now: Duration,
+        cleanup_on_entry_failure: bool,
+    ) -> Result<(), SessionError> {
         let Phase::LoggingIn { cancelled } = self.phase else {
             return Err(SessionError::NoLogin);
         };
@@ -245,6 +265,7 @@ impl Session {
             circuit_code,
             circuit: Circuit::new(now),
             stage: Stage::Opening { greeted: false },
+            cleanup_on_entry_failure,
         };
         connection.send_control(
             Message::UseCircuitCode {
@@ -366,6 +387,12 @@ impl Session {
             Stage::LoggingOut { deadline, .. } if deadline <= now => {
                 return self.close(CloseReason::LogoutUnconfirmed, true);
             }
+            Stage::Opening { .. } | Stage::Entering { .. }
+                if connection.cleanup_on_entry_failure && connection.timeout() <= now =>
+            {
+                connection.request_logout(now);
+                false
+            }
             _ if connection.timeout() <= now => return self.close(CloseReason::TimedOut, true),
             _ => false,
         };
@@ -383,7 +410,9 @@ impl Session {
             }
         }
         connection.circuit.ping_if_due(now);
-        if unreachable {
+        if unreachable && connection.cleanup_on_entry_failure {
+            connection.request_logout(now);
+        } else if unreachable {
             self.close(CloseReason::Unreachable, true);
         } else {
             connection.finish_if_settled(now);

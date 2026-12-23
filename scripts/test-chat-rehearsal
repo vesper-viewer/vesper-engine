@@ -383,6 +383,25 @@ def attempt(binary, root, tls, server, udp, case):
             app.line("00000000-0000-0000-0000-000000000000")
         else:
             challenge(app, server, tls, udp, case)
+            if case == "stalled entry":
+                data, addr = packet(udp)
+                assert data[6:10] == bytes.fromhex("ffff0003")
+                while data[6:10] == bytes.fromhex("ffff0003"):
+                    data, source = packet(udp)
+                    assert source == addr
+                assert data[6:10] == bytes.fromhex("ffff00f9")
+                request, source = packet(udp)
+                agent = bytes([0x11]) * 16 + bytes([0x22]) * 16
+                assert (
+                    source == addr and request[6:] == bytes.fromhex("ffff00fc") + agent
+                )
+                udp.sendto(
+                    bytes.fromhex("000000001700ffff00fd") + agent + bytes(1), addr
+                )
+                out = app.expect()
+                assert b"Draft>" not in out and b"Chat never became active." in out
+                assert b"Logout confirmed." in out and app.process.wait(5) == 1
+                return
             if case in ("late", "self"):
                 login["immediate_logout"](udp, True)
                 if case == "late":
@@ -428,6 +447,7 @@ def synthetic(binary):
             "bad code",
             "cancel code",
             "late",
+            "stalled entry",
             "self",
             "delayed ack",
             "missing ack",

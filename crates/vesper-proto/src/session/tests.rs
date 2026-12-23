@@ -542,3 +542,37 @@ fn unreadable_datagrams_and_reserved_messages_change_nothing() {
     assert!(world.viewer.send(chat_out(1, "nul\0"), world.now).is_err());
     assert!(world.viewer == before);
 }
+
+#[test]
+fn a_missing_greeting_logs_out_the_avatar_that_completed_movement() {
+    let mut world = World::logging_in();
+    world
+        .viewer
+        .login_succeeded_with_cleanup(pass(1), world.now)
+        .unwrap();
+    let opening = world.take_outgoing();
+    let mut replies = world.give_region(&opening);
+    replies.retain(|bytes| {
+        matches!(
+            Packet::decode(bytes).unwrap().message,
+            Message::PacketAck(_)
+        )
+    });
+    world.give_viewer(&replies);
+    world.deliver_all();
+    assert!(
+        world
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::Message(Message::AgentMovementComplete { .. })))
+    );
+    world.now = 60 * SECOND;
+    world.viewer.tick(world.now);
+    assert!(world.viewer.deadline().is_some_and(|due| due > world.now));
+    world.deliver_all();
+    assert!(
+        world.region.logged_out,
+        "region received no logout after entry timed out"
+    );
+    assert_eq!(world.events(), [Event::Closed(CloseReason::LoggedOut)]);
+}

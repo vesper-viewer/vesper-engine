@@ -14,7 +14,7 @@ scripts/test-chat-rehearsal --opensim
 The first command creates a disposable HTTPS login service, trusted only by the child, and a UDP simulator. It drives the terminal through a pseudo-terminal. Check the following results.
 
 - Declining, entering a nil peer or piping input stops before login. A redirect, handoff, terms request, repeated challenge or remote simulator ends the attempt. The challenge accepts a single six-digit test code, including a leading zero.
-- A grant after cancellation triggers immediate logout. Choosing your own avatar never opens a draft.
+- A grant after cancellation triggers immediate logout. Choosing your own avatar never opens a draft. If the simulator ignores circuit setup, the client requests logout. Even a confirmed logout must leave the failed chat attempt with a nonzero exit status.
 - Messages from strangers, groups and objects and IMs for someone else stay out of the exchange. Control characters in the peer's text are escaped. Queued lines and bracketed pastes of the exact confirmation do not send.
 - Canceling at the preview sends only logout. A pending message is sent once. A late acknowledgement or a missing one must produce a send result before logout. A wrong-session reply cannot confirm logout. Losing the circuit after sending yields an unconfirmed send and an unconfirmed logout.
 

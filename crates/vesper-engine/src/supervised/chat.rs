@@ -25,19 +25,20 @@ impl Chat {
         if peer.is_nil() {
             return Err("Choose a peer before signing in.");
         }
-        let (grant, _) = authorize(&device::Linux, prompts, submit)?;
-        Self::enter(grant, peer, || prompts.cancelled())
+        Self::enter(
+            || authorize(&device::Linux, prompts, submit).map(|(grant, _)| grant),
+            peer,
+            || prompts.cancelled(),
+        )
     }
 
     pub(super) fn enter(
-        grant: Grant,
+        authorize: impl FnOnce() -> Result<Grant, &'static str>,
         peer: Uuid,
         cancelled: impl Fn() -> bool,
     ) -> Result<(Self, Receiver<Event>), &'static str> {
         let (client, events) = Client::new();
-        let me = Uuid::from_bytes(grant.pass.agent.agent_id);
-        client.enter_supervised(grant, || cancelled() || peer == me)
-            .map_err(|_| "Login accepted. Logout unconfirmed. Check account status before any further attempt.")?;
+        let me = client.enter_supervised(peer, cancelled, authorize)?.id;
         Ok((Self { client, peer, me }, events))
     }
 
