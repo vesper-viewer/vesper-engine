@@ -25,3 +25,5 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: scripts/check
       - run: cargo test --workspace --all-features --locked
+      - name: Exchange nearby chat and IMs on OpenSimulator
+        run: scripts/test-chat

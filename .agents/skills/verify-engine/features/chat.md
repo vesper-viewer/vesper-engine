@@ -1,0 +1,22 @@
+# Verify chat
+
+Run from the repository root on native Linux with Python 3, Docker and Compose. Use only disposable accounts. The [region walkthrough](opensim.md) covers isolation and readiness separately.
+
+```sh
+cargo test --locked -p vesper-engine -p vesper-cli
+cargo run --locked --bin vesper -- --help
+scripts/test-chat
+```
+
+The Cargo tests exercise a delayed login and a scripted region over loopback HTTP and UDP. Check that canceling a login sends logout immediately after the circuit code. Two identical sends get distinct IDs. Acknowledging only the second and disconnecting reports the first as unconfirmed before closure. A reply after the logout deadline must leave logout unconfirmed. For profiles, verify that a new selection supersedes the previous request. A reply for a previous selection of a different avatar or a mismatched agent must never fill the selected profile. Sign back in with the same client and request the same avatar. Check that the request ID changes and the previous region cannot supply the result. Within a circuit the protocol cannot distinguish successive replies for the same avatar. The CLI tests cover malformed IM commands and terminal control characters.
+
+The script runs two copies of the built command inside a fresh region with no published ports. Check the transcript for these results.
+
+- Ada enters Welcome Area before Ben signs in. Each speaker keeps the same ID in nearby chat and IMs.
+- Each client sees typing start and stop in both conversations. Each intentional repeat appears twice per client. An extra echo or missing copy fails the check.
+- Each avatar asks for the other’s profile. Verify the returned ID, empty About and Born On date. The unknown avatar must produce an unavailable result.
+- After the region logs that it removed Ben’s capabilities, Ada sees a system reply with Ben’s ID for the undeliverable IM. Malformed commands, oversized text and a wrong password produce errors.
+- For each logout the region must log the request, offline status and removal. OpenSimulator can close the circuit before the reply arrives. A confirmed logout exits successfully. An unconfirmed one must print the warning and exit with failure even when the region removed the avatar.
+- The script runs the otherwise ignored `cancel_in_region` test in the same region. Canceling before the login response must close the session without activating it. The server must process the logout and remove the avatar.
+
+Save the transcript and check that Compose removed the named container and image, including after a failure. The script needs a fresh region for every run.

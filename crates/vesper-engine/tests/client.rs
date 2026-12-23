@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{net::UdpSocket, sync::mpsc::Receiver, thread, time::Duration};
+use tiny_http::{Response, Server};
+use vesper_engine::{
+    Client, CloseReason, Conversation, Credentials, Event, LoginError, Profile, ProfileError,
+    SendError, Uuid,
+};
+use vesper_proto::{AgentData, AvatarProperties, Message, Packet, RegionHandshake};
+
+const WAIT: Duration = Duration::from_secs(5);
+const AGENT: AgentData = AgentData {
+    agent_id: [0x11; 16],
+    session_id: [0x22; 16],
+};
+
+fn credentials() -> Credentials {
+    Credentials {
+        first_name: "A&B".into(),
+        last_name: "Resident".into(),
+        password: "test-only".into(),
+    }
+}
+
+fn login(client: &Client, cancel: bool) -> UdpSocket {
+    let login = Server::http("127.0.0.1:0").unwrap();
+    let region = UdpSocket::bind("127.0.0.1:0").unwrap();
+    region.set_read_timeout(Some(WAIT)).unwrap();
+    let port = region.local_addr().unwrap().port();
+    let url = format!("http://{}/", login.server_addr());
+    thread::scope(|threads| {
+        let attempt = threads.spawn(|| client.log_in(&url, credentials()));
+        let mut request = login.recv_timeout(WAIT).unwrap().unwrap();
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        assert!(body.contains("A&amp;B"));
+        assert!(!body.contains("test-only"));
+        assert!(matches!(
+            client.log_in(&url, credentials()),
+            Err(LoginError::Busy)
+        ));
+        if cancel {
+            client.log_out();
+        }
+        request.respond(Response::from_string(format!(r#"<methodResponse><params><param><value><struct>
+          <member><name>login</name><value>true</value></member>
+          <member><name>agent_id</name><value>11111111-1111-1111-1111-111111111111</value></member>
+          <member><name>session_id</name><value>22222222-2222-2222-2222-222222222222</value></member>
+          <member><name>circuit_code</name><value><i4>-1</i4></value></member>
+          <member><name>sim_ip</name><value>127.0.0.1</value></member>
+          <member><name>sim_port</name><value>{port}</value></member>
+          <member><name>first_name</name><value>"A&amp;B"</value></member>
+          <member><name>last_name</name><value>Resident</value></member>
+        </struct></value></param></params></methodResponse>"#))).unwrap();
+        let person = attempt.join().unwrap().unwrap();
+        assert_eq!(person.id, Uuid::from_bytes(AGENT.agent_id));
+        assert_eq!(person.name, "A&B Resident");
+    });
+    region
+}
+
+fn receive_reliable(region: &UdpSocket) -> Packet {
+    let mut bytes = [0; 4096];
+    loop {
+        let (n, peer) = region.recv_from(&mut bytes).unwrap();
+        region.connect(peer).unwrap();
+        let packet = Packet::decode(&bytes[..n]).unwrap();
+        if packet.reliable {
+            return packet;
+        }
+    }
+}
+
+fn reply(region: &UdpSocket, sequence: u32, message: Message) {
+    region
+        .send(&Packet::new(sequence, message).encode().unwrap())
+        .unwrap();
+}
+
+fn logout_reply(region: &UdpSocket) {
+    reply(
+        region,
+        10,
+        Message::LogoutReply {
+            agent: AGENT,
+            inventory: Vec::new(),
+        },
+    );
+}
+
+#[test]
+fn cancelled_login_opens_and_logs_out_without_waiting_for_an_ack() {
+    let (client, events) = Client::new();
+    let region = login(&client, true);
+    assert_eq!(
+        receive_reliable(&region).message,
+        Message::UseCircuitCode {
+            agent: AGENT,
+            circuit_code: u32::MAX
+        }
+    );
+    assert_eq!(
+        receive_reliable(&region).message,
+        Message::LogoutRequest { agent: AGENT }
+    );
+    logout_reply(&region);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Closed(CloseReason::LoggedOut)
+    );
+}
+
+fn enter() -> (Client, Receiver<Event>, UdpSocket) {
+    let (client, events) = Client::new();
+    let region = enter_region(&client, &events);
+    (client, events, region)
+}
+
+fn enter_region(client: &Client, events: &Receiver<Event>) -> UdpSocket {
+    let region = login(client, false);
+    let open = receive_reliable(&region);
+    reply(&region, 1, Message::PacketAck(vec![open.sequence]));
+    let movement = receive_reliable(&region);
+    reply(&region, 2, Message::PacketAck(vec![movement.sequence]));
+    reply(
+        &region,
+        3,
+        Message::AgentMovementComplete {
+            agent: AGENT,
+            position: [0.; 3],
+            look_at: [0.; 3],
+            region_handle: 1,
+            timestamp: 0,
+            channel_version: "Test".into(),
+        },
+    );
+    reply(
+        &region,
+        4,
+        Message::RegionHandshake(Box::new(RegionHandshake {
+            region_flags: 0,
+            sim_access: 13,
+            sim_name: "Harbor".into(),
+            sim_owner: [0; 16],
+            is_estate_manager: false,
+            water_height: 20.,
+            billable_factor: 1.,
+            cache_id: [0; 16],
+            terrain_base: [[0; 16]; 4],
+            terrain_detail: [[0; 16]; 4],
+            terrain_start_height: [0.; 4],
+            terrain_height_range: [0.; 4],
+            region_id: [0; 16],
+            cpu_class_id: 0,
+            cpu_ratio: 0,
+            colo_name: String::new(),
+            product_sku: String::new(),
+            product_name: String::new(),
+            region_info4: None,
+        })),
+    );
+    let greeting = receive_reliable(&region);
+    reply(&region, 5, Message::PacketAck(vec![greeting.sequence]));
+    let next = || events.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        next(),
+        Event::Active {
+            region: "Harbor".into()
+        }
+    );
+    region
+}
+
+#[test]
+fn accepted_sends_have_individual_outcomes_before_close() {
+    let (client, events, region) = enter();
+    let next = || events.recv_timeout(WAIT).unwrap();
+    let say = |text: &str| client.send(Conversation::Nearby, text);
+    assert_eq!(say("no\0zero"), Err(SendError::InvalidText));
+    assert_eq!(say(&"🌊".repeat(256)), Err(SendError::TooLong));
+    let text = "a".repeat(1023);
+    let first = say(&text).unwrap();
+    let second = say(&text).unwrap();
+    assert_ne!(first, second);
+    let packet = receive_reliable(&region);
+    assert!(matches!(packet.message, Message::ChatFromViewer { message, .. } if message == text));
+    let other = receive_reliable(&region);
+    client.log_out();
+    assert_eq!(say("late"), Err(SendError::NotActive));
+    reply(&region, 6, Message::PacketAck(vec![other.sequence]));
+    assert_eq!(next(), Event::Acknowledged(second));
+    reply(&region, 7, Message::CloseCircuit);
+    assert_eq!(next(), Event::Unconfirmed(first));
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+}
+
+#[test]
+fn failed_login_releases_the_client_and_never_opens_a_circuit() {
+    let (client, events) = Client::new();
+    assert!(matches!(
+        client.log_in("http://192.0.2.1:9000/", credentials()),
+        Err(LoginError::LocalOnly)
+    ));
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr());
+    thread::scope(|threads| {
+        for body in ["not XML", "<struct/>"] {
+            let attempt = threads.spawn(|| client.log_in(&url, credentials()));
+            server
+                .recv_timeout(WAIT)
+                .unwrap()
+                .unwrap()
+                .respond(Response::from_string(body))
+                .unwrap();
+            assert!(matches!(
+                attempt.join().unwrap(),
+                Err(LoginError::InvalidResponse(_))
+            ));
+        }
+    });
+    assert_eq!(
+        client.send(Conversation::Nearby, "hello"),
+        Err(SendError::NotActive)
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+#[ignore = "scripts/test-chat supplies the isolated region and disposable account"]
+fn cancel_in_region() {
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).unwrap();
+    let credentials = Credentials {
+        first_name: "Cal".into(),
+        last_name: "Resident".into(),
+        password: password.trim_end().into(),
+    };
+    let (client, events) = Client::new();
+    let gate = Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", gate.server_addr());
+    thread::scope(|threads| {
+        let attempt = threads.spawn(|| client.log_in(&url, credentials));
+        let mut request = gate.recv_timeout(WAIT).unwrap().unwrap();
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        client.log_out();
+        let response = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
+            .new_agent()
+            .post("http://127.0.0.1:9000/")
+            .content_type("text/xml")
+            .send(body)
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        request.respond(Response::from_string(response)).unwrap();
+        let person = attempt.join().unwrap().unwrap();
+        println!("Late login for {} ({})", person.name, person.id);
+    });
+    let closed = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    println!("{closed:?}");
+    assert!(matches!(
+        closed,
+        Event::Closed(CloseReason::LoggedOut | CloseReason::LogoutUnconfirmed)
+    ));
+}
+
+fn properties(avatar: Uuid, about: &str, born_on: &str) -> AvatarProperties {
+    AvatarProperties {
+        agent_id: AGENT.agent_id,
+        avatar_id: avatar.into_bytes(),
+        about: about.into(),
+        born_on: born_on.into(),
+        image_id: [0; 16],
+        first_life_image_id: [0; 16],
+        partner_id: [0; 16],
+        first_life_about: String::new(),
+        profile_url: String::new(),
+        charter_member: Vec::new(),
+        flags: 0,
+    }
+}
+
+#[test]
+fn only_the_selected_avatar_completes_a_profile_request() {
+    let (client, events, region) = enter();
+    let next = || events.recv_timeout(WAIT).unwrap();
+    let a = Uuid::from_bytes([3; 16]);
+    let b = Uuid::from_bytes([4; 16]);
+    let ask = |avatar: Uuid| {
+        let id = client.request_profile(avatar).unwrap();
+        let packet = receive_reliable(&region);
+        assert_eq!(
+            packet.message,
+            Message::AvatarPropertiesRequest {
+                agent: AGENT,
+                avatar_id: avatar.into_bytes()
+            }
+        );
+        reply(&region, 0, Message::PacketAck(vec![packet.sequence]));
+        id
+    };
+    let first = ask(a);
+    let second = ask(b);
+    assert_ne!(first, second);
+    assert_eq!(
+        next(),
+        Event::Profile {
+            request: first,
+            avatar: a,
+            result: Err(ProfileError::Superseded)
+        }
+    );
+    reply(
+        &region,
+        6,
+        Message::AvatarPropertiesReply(properties(a, "stale", "")),
+    );
+    let mut wrong = properties(b, "for another viewer", "");
+    wrong.agent_id = [9; 16];
+    reply(&region, 7, Message::AvatarPropertiesReply(wrong));
+    reply(
+        &region,
+        8,
+        Message::AvatarPropertiesReply(properties(b, "  Builds boats 🌊  ", "1/2/2020")),
+    );
+    assert_eq!(
+        next(),
+        Event::Profile {
+            request: second,
+            avatar: b,
+            result: Ok(Profile {
+                about: Some("Builds boats 🌊".into()),
+                born_on: Some("1/2/2020".into())
+            })
+        }
+    );
+    reply(
+        &region,
+        9,
+        Message::AvatarPropertiesReply(properties(b, "duplicate", "")),
+    );
+    let third = ask(a);
+    reply(
+        &region,
+        11,
+        Message::AvatarPropertiesReply(properties(a, "", "   ")),
+    );
+    assert_eq!(
+        next(),
+        Event::Profile {
+            request: third,
+            avatar: a,
+            result: Ok(Profile {
+                about: None,
+                born_on: None
+            })
+        }
+    );
+    let pending = ask(b);
+    client.log_out();
+    assert_eq!(
+        next(),
+        Event::Profile {
+            request: pending,
+            avatar: b,
+            result: Err(ProfileError::Closed)
+        }
+    );
+    reply(
+        &region,
+        12,
+        Message::AvatarPropertiesReply(properties(b, "too late", "")),
+    );
+    assert!(matches!(
+        receive_reliable(&region).message,
+        Message::LogoutRequest { .. }
+    ));
+    logout_reply(&region);
+    assert_eq!(next(), Event::Closed(CloseReason::LoggedOut));
+    assert_eq!(client.request_profile(a), Err(SendError::NotActive));
+}
+
+#[test]
+fn a_lost_profile_request_does_not_report_a_lost_chat_message() {
+    let (client, events, region) = enter();
+    let avatar = Uuid::from_bytes([5; 16]);
+    let request = client.request_profile(avatar).unwrap();
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(8)).unwrap(),
+        Event::Profile {
+            request,
+            avatar,
+            result: Err(ProfileError::Unavailable)
+        }
+    );
+    reply(&region, 6, Message::CloseCircuit);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Closed(CloseReason::ClosedBySimulator)
+    );
+}
+
+#[test]
+fn signing_back_in_does_not_revive_a_profile_request() {
+    let (client, events, old) = enter();
+    let next = || events.recv_timeout(WAIT).unwrap();
+    let avatar = Uuid::from_bytes([7; 16]);
+    let first = client.request_profile(avatar).unwrap();
+    let packet = receive_reliable(&old);
+    reply(&old, 6, Message::PacketAck(vec![packet.sequence]));
+    client.log_out();
+    assert_eq!(
+        next(),
+        Event::Profile {
+            request: first,
+            avatar,
+            result: Err(ProfileError::Closed)
+        }
+    );
+    assert!(matches!(
+        receive_reliable(&old).message,
+        Message::LogoutRequest { .. }
+    ));
+    logout_reply(&old);
+    assert_eq!(next(), Event::Closed(CloseReason::LoggedOut));
+
+    let current = enter_region(&client, &events);
+    let second = client.request_profile(avatar).unwrap();
+    assert_ne!(first, second);
+    let packet = receive_reliable(&current);
+    reply(&current, 6, Message::PacketAck(vec![packet.sequence]));
+    old.connect(current.peer_addr().unwrap()).unwrap();
+    reply(
+        &old,
+        7,
+        Message::AvatarPropertiesReply(properties(avatar, "old", "")),
+    );
+    reply(
+        &current,
+        8,
+        Message::AvatarPropertiesReply(properties(avatar, "current", "")),
+    );
+    assert_eq!(
+        next(),
+        Event::Profile {
+            request: second,
+            avatar,
+            result: Ok(Profile {
+                about: Some("current".into()),
+                born_on: None
+            })
+        }
+    );
+    reply(&current, 9, Message::CloseCircuit);
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+}

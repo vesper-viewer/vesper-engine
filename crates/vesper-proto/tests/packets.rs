@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-use vesper_proto::{AgentData, Estate, InstantMessage, Message, Packet, RegionHandshake};
+use vesper_proto::{
+    AgentData, AvatarProperties, Estate, InstantMessage, Message, Packet, RegionHandshake,
+};
 
 const AGENT: AgentData = AgentData {
     agent_id: [0x11; 16],
@@ -269,4 +271,40 @@ fn instant_message() {
     assert_eq!(extended.encode().unwrap(), wire);
     wire.pop();
     assert!(Packet::decode(&wire).is_err());
+}
+
+#[test]
+fn avatar_properties() {
+    sample(
+        concat!(
+            "400102030400ffff00a911111111111111111111111111111111222222222222",
+            "2222222222222222222233333333333333333333333333333333",
+        ),
+        Message::AvatarPropertiesRequest {
+            agent: AGENT,
+            avatar_id: [0x33; 16],
+        },
+    );
+    sample(
+        concat!(
+            "c00102030400ffff0001ab111111111111111111111111111111113333333333",
+            "3333333333333333333333444444444444444444444444444444445555555555",
+            "5555555555555555555555666666666666666666666666666666660800014869",
+            "20f09f8c8a0001064f74686572000109312f322f323032300001086578616d70",
+            "6c650001030100010278563412",
+        ),
+        Message::AvatarPropertiesReply(AvatarProperties {
+            agent_id: AGENT.agent_id,
+            avatar_id: [0x33; 16],
+            image_id: [0x44; 16],
+            first_life_image_id: [0x55; 16],
+            partner_id: [0x66; 16],
+            about: "Hi 🌊".into(),
+            first_life_about: "Other".into(),
+            born_on: "1/2/2020".into(),
+            profile_url: "example".into(),
+            charter_member: vec![1, 0, 2],
+            flags: 0x12345678,
+        }),
+    );
 }

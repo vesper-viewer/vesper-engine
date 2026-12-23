@@ -7,7 +7,9 @@ mod message;
 mod session;
 mod wire;
 
-pub use message::{AgentData, Estate, InstantMessage, Message, RegionHandshake, Uuid};
+pub use message::{
+    AgentData, AvatarProperties, Estate, InstantMessage, Message, RegionHandshake, Uuid,
+};
 pub use session::{CloseReason, Event, SendId, Session, SessionError, SessionPass};
 use wire::{Reader, Writer, count};
 
@@ -59,6 +61,7 @@ impl Packet {
                 message,
                 Message::ChatFromViewer { .. }
                     | Message::ImprovedInstantMessage(_)
+                    | Message::AvatarPropertiesReply(_)
                     | Message::RegionHandshake(_)
                     | Message::RegionHandshakeReply { .. }
                     | Message::LogoutReply { .. }

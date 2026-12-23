@@ -76,6 +76,21 @@ pub struct Estate {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AvatarProperties {
+    pub agent_id: Uuid,
+    pub avatar_id: Uuid,
+    pub image_id: Uuid,
+    pub first_life_image_id: Uuid,
+    pub partner_id: Uuid,
+    pub about: String,
+    pub first_life_about: String,
+    pub born_on: String,
+    pub profile_url: String,
+    pub charter_member: Vec<u8>,
+    pub flags: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     PacketAck(Vec<u32>),
     StartPingCheck {
@@ -137,6 +152,11 @@ pub enum Message {
         message: String,
     },
     ImprovedInstantMessage(InstantMessage),
+    AvatarPropertiesRequest {
+        agent: AgentData,
+        avatar_id: Uuid,
+    },
+    AvatarPropertiesReply(AvatarProperties),
     /// The ID includes the frequency prefix. The payload excludes appended ACKs.
     Unknown {
         id: u32,
@@ -152,6 +172,8 @@ const SIM_CHAT: u32 = 0xffff_008b;
 const HANDSHAKE: u32 = 0xffff_0094;
 const HANDSHAKE_REPLY: u32 = 0xffff_0095;
 const KICK: u32 = 0xffff_00a3;
+const PROFILE_REQUEST: u32 = 0xffff_00a9;
+const PROFILE_REPLY: u32 = 0xffff_00ab;
 const COMPLETE_MOVEMENT: u32 = 0xffff_00f9;
 const MOVEMENT_COMPLETE: u32 = 0xffff_00fa;
 const LOGOUT: u32 = 0xffff_00fc;
@@ -245,6 +267,23 @@ impl Message {
                 position: r.floats()?,
                 message: text(r.long()?)?,
             },
+            PROFILE_REQUEST => Self::AvatarPropertiesRequest {
+                agent: AgentData::read(&mut r)?,
+                avatar_id: r.array()?,
+            },
+            PROFILE_REPLY => Self::AvatarPropertiesReply(AvatarProperties {
+                agent_id: r.array()?,
+                avatar_id: r.array()?,
+                image_id: r.array()?,
+                first_life_image_id: r.array()?,
+                partner_id: r.array()?,
+                about: text(r.long()?)?,
+                first_life_about: text(r.short()?)?,
+                born_on: text(r.short()?)?,
+                profile_url: text(r.short()?)?,
+                charter_member: r.short()?.to_vec(),
+                flags: r.u32()?,
+            }),
             IM => Self::ImprovedInstantMessage(InstantMessage::read(&mut r)?),
             id => Self::Unknown {
                 id,
@@ -379,6 +418,26 @@ impl Message {
                 w.floats(position);
                 w.text(message, true)?;
             }
+            Self::AvatarPropertiesRequest { agent, avatar_id } => {
+                start(w, PROFILE_REQUEST);
+                agent.write(w);
+                w.0.extend(avatar_id);
+            }
+            Self::AvatarPropertiesReply(profile) => {
+                start(w, PROFILE_REPLY);
+                w.0.extend(profile.agent_id);
+                w.0.extend(profile.avatar_id);
+                w.0.extend(profile.image_id);
+                w.0.extend(profile.first_life_image_id);
+                w.0.extend(profile.partner_id);
+                w.text(&profile.about, true)?;
+                w.text(&profile.first_life_about, false)?;
+                w.text(&profile.born_on, false)?;
+                w.text(&profile.profile_url, false)?;
+                w.0.push(count(profile.charter_member.len())?);
+                w.0.extend(&profile.charter_member);
+                w.0.extend(profile.flags.to_le_bytes());
+            }
             Self::ImprovedInstantMessage(im) => {
                 start(w, IM);
                 im.write(w)?;
@@ -387,7 +446,9 @@ impl Message {
                 match *id {
                     USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
                     | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
-                    | CLOSE => return Err(Error::InvalidMessageId),
+                    | PROFILE_REQUEST | PROFILE_REPLY | CLOSE => {
+                        return Err(Error::InvalidMessageId);
+                    }
                     3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),
                     _ => return Err(Error::InvalidMessageId),
                 }
