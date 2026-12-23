@@ -100,6 +100,13 @@ fn cancelled_login_opens_and_logs_out_without_waiting_for_an_ack() {
     );
     assert_eq!(
         receive_reliable(&region).message,
+        Message::CompleteAgentMovement {
+            agent: AGENT,
+            circuit_code: u32::MAX
+        }
+    );
+    assert_eq!(
+        receive_reliable(&region).message,
         Message::LogoutRequest { agent: AGENT }
     );
     logout_reply(&region);

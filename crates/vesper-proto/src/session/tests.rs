@@ -416,6 +416,10 @@ fn a_cancelled_login_logs_out_before_another_can_start() {
                 agent: agent(1),
                 circuit_code: 1
             },
+            Message::CompleteAgentMovement {
+                agent: agent(1),
+                circuit_code: 1
+            },
             Message::LogoutRequest { agent: agent(1) }
         ]
     );

@@ -19,11 +19,11 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def wait_for_log(region, pattern):
+def wait_for_log(region, pattern, start=0):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         log = output("docker", "exec", region, "cat", "OpenSim.log")
-        if match := re.search(pattern, log):
+        if match := re.search(pattern, log[start:]):
             print(f"Region: {match[0]}", flush=True)
             return
         time.sleep(0.1)
@@ -72,16 +72,22 @@ class Client:
         self.expect("In Welcome Area")
 
     def quit(self, region):
+        start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
         self.send("/quit")
         status = self.expect(r"Logged out|The region did not confirm logout\.")[0]
         expected = 0 if status == "Logged out" else 1
         assert self.process.wait(timeout=10) == expected
-        wait_for_log(region, f"Got a logout request for {self.name} Resident")
-        wait_for_log(region, f"User {self.id} is offline")
-        wait_for_log(region, f"Removing root agent {self.name} Resident {self.id}")
-        wait_for_log(region, f"Remove caps for agent {self.id}")
-        print(f"Region removed {self.name} Resident ({self.id})", flush=True)
+        self.check_removal(region, start)
         assert not any("Not confirmed" in line for line in self.lines)
+
+    def check_removal(self, region, start):
+        wait_for_log(region, f"Got a logout request for {self.name} Resident", start)
+        wait_for_log(region, f"User {self.id} is offline", start)
+        wait_for_log(
+            region, f"Removing root agent {self.name} Resident {self.id}", start
+        )
+        wait_for_log(region, f"Remove caps for agent {self.id}", start)
+        print(f"Region removed {self.name} Resident ({self.id})", flush=True)
 
 
 def exchange(sender, other):
@@ -145,6 +151,10 @@ def test(region, binary, probe):
     refused = Client(region, names[0], "wrong")
     refused.expect("login refused.*")
     assert refused.process.wait(timeout=10) != 0
+    cal = Client(region, "Cal", password)
+    cal.enter()
+    cal.quit(region)
+    start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
     subprocess.run(["docker", "cp", probe, region + ":/tmp/client-test"], check=True)
     subprocess.run(
         [
@@ -163,9 +173,12 @@ def test(region, binary, probe):
         check=True,
         timeout=80,
     )
-    wait_for_log(region, "Got a logout request for Cal Resident")
-    wait_for_log(region, "Removing .*agent Cal Resident")
-    print("Region removed the cancelled login")
+    cal.check_removal(region, start)
+    again = Client(region, "Cal", password)
+    again.enter()
+    assert again.id == cal.id
+    print("The cancelled account signed back in on its first attempt")
+    again.quit(region)
 
 
 def executable(*args):

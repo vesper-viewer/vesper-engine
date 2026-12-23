@@ -218,7 +218,8 @@ impl Client {
     /// [`Event::Active`] or [`Event::Closed`] follows.
     ///
     /// Calling [`log_out`](Self::log_out) meanwhile cancels. If the grid accepts the login anyway,
-    /// this still succeeds and the avatar logs out again without entering the region.
+    /// the server briefly admits the avatar to clear its presence at logout. The client
+    /// never becomes active.
     pub fn log_in(&self, url: &str, credentials: Credentials) -> Result<Person, LoginError> {
         lock(&self.state)
             .session

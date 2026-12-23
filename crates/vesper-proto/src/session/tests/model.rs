@@ -87,6 +87,7 @@ struct CurrentLogin {
     login: Login,
     log_out_at: Option<Duration>,
     cancelled: bool,
+    movement_sent: bool,
     logout_sent_at: Option<Duration>,
     logout_reply_received: bool,
     active: bool,
@@ -117,6 +118,7 @@ impl World {
             self.seen.sent_while_offline |= !was_online;
             match Packet::decode(&datagram).unwrap().message {
                 Message::StartPingCheck { .. } => continue,
+                Message::CompleteAgentMovement { .. } => self.seen.movement_sent = true,
                 Message::LogoutRequest { .. } => {
                     self.seen.logout_sent_at.get_or_insert(self.now);
                 }
@@ -292,7 +294,7 @@ impl Model for Limits {
                 world.seen.login = Login::None;
             }
             Action::LogOut => {
-                world.seen.cancelled = world.seen.login == Login::Pending;
+                world.seen.cancelled = !world.seen.active;
                 world.seen.log_out_at = Some(world.now);
                 world.viewer.log_out(world.now);
             }
@@ -407,13 +409,13 @@ impl Model for Limits {
                 |_, w: &World| w.seen.logout_sent_at.is_none() || w.settled() == w.seen.sends,
             ),
             Property::always(
-                "a cancelled login never enters the region",
+                "a cancelled login never becomes active or sends chat",
+                |_, w: &World| !w.seen.cancelled || (!w.seen.active && w.seen.sends.is_empty()),
+            ),
+            Property::always(
+                "cancelled sessions send movement for presence cleanup",
                 |_, w: &World| {
-                    !w.seen.cancelled
-                        || (!w.seen.active
-                            && w.region_heard(|m| {
-                                matches!(m, Message::CompleteAgentMovement { .. })
-                            }) == 0)
+                    !w.seen.cancelled || w.seen.logout_sent_at.is_none() || w.seen.movement_sent
                 },
             ),
             Property::always(
