@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    io::{BufRead, IsTerminal},
+    io::{BufRead, IsTerminal, Write},
     process::ExitCode,
     sync::{Arc, Mutex},
     thread,
@@ -31,7 +31,7 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
-        println!("{USAGE}\n\n{COMMANDS}");
+        writeln!(std::io::stdout(), "{USAGE}\n\n{COMMANDS}")?;
         return Ok(ExitCode::SUCCESS);
     }
     let [url, first_name, last_name] = args.try_into().map_err(|_| USAGE)?;
@@ -54,16 +54,21 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             password,
         },
     )?;
-    println!("You are {} ({})", clean(&me.name), me.id);
+    let show = |text: &str| {
+        if writeln!(std::io::stdout(), "{text}").is_err() {
+            client.log_out();
+        }
+    };
+    show(&format!("You are {} ({})", clean(&me.name), me.id));
 
     let sent = Arc::new(Mutex::new(HashMap::new()));
     for event in &events {
         match event {
             Event::Active { region } => {
-                println!("In {}\n{COMMANDS}", clean(&region));
+                show(&format!("In {}\n{COMMANDS}", clean(&region)));
                 let (client, sent) = (Arc::clone(&client), Arc::clone(&sent));
                 thread::spawn(move || {
-                    read_commands(&client, &sent);
+                    let _ = read_commands(&client, &sent);
                     client.log_out();
                 });
             }
@@ -71,45 +76,46 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 conversation,
                 from,
                 text,
-            } => println!("{}: {}", label(conversation, &from), clean(&text)),
+            } => show(&format!("{}: {}", label(conversation, &from), clean(&text))),
             Event::Typing {
                 conversation,
                 from,
                 typing,
             } => {
                 let verb = if typing { "is" } else { "stopped" };
-                println!("{} {verb} typing", label(conversation, &from));
+                show(&format!("{} {verb} typing", label(conversation, &from)));
             }
             Event::Profile { avatar, result, .. } => match result {
-                Ok(profile) => println!(
+                Ok(profile) => show(&format!(
                     "[profile {avatar}] About: {} | Born On: {}",
                     clean(profile.about.as_deref().unwrap_or("Not supplied")),
                     clean(profile.born_on.as_deref().unwrap_or("Not supplied"))
-                ),
-                Err(error) => println!("[profile {avatar}] {error}"),
+                )),
+                Err(error) => show(&format!("[profile {avatar}] {error}")),
             },
             Event::Acknowledged(id) => {
                 sent.lock().unwrap().remove(&id);
             }
             Event::Unconfirmed(id) => {
                 let text = sent.lock().unwrap().remove(&id).unwrap_or_default();
-                println!("Not confirmed, may not have arrived: {}", clean(&text));
+                show(&format!(
+                    "Not confirmed, may not have arrived: {}",
+                    clean(&text)
+                ));
             }
             Event::Closed(reason) => {
                 match reason {
                     CloseReason::LoggedOut => {
-                        println!("Logged out");
+                        writeln!(std::io::stdout(), "Logged out")?;
                         return Ok(ExitCode::SUCCESS);
                     }
                     CloseReason::Kicked(reason) => {
-                        println!("Disconnected by the region: {}", clean(&reason))
+                        show(&format!("Disconnected by the region: {}", clean(&reason)))
                     }
-                    CloseReason::Unreachable => println!("The region did not answer."),
-                    CloseReason::TimedOut => println!("The connection timed out."),
-                    CloseReason::LogoutUnconfirmed => {
-                        println!("The region did not confirm logout.")
-                    }
-                    CloseReason::ClosedBySimulator => println!("The region closed the connection."),
+                    CloseReason::Unreachable => show("The region did not answer."),
+                    CloseReason::TimedOut => show("The connection timed out."),
+                    CloseReason::LogoutUnconfirmed => show("The region did not confirm logout."),
+                    CloseReason::ClosedBySimulator => show("The region closed the connection."),
                 }
                 break;
             }
@@ -118,26 +124,28 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::FAILURE)
 }
 
-fn read_commands(client: &Client, sent: &Mutex<HashMap<SendId, String>>) {
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+fn read_commands(client: &Client, sent: &Mutex<HashMap<SendId, String>>) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout();
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
         let (to, text) = match command(&line) {
-            Ok(Command::Quit) => return,
+            Ok(Command::Quit) => break,
             Ok(Command::Profile(avatar)) => {
                 if let Err(error) = client.request_profile(avatar) {
-                    println!("Cannot request profile, {error}");
+                    writeln!(stdout, "Cannot request profile, {error}")?;
                 }
                 continue;
             }
             Ok(Command::Typing(to, typing)) => {
                 if let Err(error) = client.set_typing(to, typing) {
-                    println!("Cannot change typing status, {error}");
+                    writeln!(stdout, "Cannot change typing status, {error}")?;
                 }
                 continue;
             }
             Ok(Command::Send(_, "")) => continue,
             Ok(Command::Send(to, text)) => (to, text),
             Err(usage) => {
-                println!("{usage}");
+                writeln!(stdout, "{usage}")?;
                 continue;
             }
         };
@@ -148,12 +156,13 @@ fn read_commands(client: &Client, sent: &Mutex<HashMap<SendId, String>>) {
                     Conversation::Nearby => format!("[nearby] You: {}", clean(text)),
                     Conversation::Im(peer) => format!("[IM to {peer}] You: {}", clean(text)),
                 };
-                println!("{line}");
+                writeln!(stdout, "{line}")?;
                 sent.insert(id, line);
             }
-            Err(error) => println!("Not sent, {error}: {}", clean(text)),
+            Err(error) => writeln!(stdout, "Not sent, {error}: {}", clean(text))?,
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -165,6 +174,7 @@ enum Command<'a> {
 }
 
 fn command(line: &str) -> Result<Command<'_>, &'static str> {
+    const IM_USAGE: &str = "Usage: /im <avatar ID> <text>";
     let mut words = line.split_whitespace();
     match words.next() {
         Some("/quit") => Ok(Command::Quit),
@@ -189,17 +199,25 @@ fn command(line: &str) -> Result<Command<'_>, &'static str> {
             Ok(Command::Typing(to, typing))
         }
         Some("/im") => {
-            const USAGE: &str = "Usage: /im <avatar ID> <text>";
             let rest = line.trim_start()["/im".len()..].trim_start();
-            let (id, text) = rest.split_once(char::is_whitespace).ok_or(USAGE)?;
-            let peer = id.parse().map_err(|_| USAGE)?;
+            let (id, text) = rest.split_once(char::is_whitespace).ok_or(IM_USAGE)?;
+            let peer = id.parse().map_err(|_| IM_USAGE)?;
             if text.is_empty() {
-                return Err(USAGE);
+                return Err(IM_USAGE);
             }
             Ok(Command::Send(Conversation::Im(peer), text))
         }
+        Some(name) if resembles_im(name) => Err(IM_USAGE),
         _ => Ok(Command::Send(Conversation::Nearby, line)),
     }
+}
+
+fn resembles_im(name: &str) -> bool {
+    name.eq_ignore_ascii_case("/im")
+        || name.eq_ignore_ascii_case("/msg")
+        || name.split_at_checked(3).is_some_and(|(prefix, id)| {
+            prefix.eq_ignore_ascii_case("/im") && id.parse::<Uuid>().is_ok()
+        })
 }
 
 fn label(conversation: Conversation, from: &Speaker) -> String {
@@ -227,6 +245,9 @@ fn malformed_private_commands_never_fall_back_to_nearby_chat() {
         "/im",
         "  /im bad private",
         "/im\tbad private",
+        "/IM 11111111-1111-1111-1111-111111111111 private",
+        "/im11111111-1111-1111-1111-111111111111 private",
+        "/msg 11111111-1111-1111-1111-111111111111 private",
         "/typing on bad",
     ] {
         assert!(command(input).is_err());
