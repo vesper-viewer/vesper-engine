@@ -27,7 +27,9 @@ The [published protocol](https://wiki.secondlife.com/wiki/Current_login_protocol
 
 ## Resume after suspension
 
-The queued-packet tests advance time ten minutes with an active session. A queued acknowledgement keeps chat active. A queued kick or circuit close ends the session with the simulator's reason. An empty socket or only unreadable input still times out. The worker checks timers after at most 64 queued datagrams. This does not change entry or logout deadlines, add a background grace timer or guarantee iOS will keep the socket alive.
+The queued-packet tests advance time ten minutes with an active session. When the idle timeout is due, the first queued acknowledgement can keep chat active and confirm a pending send. A queued kick or circuit close ends the session with the simulator's reason. An empty socket or only unreadable input still times out. The worker checks timers after at most 64 queued simulator datagrams. Entry and logout deadlines still apply.
+
+A packet can have waited on the socket during suspension. Reading it resets the silence timer, so a lost connection can appear active for another 60 seconds. A send can expire before its acknowledgement is read, for example after a shorter pause or when a ping arrives first. Report that send as unconfirmed. These tests cannot guarantee that iOS keeps the socket alive.
 
 ## Optional device trust
 

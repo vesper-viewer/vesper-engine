@@ -7,9 +7,10 @@ use std::{collections::BTreeMap, sync::mpsc::Sender};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Friend {
     pub id: Uuid,
-    /// Fallback supplied by UUID lookup when the display name was unavailable.
+    /// Account-name fallback for local clients. Absent with the iOS login API.
     pub account_name: Option<String>,
-    /// Prefer this label, then the account name, then the ID.
+    /// With the iOS login API, show the full display name or a placeholder.
+    /// Keep the ID out of the label.
     pub display_name: Option<String>,
     /// True only while the region reports the friend online.
     pub online: bool,
