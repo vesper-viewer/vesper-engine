@@ -151,6 +151,7 @@ impl std::error::Error for SessionError {}
 #[cfg_attr(test, derive(Clone, PartialEq))]
 pub struct Session {
     phase: Phase,
+    entry_failed: bool,
     farewell: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
     sends: u64,
@@ -210,8 +211,15 @@ impl Session {
             return Err(SessionError::Busy);
         }
         self.farewell.clear();
+        self.entry_failed = false;
         self.phase = Phase::LoggingIn { cancelled: false };
         Ok(())
+    }
+
+    /// True if region entry failed and started automatic logout. A later
+    /// cancellation or logout reply cannot erase this result. Reset by the next login.
+    pub fn entry_failed(&self) -> bool {
+        self.entry_failed
     }
 
     /// A challenge may continue only the pending login, before cancellation.
@@ -390,6 +398,7 @@ impl Session {
             Stage::Opening { .. } | Stage::Entering { .. }
                 if connection.cleanup_on_entry_failure && connection.timeout() <= now =>
             {
+                self.entry_failed = true;
                 connection.request_logout(now);
                 false
             }
@@ -411,6 +420,7 @@ impl Session {
         }
         connection.circuit.ping_if_due(now);
         if unreachable && connection.cleanup_on_entry_failure {
+            self.entry_failed = true;
             connection.request_logout(now);
         } else if unreachable {
             self.close(CloseReason::Unreachable, true);

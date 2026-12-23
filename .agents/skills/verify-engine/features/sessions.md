@@ -16,7 +16,8 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests.rs) act a
 - Lost acknowledgements do not end an active session.
 - Logout allows pending messages up to four seconds to settle. On a slow circuit, a late acknowledgement cannot override `Unconfirmed` or restart retries. Repeating logout does not reset the timer.
 - The logout request starts a separate five-second reply wait. Only a matching `LogoutReply` confirms logout. Silence, `CloseCircuit` or `DisableSimulator` while waiting for that reply produces `LogoutUnconfirmed`.
-- If movement completes without a region greeting, the chat check requests logout on the same circuit when entry times out. The ordinary client still reports an unreachable region after its usual retry budget.
+- If movement completes without a region greeting, the ordinary client reports `TimedOut` at the 60-second entry deadline. The chat check requests logout and retains the entry failure even after confirmed cleanup.
+- If the circuit code goes unacknowledged, the ordinary client reports `Unreachable` after exhausting its retry budget.
 - If a cancelled login succeeds, the first batch contains the circuit code, movement completion and logout request in that order. No second login can start before it ends.
 
 Then run the six [model checks](../../verify-session-rules/SKILL.md). Confirm these additional results.

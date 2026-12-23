@@ -383,7 +383,7 @@ def attempt(binary, root, tls, server, udp, case):
             app.line("00000000-0000-0000-0000-000000000000")
         else:
             challenge(app, server, tls, udp, case)
-            if case == "stalled entry":
+            if case in ("stalled entry", "interrupt cleanup"):
                 data, addr = packet(udp)
                 assert data[6:10] == bytes.fromhex("ffff0003")
                 while data[6:10] == bytes.fromhex("ffff0003"):
@@ -395,6 +395,8 @@ def attempt(binary, root, tls, server, udp, case):
                 assert (
                     source == addr and request[6:] == bytes.fromhex("ffff00fc") + agent
                 )
+                if case == "interrupt cleanup":
+                    os.write(app.master, b"\x03")
                 udp.sendto(
                     bytes.fromhex("000000001700ffff00fd") + agent + bytes(1), addr
                 )
@@ -448,6 +450,7 @@ def synthetic(binary):
             "cancel code",
             "late",
             "stalled entry",
+            "interrupt cleanup",
             "self",
             "delayed ack",
             "missing ack",

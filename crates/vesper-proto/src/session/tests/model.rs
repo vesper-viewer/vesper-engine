@@ -486,6 +486,10 @@ impl Model for Limits {
                     },
                 ),
                 Property::always(
+                    "automatic logout preserves the entry failure",
+                    |_, w: &World| w.viewer.entry_failed() == w.seen.logout_sent_at.is_some(),
+                ),
+                Property::always(
                     "late entry replies cannot activate chat after automatic logout",
                     |_, w: &World| w.seen.logout_sent_at.is_none() || !w.seen.active,
                 ),

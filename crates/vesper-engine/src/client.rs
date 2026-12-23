@@ -466,6 +466,12 @@ impl Client {
         Ok(())
     }
 
+    /// Whether the current or most recent login reached automatic cleanup
+    /// because region entry failed. Independent of logout confirmation.
+    pub fn entry_failed(&self) -> bool {
+        lock(&self.state).session.entry_failed()
+    }
+
     /// Logs out, or cancels a login under way. The session allows up to four seconds
     /// for pending sends, then five for the logout reply.
     /// [`Event::Closed`] follows if a login had succeeded.

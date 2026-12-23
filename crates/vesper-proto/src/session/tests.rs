@@ -545,11 +545,20 @@ fn unreadable_datagrams_and_reserved_messages_change_nothing() {
 
 #[test]
 fn a_missing_greeting_logs_out_the_avatar_that_completed_movement() {
+    check_missing_greeting(true);
+    check_missing_greeting(false);
+}
+
+fn check_missing_greeting(cleanup: bool) {
     let mut world = World::logging_in();
-    world
-        .viewer
-        .login_succeeded_with_cleanup(pass(1), world.now)
-        .unwrap();
+    if cleanup {
+        world
+            .viewer
+            .login_succeeded_with_cleanup(pass(1), world.now)
+            .unwrap();
+    } else {
+        world.viewer.login_succeeded(pass(1), world.now).unwrap();
+    }
     let opening = world.take_outgoing();
     let mut replies = world.give_region(&opening);
     replies.retain(|bytes| {
@@ -568,6 +577,12 @@ fn a_missing_greeting_logs_out_the_avatar_that_completed_movement() {
     );
     world.now = 60 * SECOND;
     world.viewer.tick(world.now);
+    if !cleanup {
+        assert_eq!(world.events(), [Event::Closed(CloseReason::TimedOut)]);
+        return;
+    }
+    assert!(world.viewer.entry_failed());
+    world.viewer.log_out(world.now);
     assert!(world.viewer.deadline().is_some_and(|due| due > world.now));
     world.deliver_all();
     assert!(
@@ -575,4 +590,7 @@ fn a_missing_greeting_logs_out_the_avatar_that_completed_movement() {
         "region received no logout after entry timed out"
     );
     assert_eq!(world.events(), [Event::Closed(CloseReason::LoggedOut)]);
+    assert!(world.viewer.entry_failed());
+    world.viewer.start_login().unwrap();
+    assert!(!world.viewer.entry_failed());
 }

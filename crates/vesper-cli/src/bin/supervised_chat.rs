@@ -102,6 +102,7 @@ mod terminal {
                 Conversation::Im(_) => session.send_im(text),
             },
             || session.log_out(),
+            || session.entry_failed(),
         )
     }
 }

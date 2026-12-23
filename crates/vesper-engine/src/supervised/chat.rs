@@ -54,6 +54,10 @@ impl Chat {
         self.client.send(Conversation::Im(self.peer), text)
     }
 
+    pub fn entry_failed(&self) -> bool {
+        self.client.entry_failed()
+    }
+
     pub fn log_out(&self) {
         self.client.log_out();
     }

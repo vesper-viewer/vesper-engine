@@ -44,6 +44,7 @@ impl Exchange {
         self,
         send: impl Fn(Conversation, &str) -> Result<SendId, SendError>,
         logout: impl FnOnce(),
+        entry_failed: impl FnOnce() -> bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Self {
             tty,
@@ -73,11 +74,17 @@ impl Exchange {
             }
         }
         if chat.closed != Some(CloseReason::LoggedOut) {
+            if entry_failed() {
+                writeln!(chat.tty, "Chat never became active.")?;
+            }
             return Err(
                 "Logout unconfirmed. Check session status before any further attempt.".into(),
             );
         }
         writeln!(chat.tty, "Logout confirmed.")?;
+        if entry_failed() {
+            return Err("Chat never became active.".into());
+        }
         result?;
         restore?;
         Ok(())
