@@ -3,6 +3,9 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
+#[path = "../credentials.rs"]
+mod credentials;
+#[cfg(target_os = "linux")]
 #[path = "../prompt.rs"]
 mod prompt;
 
@@ -90,20 +93,7 @@ mod terminal {
         }
 
         fn credentials(&self) -> Result<Credentials, LoginError> {
-            let name = self.input(Field::Username("Username (single name or first.last): "))?;
-            let (first, last) = name.split_once(['.', ' ']).unwrap_or((&name, "Resident"));
-            if first.is_empty()
-                || last.is_empty()
-                || last.contains(['.', ' '])
-                || name.chars().any(char::is_control)
-            {
-                return Err(LoginError::Cancelled);
-            }
-            Ok(Credentials {
-                first_name: first.into(),
-                last_name: last.into(),
-                password: self.input(Field::Password("Password: "))?,
-            })
+            crate::credentials::credentials(|field| self.input(field))
         }
 
         fn code(&self) -> Result<String, LoginError> {

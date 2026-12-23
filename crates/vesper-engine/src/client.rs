@@ -210,13 +210,32 @@ struct State {
     events: Sender<Event>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Local,
+    #[cfg(feature = "chat-rehearsal")]
+    Rehearsal,
+    #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+    Supervised,
+}
+
+impl Mode {
+    fn bind_address(self) -> Ipv4Addr {
+        match self {
+            #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+            Self::Supervised => Ipv4Addr::UNSPECIFIED,
+            _ => Ipv4Addr::LOCALHOST,
+        }
+    }
+}
+
 struct Link {
     socket: UdpSocket,
     waker: Waker,
     agent: AgentData,
     name: String,
     region: String,
-    direct_only: bool,
+    mode: Mode,
 }
 
 impl Client {
@@ -257,7 +276,7 @@ impl Client {
         prompt: impl FnOnce() -> Result<String, LoginError>,
     ) -> Result<Person, LoginError> {
         self.enter(
-            false,
+            Mode::Local,
             || false,
             || {
                 let grant = login::request(url, &credentials, || {
@@ -286,7 +305,7 @@ impl Client {
         cancelled: impl Fn() -> bool,
         prompt: impl FnOnce() -> Result<String, LoginError>,
     ) -> Result<Person, LoginError> {
-        self.enter(true, &cancelled, || {
+        self.enter(Mode::Rehearsal, &cancelled, || {
             login::fixture_login(
                 fixture,
                 credentials,
@@ -296,9 +315,18 @@ impl Client {
         })
     }
 
+    #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+    pub(crate) fn enter_supervised(
+        &self,
+        grant: Grant,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Person, LoginError> {
+        self.enter(Mode::Supervised, cancelled, || Ok(grant))
+    }
+
     fn enter(
         &self,
-        direct_only: bool,
+        mode: Mode,
         cancelled: impl Fn() -> bool,
         request: impl FnOnce() -> Result<Grant, LoginError>,
     ) -> Result<Person, LoginError> {
@@ -306,7 +334,7 @@ impl Client {
             .session
             .start_login()
             .map_err(|_| LoginError::Busy)?;
-        let connected = connect(request);
+        let connected = connect(mode, request);
         let cancelled = cancelled();
         let mut state = lock(&self.state);
         let (grant, socket, poll, waker) = match connected {
@@ -327,7 +355,7 @@ impl Client {
             agent: grant.pass.agent,
             name: person.name.clone(),
             region: String::new(),
-            direct_only,
+            mode,
         });
         if cancelled {
             state.session.log_out(clock::now());
@@ -492,9 +520,10 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn connect(
+    mode: Mode,
     request: impl FnOnce() -> Result<Grant, LoginError>,
 ) -> Result<(Grant, UdpSocket, Poll, Waker), LoginError> {
-    let (socket, poll, waker) = open_socket().map_err(LoginError::Socket)?;
+    let (socket, poll, waker) = open_socket(mode.bind_address()).map_err(LoginError::Socket)?;
     let grant = request()?;
     socket
         .connect(SocketAddr::V4(grant.simulator))
@@ -533,9 +562,9 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
     }
 }
 
-fn open_socket() -> io::Result<(UdpSocket, Poll, Waker)> {
+fn open_socket(bind: Ipv4Addr) -> io::Result<(UdpSocket, Poll, Waker)> {
     let poll = Poll::new()?;
-    let mut socket = fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?;
+    let mut socket = fresh_socket(|| UdpSocket::bind((bind, 0).into()))?;
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Waker::new(poll.registry(), Token(1))?;
@@ -648,12 +677,16 @@ impl State {
     }
 
     fn send(&mut self, message: Message) -> Result<SendId, SendError> {
-        self.session
-            .send(message, clock::now())
-            .map_err(|error| match error {
-                SessionError::Packet(_) => SendError::InvalidText,
-                _ => SendError::NotActive,
-            })
+        let now = clock::now();
+        let result = match self.link.as_ref().ok_or(SendError::NotActive)?.mode {
+            #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+            Mode::Supervised => self.session.send_once(message, now),
+            _ => self.session.send(message, now),
+        };
+        result.map_err(|error| match error {
+            SessionError::Packet(_) => SendError::InvalidText,
+            _ => SendError::NotActive,
+        })
     }
 
     fn flush_and_wake(&mut self) {
@@ -776,7 +809,7 @@ impl State {
                 let link = self.link.as_ref()?;
                 let me = link.agent.agent_id;
                 let own = im.agent.agent_id == me;
-                if link.direct_only
+                if link.mode != Mode::Local
                     && (im.from_group
                         || (im.to_agent_id != me && !(own && im.dialog == IM_AUTOMATIC_REPLY)))
                 {
@@ -850,7 +883,7 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         session_id: [2; 16],
     };
     let region = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let (socket, _poll, waker) = open_socket().unwrap();
+    let (socket, _poll, waker) = open_socket(Ipv4Addr::LOCALHOST).unwrap();
     socket.connect(region.local_addr().unwrap()).unwrap();
     let mut state = lock(&client.state);
     state.link = Some(Link {
@@ -859,7 +892,7 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         agent,
         name: "Ada Resident".into(),
         region: String::new(),
-        direct_only: false,
+        mode: Mode::Local,
     });
     state.session.start_login().unwrap();
     state.session.log_out(Duration::ZERO);
@@ -909,7 +942,7 @@ fn a_new_login_skips_a_recently_retired_port() {
         },
         name: String::new(),
         region: String::new(),
-        direct_only: false,
+        mode: Mode::Local,
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {

@@ -22,7 +22,13 @@ name = "vesper-chat-rehearsal"
 path = "src/bin/chat_rehearsal.rs"
 required-features = ["chat-rehearsal"]
 
+[[bin]]
+name = "vesper-chat"
+path = "src/bin/supervised_chat.rs"
+required-features = ["supervised-chat"]
+
 [features]
+supervised-chat = ["vesper-engine/supervised-chat"]
 chat-rehearsal = ["vesper-engine/chat-rehearsal"]
 supervised-login = ["vesper-engine/supervised-login"]
 
