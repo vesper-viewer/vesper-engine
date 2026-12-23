@@ -8,4 +8,6 @@
 
 [Verify a session](sessions.md) covers entering a region, message delivery on a bad network and logout.
 
+[Verify login](login.md) covers local HTTPS, the test viewer identity and a single verification challenge.
+
 [Verify chat](chat.md) covers login, CLI commands, nearby and direct messages, typing, profile lookups, send outcomes and logout.
