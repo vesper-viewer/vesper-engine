@@ -88,6 +88,7 @@ struct CurrentLogin {
     log_out_at: Option<Duration>,
     cancelled: bool,
     logout_sent_at: Option<Duration>,
+    logout_reply_received: bool,
     active: bool,
     greeted: bool,
     moved: bool,
@@ -331,6 +332,9 @@ impl Model for Limits {
                 if world.seen.login == Login::Online {
                     let packet = Packet::decode(&datagram).unwrap();
                     match packet.message {
+                        Message::LogoutReply { agent, .. } if agent == pass(world.logins).agent => {
+                            world.seen.logout_reply_received = true;
+                        }
                         Message::RegionHandshake(_) => world.seen.greeted = true,
                         Message::AgentMovementComplete { .. } => world.seen.moved = true,
                         Message::ChatFromSimulator { .. } => {
@@ -434,6 +438,9 @@ impl Model for Limits {
                             .logout_sent_at
                             .map_or(w.now < at + SETTLE, |sent| sent <= at + SETTLE)
                     })
+            }),
+            Property::always("only a matching reply confirms logout", |_, w: &World| {
+                w.seen.closed != Some(CloseReason::LoggedOut) || w.seen.logout_reply_received
             }),
             Property::always(
                 "the reply wait lasts at most five seconds",

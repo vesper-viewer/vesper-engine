@@ -34,7 +34,7 @@ A successful lookup returns optional About and Born On text. An empty field mean
 
 Each accepted chat send gets one outcome. `Acknowledged` means the region received the packet. An offline recipient can still produce a system message in the same conversation. `Unconfirmed` means the acknowledgement never arrived. Retrying can create a duplicate.
 
-Call `log_out` to cancel a login or end a session. A late success logs out immediately. An active session allows up to four seconds for pending sends and five more for the logout reply. Keep reading until `Closed` after any successful login. A failed login returns an error without a closing event.
+Call `log_out` to cancel a login or end a session. A late success logs out immediately. An active session allows up to four seconds for pending sends and five more for the logout reply. Keep reading until `Closed` after any successful login. Only a matching logout reply confirms logout. If the circuit closes while waiting for that reply, the client reports an unconfirmed logout. A failed login returns an error without a closing event.
 
 ## Development
 

@@ -45,6 +45,7 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloseReason {
+    /// The simulator replied to the logout request for this agent and session.
     LoggedOut,
     /// No answer to the logout arrived. The grid may keep the avatar online for a while.
     LogoutUnconfirmed,
@@ -479,7 +480,7 @@ impl Connection {
                 ..
             } => {
                 return Some(if logging_out {
-                    CloseReason::LoggedOut
+                    CloseReason::LogoutUnconfirmed
                 } else {
                     CloseReason::ClosedBySimulator
                 });

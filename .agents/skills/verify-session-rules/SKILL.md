@@ -39,6 +39,8 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 
 The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must produce a logout request in the same step. No time passes while the model waits for the login result.
 
+The model checks that a confirmed logout follows a matching logout reply. It can deliver a circuit close first. The scenario tests also cover `DisableSimulator` during logout.
+
 The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
 
 A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model checks one outcome per send ID, but compares only the total acknowledgements with the number of messages the region heard. It cannot detect a swap of two send IDs.
@@ -65,6 +67,7 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Omit `Event::Unconfirmed` when a session closes | Each send gets one outcome |
 | Send the logout request without waiting for pending sends | Logout is sent only after every send settles |
 | Wait for the circuit acknowledgement on a cancelled login | A late success requests logout immediately |
+| Treat a circuit close as a successful logout | Only a matching reply confirms logout |
 | Increase the reply wait to six seconds | The reply wait lasts at most five seconds |
 | Go offline at once when a login is cancelled | One login or circuit at a time |
 | Accept `start_login` during an open session | One login or circuit at a time |

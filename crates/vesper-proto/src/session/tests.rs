@@ -361,6 +361,30 @@ fn logout_limits_slow_sends_to_four_seconds_then_waits_five_for_a_reply() {
 }
 
 #[test]
+fn closing_the_circuit_does_not_confirm_logout() {
+    for message in [
+        Message::CloseCircuit,
+        Message::Unknown {
+            id: 0xffff_0098,
+            payload: Vec::new(),
+        },
+    ] {
+        let mut world = World::active();
+        world.viewer.log_out(world.now);
+        assert_eq!(
+            messages(&world.take_outgoing()),
+            [Message::LogoutRequest { agent: agent(1) }]
+        );
+        let datagram = world.region.send(message);
+        world.give_viewer(&[datagram]);
+        assert_eq!(
+            world.events(),
+            [Event::Closed(CloseReason::LogoutUnconfirmed)]
+        );
+    }
+}
+
+#[test]
 fn logout_ends_without_an_answer() {
     let mut world = World::active();
     world.viewer.log_out(world.now);
