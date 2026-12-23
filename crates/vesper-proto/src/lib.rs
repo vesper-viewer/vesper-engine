@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Second Life UDP packets. The caller owns delivery and connection state.
+//! Second Life UDP packets and the rules of a session that exchanges them. The caller owns the
+//! socket, the login request and the clock.
 
+mod circuit;
 mod message;
+mod session;
 mod wire;
 
 pub use message::{AgentData, Estate, InstantMessage, Message, RegionHandshake, Uuid};
+pub use session::{CloseReason, Event, SendId, Session, SessionError, SessionPass};
 use wire::{Reader, Writer, count};
 
 const ZEROCODED: u8 = 0x80;
