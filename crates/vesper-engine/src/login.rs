@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{collections::HashMap, net::SocketAddrV4};
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use uuid::Uuid;
 use vesper_proto::{AgentData, SessionPass};
 
-/// Used for one login request. The session that follows never sees it.
+/// Identity for local test logins only. No live viewer channel is configured.
+pub const VIEWER_CHANNEL: &str = "Vesper Offline Test";
+pub const VIEWER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".1");
+
+/// Used for one login attempt, including its challenge. Never passed to the session.
 pub struct Credentials {
     pub first_name: String,
     pub last_name: String,
@@ -15,13 +20,16 @@ pub enum LoginError {
     /// This client is already logging in or online.
     Busy,
     LocalOnly,
-    /// The grid refused the login. `reason` is its code, such as `key` for a wrong password, and
-    /// `message` is its text for the user.
+    MfaRequired,
+    MfaRequiresHttps,
+    InvalidCode,
+    CodeInput,
+    Cancelled,
+    /// Locally worded so the server cannot echo authentication data in an error.
     Rejected {
         reason: String,
         message: String,
     },
-    /// The login server could not be reached or answered with an HTTP error.
     Request(Box<dyn std::error::Error + Send + Sync>),
     InvalidResponse(&'static str),
     /// The system could not provide a UDP socket.
@@ -31,9 +39,16 @@ pub enum LoginError {
 impl std::fmt::Display for LoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::LocalOnly => f.write_str("use a local OpenSimulator at http://127.0.0.1:PORT/"),
+            Self::LocalOnly => {
+                f.write_str("use HTTP or HTTPS on an IPv4 loopback address with a port")
+            }
             Self::Busy => f.write_str("already logging in or online"),
             Self::Rejected { reason, message } => write!(f, "login refused ({reason}): {message}"),
+            Self::MfaRequired => f.write_str("login requires a new verification code"),
+            Self::MfaRequiresHttps => f.write_str("verification codes require HTTPS"),
+            Self::CodeInput => f.write_str("could not read the verification code"),
+            Self::InvalidCode => f.write_str("enter six digits for the verification code"),
+            Self::Cancelled => f.write_str("login canceled"),
             Self::Request(error) => write!(f, "login request failed: {error}"),
             Self::InvalidResponse(what) => write!(f, "invalid login response: {what}"),
             Self::Socket(error) => write!(f, "could not open a UDP socket: {error}"),
@@ -49,40 +64,90 @@ pub(crate) struct Grant {
     pub simulator: SocketAddrV4,
 }
 
-pub(crate) fn request(url: &str, credentials: &Credentials) -> Result<Grant, LoginError> {
-    let address = url
-        .strip_prefix("http://")
-        .and_then(|value| value.trim_end_matches('/').parse::<SocketAddrV4>().ok())
+pub(crate) fn request(
+    url: &str,
+    credentials: &Credentials,
+    prompt: impl FnOnce() -> Result<String, LoginError>,
+) -> Result<Grant, LoginError> {
+    let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
+    let address = host
+        .trim_end_matches('/')
+        .parse::<SocketAddrV4>()
+        .ok()
         .filter(|address| address.ip().is_loopback())
         .ok_or(LoginError::LocalOnly)?;
-    let agent = ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(crate::REQUEST_TIMEOUT))
         .max_redirects(0)
-        .proxy(None)
-        .build()
-        .new_agent();
-    let body = agent
-        .post(format!("http://{address}/"))
-        .content_type("text/xml")
-        .send(request_body(credentials))
-        .and_then(|mut response| response.body_mut().read_to_string())
-        .map_err(|error| LoginError::Request(error.into()))?;
-    let grant = parse_response(&body)?;
+        .proxy(None);
+    match scheme {
+        "http" => {}
+        "https" => {
+            let roots = rustls_native_certs::load_native_certs();
+            if roots.certs.is_empty() {
+                return Err(LoginError::Request("no trusted roots available".into()));
+            }
+            let certs = roots
+                .certs
+                .iter()
+                .map(|der| Certificate::from_der(der).to_owned());
+            let tls = TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(
+                    rustls::crypto::aws_lc_rs::default_provider().into(),
+                )
+                .root_certs(RootCerts::from(certs))
+                .build();
+            config = config.https_only(true).tls_config(tls);
+        }
+        _ => return Err(LoginError::LocalOnly),
+    }
+    let agent = config.build().new_agent();
+    let endpoint = format!("{scheme}://{address}/");
+    let submit = |token: &str| {
+        let mut response = agent
+            .post(&endpoint)
+            .content_type("text/xml")
+            .send(request_body(credentials, token))
+            .map_err(|_| LoginError::Request("check the server and its certificate".into()))?;
+        if response.status() != 200 {
+            return Err(LoginError::Request("unexpected HTTP status".into()));
+        }
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|_| LoginError::Request("could not read the response".into()))?;
+        parse_response(&body)
+    };
+    let grant = match submit("") {
+        Err(LoginError::MfaRequired) => {
+            if scheme != "https" {
+                return Err(LoginError::MfaRequiresHttps);
+            }
+            let code = prompt()?;
+            if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(LoginError::InvalidCode);
+            }
+            submit(&code)?
+        }
+        result => result?,
+    };
     if !grant.simulator.ip().is_loopback() {
         return Err(LoginError::LocalOnly);
     }
     Ok(grant)
 }
 
-fn request_body(credentials: &Credentials) -> String {
+fn request_body(credentials: &Credentials, token: &str) -> String {
     let password = format!("$1${:x}", md5::compute(&credentials.password));
     let members: String = [
         ("first", credentials.first_name.as_str()),
         ("last", &credentials.last_name),
         ("passwd", &password),
         ("start", "last"),
-        ("channel", "Vesper"),
-        ("version", env!("CARGO_PKG_VERSION")),
+        ("channel", VIEWER_CHANNEL),
+        ("version", VIEWER_VERSION),
+        ("token", token),
+        ("mfa_hash", ""),
     ]
     .into_iter()
     .map(|(name, value)| {
@@ -102,29 +167,63 @@ fn request_body(credentials: &Credentials) -> String {
 fn parse_response(body: &str) -> Result<Grant, LoginError> {
     let document =
         roxmltree::Document::parse(body).map_err(|_| LoginError::InvalidResponse("not XML"))?;
-    let members: HashMap<&str, &str> = document
-        .descendants()
-        .find(|node| node.has_tag_name("struct"))
-        .ok_or(LoginError::InvalidResponse("no result"))?
-        .children()
-        .filter_map(|member| {
-            let child = |name| member.children().find(|node| node.has_tag_name(name));
-            let value = child("value")?;
-            let value = value.first_element_child().unwrap_or(value);
-            Some((child("name")?.text()?, value.text().unwrap_or_default()))
-        })
-        .collect();
+    let mut result = document.root_element();
+    for name in ["methodResponse", "params", "param", "value", "struct"] {
+        if !result.has_tag_name(name) || result.next_sibling_element().is_some() {
+            return Err(LoginError::InvalidResponse("unexpected login envelope"));
+        }
+        if name != "struct" {
+            result = result
+                .first_element_child()
+                .ok_or(LoginError::InvalidResponse("no result"))?;
+        }
+    }
+    let mut members = HashMap::new();
+    for member in result.children().filter(|n| n.is_element()) {
+        if !member.has_tag_name("member") {
+            return Err(LoginError::InvalidResponse("expected a struct member"));
+        }
+        let child = |name: &'static str| {
+            let mut children = member.children().filter(|node| node.has_tag_name(name));
+            let only = children.next().ok_or(LoginError::InvalidResponse(name))?;
+            if children.next().is_some() {
+                return Err(LoginError::InvalidResponse("duplicate field"));
+            }
+            Ok(only)
+        };
+        let name = child("name")?
+            .text()
+            .ok_or(LoginError::InvalidResponse("empty name"))?;
+        let value = child("value")?;
+        if members.insert(name, value).is_some() {
+            return Err(LoginError::InvalidResponse("duplicate member"));
+        }
+    }
     let text = |name: &'static str| {
-        members
-            .get(name)
-            .copied()
-            .ok_or(LoginError::InvalidResponse(name))
+        let value = members.get(name).ok_or(LoginError::InvalidResponse(name))?;
+        let scalar = value.first_element_child().unwrap_or(*value);
+        if scalar.first_element_child().is_some() || scalar.next_sibling_element().is_some() {
+            return Err(LoginError::InvalidResponse(name));
+        }
+        scalar.text().ok_or(LoginError::InvalidResponse(name))
     };
-    if text("login")? != "true" {
-        return Err(LoginError::Rejected {
-            reason: text("reason")?.to_owned(),
-            message: text("message")?.to_owned(),
-        });
+    match text("login")? {
+        "true" => {}
+        "false" if text("reason")? == "mfa_challenge" => return Err(LoginError::MfaRequired),
+        "false" => {
+            let (reason, message) = match text("reason")? {
+                "key" => (
+                    "key",
+                    "check the account name, password and verification code",
+                ),
+                _ => ("rejected", "the server declined this login"),
+            };
+            return Err(LoginError::Rejected {
+                reason: reason.into(),
+                message: message.into(),
+            });
+        }
+        _ => return Err(LoginError::InvalidResponse("unsupported login result")),
     }
     let id = |name| {
         Uuid::parse_str(text(name)?)

@@ -14,6 +14,6 @@ mod login;
 pub use client::{
     Client, Conversation, Event, Person, Profile, ProfileError, SendError, Speaker, SpeakerKind,
 };
-pub use login::{Credentials, LoginError};
+pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION};
 pub use uuid::Uuid;
 pub use vesper_proto::{CloseReason, SendId};
