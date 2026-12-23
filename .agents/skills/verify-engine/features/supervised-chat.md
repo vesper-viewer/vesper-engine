@@ -9,13 +9,16 @@ cargo build --locked -p vesper-cli --features supervised-chat --bin vesper-chat
 cargo test --locked --workspace --all-features
 cargo test --locked -p vesper-proto --lib session::tests::model -- --nocapture
 scripts/test-login
+scripts/test-sign-in
 scripts/test-chat-rehearsal
 scripts/test-chat-rehearsal --opensim
 ```
 
 The default build, the immediate sign-out feature alone and the rehearsal feature alone must each refuse to build this target. The [login tests](login.md) cover HTTPS trust and routing with synthetic inputs. The engine tests exercise cancellation and self-selection using a synthetic grant and a loopback socket. The session model checks that losing the acknowledgement never retransmits a supervised message and that pending sends resolve before logout. Use the [rehearsal](chat-rehearsal.md) for the shared terminal and two local avatars.
 
-For an end-to-end check of the private prompts, use a separate disposable test build with synthetic device data and a loopback login service. Validate the route policy on synthetic addresses and map accepted grants to a loopback simulator before any UDP traffic. Never add a runtime endpoint or trust override to the private executable. Check wrong and pasted confirmations, delayed grants, delayed and missing acknowledgements, and wrong-session logout replies. Verify actual receipt at both local terminals and session removal at the isolated region. Keep only outcomes in evidence.
+The consent check runs the shared prompts in a test target with no login step. The rehearsal runs the same draft, confirmation and single-send logic against synthetic HTTPS and UDP peers. Check that a queued line, a bracketed paste and a wrong destination cannot authorize a send. Verify the delayed and missing acknowledgement cases and both receivers in the disposable region. See the [rehearsal results to expect](chat-rehearsal.md#automated-walkthrough).
+
+These checks leave the service executables unstarted. There is no runtime endpoint or trust override in the supervised client. Keep only outcomes in test evidence.
 
 ## Human walkthrough after separate approval
 

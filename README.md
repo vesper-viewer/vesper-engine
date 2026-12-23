@@ -38,9 +38,11 @@ The local channel is `Vesper Offline Test`. Run `vesper --version` to see the ch
 
 The separate `vesper-sign-in` binary requires the nondefault `supervised-login` feature. It is intended for a single authorized, interactive sign-in and immediate sign-out. **This is a real service connection.** Use [offline verification](.agents/skills/verify-engine/features/login.md) for development. Never enter real credentials in a script, agent session, shared log or rehearsal.
 
-The optional [private chat candidate](.agents/skills/verify-engine/features/supervised-chat.md) requires a separate `supervised-chat` build. It fixes one peer, previews each public or direct message and sends it once on explicit confirmation. Build it only for private evaluation. A human session requires separate approval. Live chat remains unverified.
-
 Before it reads device identifiers or asks for credentials, the client shows the destination and data on the same terminal that reads the confirmation. Use a private, unrecorded terminal. Confirmation, username and verification code are visible as you type. Only the password is hidden. Empty input or Ctrl-C cancels the prompt. The client accepts no arguments. It sends no chat, follows no redirects, saves no login and accepts no terms on the user's behalf. A challenge allows one code submission. Only a matching simulator reply confirms logout. An uncertain result requires checking account status before any further attempt.
+
+## Private Linux chat check
+
+The optional [private chat candidate](.agents/skills/verify-engine/features/supervised-chat.md) requires a separate `supervised-chat` build. It fixes one peer, previews each public or direct message and sends it once on explicit confirmation. Build it only for private evaluation. A human session requires separate approval. Live chat remains unverified.
 
 ## Use the engine
 

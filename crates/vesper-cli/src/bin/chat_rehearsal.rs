@@ -92,10 +92,6 @@ mod chat {
             peer,
             me: person.id,
         }
-        .run(
-            |to, text| client.send(to, text),
-            || client.log_out(),
-            |label| Ok(label.to_owned()),
-        )
+        .run(|to, text| client.send(to, text), || client.log_out())
     }
 }

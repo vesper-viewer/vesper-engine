@@ -39,7 +39,8 @@ pub fn sign_in_and_out(prompts: &impl Prompts) -> Result<Outcome, &'static str> 
     })
 }
 
-fn check_terminal() -> Result<(), &'static str> {
+/// Check the terminal and TLS environment without reading device or account data.
+pub fn check_terminal() -> Result<(), &'static str> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()) {
         return Err("An interactive terminal is required.");
     }

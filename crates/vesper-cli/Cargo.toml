@@ -42,3 +42,8 @@ vesper-engine = { path = "../vesper-engine" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.32", features = ["term", "poll"] }
+
+[[test]]
+name = "consent"
+required-features = ["supervised-login"]
+harness = false

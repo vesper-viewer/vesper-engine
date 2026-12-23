@@ -679,9 +679,11 @@ impl State {
     fn send(&mut self, message: Message) -> Result<SendId, SendError> {
         let now = clock::now();
         let result = match self.link.as_ref().ok_or(SendError::NotActive)?.mode {
+            Mode::Local => self.session.send(message, now),
+            #[cfg(feature = "chat-rehearsal")]
+            Mode::Rehearsal => self.session.send_once(message, now),
             #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
             Mode::Supervised => self.session.send_once(message, now),
-            _ => self.session.send(message, now),
         };
         result.map_err(|error| match error {
             SessionError::Packet(_) => SendError::InvalidText,

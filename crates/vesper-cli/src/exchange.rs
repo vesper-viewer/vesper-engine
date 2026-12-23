@@ -3,7 +3,7 @@ use crate::prompt::Field;
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, Write},
+    io::{self, Read, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
@@ -44,7 +44,6 @@ impl Exchange {
         self,
         send: impl Fn(Conversation, &str) -> Result<SendId, SendError>,
         logout: impl FnOnce(),
-        confirmation: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Self {
             tty,
@@ -63,8 +62,9 @@ impl Exchange {
         let mut result = if me == peer {
             Err(io::Error::other("The selected peer is your own avatar."))
         } else {
-            chat.interact(me, send, confirmation)
+            chat.interact(me, send)
         };
+        let restore = chat.tty.write_all(b"\x1b[?2004l");
         logout();
         while chat.closed.is_none() {
             let event = chat.events.recv().map_err(|_| "Logout unconfirmed.")?;
@@ -79,6 +79,7 @@ impl Exchange {
         }
         writeln!(chat.tty, "Logout confirmed.")?;
         result?;
+        restore?;
         Ok(())
     }
 }
@@ -144,7 +145,6 @@ impl Chat {
         &mut self,
         me: Uuid,
         send: impl Fn(Conversation, &str) -> Result<SendId, SendError>,
-        mut confirmation: impl FnMut(&str) -> io::Result<String>,
     ) -> io::Result<()> {
         while !cancelled() {
             match self.events.recv_timeout(Duration::from_millis(100)) {
@@ -169,6 +169,7 @@ impl Chat {
             "Your ID {me}\nOnly messages from peer {} are shown.\n/nearby TEXT is public. /im TEXT is direct. /quit signs out.",
             self.peer
         )?;
+        self.tty.write_all(b"\x1b[?2004h")?;
         while let Some(line) = self.read("Draft> ".into()) {
             if line == "/quit" {
                 break;
@@ -205,6 +206,15 @@ impl Chat {
         }
         Ok(())
     }
+}
+
+fn confirmation(label: &str) -> io::Result<String> {
+    let mut bytes = [0; 4];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!(
+        "{label} {:06}",
+        u32::from_ne_bytes(bytes) % 1_000_000
+    ))
 }
 
 fn draft(line: &str, peer: Uuid) -> Option<(Conversation, &str)> {

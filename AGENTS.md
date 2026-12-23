@@ -22,7 +22,7 @@ Add agreed terms to [GLOSSARY.md](GLOSSARY.md).
 
 | Behavior | Enforced by |
 | --- | --- |
-| In the Linux sign-in check and rehearsal, hide only the password. Restore terminal settings on cancellation. | Shared `Field` reader, `scripts/test-login` and `scripts/test-sign-in` |
+| In the Linux sign-in and chat checks and their rehearsals, hide only the password. Restore terminal settings on cancellation. | Shared `Field` reader, `scripts/test-login`, `scripts/test-sign-in` and `scripts/test-chat-rehearsal` |
 
 ## Rules that no lint, type or test can hold
 
