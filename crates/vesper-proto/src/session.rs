@@ -86,14 +86,15 @@ impl std::error::Error for SessionError {}
 /// One avatar's session, from login to logout. It holds at most one login or circuit at a time.
 ///
 /// The caller does the I/O. After each call, send every datagram from [`poll_transmit`], then
-/// handle every event from [`poll_event`]. Call [`tick`] at [`deadline`]. Open a new socket for
-/// each login and read only datagrams from the simulator's address.
+/// handle every event from [`poll_event`]. Call [`tick`] at [`deadline`]. If a datagram is ready
+/// when the deadline is due, tick first. Open a new socket for each login and read only
+/// datagrams from the simulator's address.
 ///
 /// `now` is the time since any fixed moment, from a clock that never goes back and keeps counting
 /// while the device sleeps.
 ///
 /// ```no_run
-/// # use std::{net::UdpSocket, time::{Duration, Instant}};
+/// # use std::{io::ErrorKind, net::UdpSocket, time::Instant};
 /// # use vesper_proto::{Session, SessionPass};
 /// # fn run(
 /// #     mut session: Session,
@@ -104,6 +105,8 @@ impl std::error::Error for SessionError {}
 /// session.start_login()?;
 /// // Request the login here, then connect the socket to the simulator.
 /// session.login_succeeded(pass, clock.elapsed())?;
+/// let mut buffer = [0; 65_536];
+/// let mut pending = None;
 /// loop {
 ///     while let Some(datagram) = session.poll_transmit() {
 ///         socket.send(&datagram)?;
@@ -114,15 +117,21 @@ impl std::error::Error for SessionError {}
 ///     let Some(deadline) = session.deadline() else {
 ///         return Ok(());
 ///     };
-///     let wait = deadline.saturating_sub(clock.elapsed());
-///     socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
-///     let mut buffer = [0; 65_536];
-///     if let Ok(length) = socket.recv(&mut buffer)
-///         && let Err(error) = session.receive(&buffer[..length], clock.elapsed())
-///     {
-///         eprintln!("ignored a datagram: {error}");
+///     let now = clock.elapsed();
+///     if now >= deadline {
+///         session.tick(now);
+///     } else if let Some(length) = pending.take() {
+///         if let Err(error) = session.receive(&buffer[..length], now) {
+///             eprintln!("ignored a datagram: {error}");
+///         }
+///     } else {
+///         socket.set_read_timeout(Some(deadline - now))?;
+///         match socket.recv(&mut buffer) {
+///             Ok(length) => pending = Some(length),
+///             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
+///             Err(e) => return Err(e.into()),
+///         }
 ///     }
-///     session.tick(clock.elapsed());
 /// }
 /// # }
 /// ```

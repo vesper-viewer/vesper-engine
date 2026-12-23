@@ -41,11 +41,13 @@ The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-
 
 The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
 
-A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model drops the viewer's own pings, so the resend delay stays at one second. It ignores the resent flag and the numbers of acknowledgements, because neither end reads them. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
+A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model checks one outcome per send ID, but compares only the total acknowledgements with the number of messages the region heard. It cannot detect a swap of two send IDs.
+
+The model drops the viewer's own pings, so the resend delay stays at one second. Retries alone can finish within four seconds. Use the slow-circuit scenario to verify the four-second cutoff independently of the retry schedule. The model ignores the resent flag and the sequence number of each acknowledgement packet. It keeps the list of acknowledged packets. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
 
 ## Read a failure
 
-The test prints the shortest path to the broken rule. Each line is one step, such as `viewer receives #2: PacketAck([3])`. Read it with the pstack `/statechart` skill or from top to bottom.
+The test prints a path to the broken rule. A shorter path may exist. Each line is one step, such as `viewer receives #2: PacketAck([3])`. Read the steps from top to bottom.
 
 - **A real bug.** Every step can happen on a network, and `Session` broke the rule. Fix the code. Keep the property.
 - **A modeling error.** The scripted simulator did something no simulator does, or the caller skipped a step that the `Session` documentation requires. Fix the test, and cite the source for the behavior.
@@ -61,7 +63,7 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Return repeated messages from `Circuit::receive` | Each chat that arrives is shown once |
 | Drop packets older than the newest one | Each chat that arrives is shown once |
 | Omit `Event::Unconfirmed` when a session closes | Each send gets one outcome |
-| Send the logout request without waiting for pending sends | Logout follows every send |
+| Send the logout request without waiting for pending sends | Logout is sent only after every send settles |
 | Wait for the circuit acknowledgement on a cancelled login | A late success requests logout immediately |
 | Increase the reply wait to six seconds | The reply wait lasts at most five seconds |
 | Go offline at once when a login is cancelled | One login or circuit at a time |

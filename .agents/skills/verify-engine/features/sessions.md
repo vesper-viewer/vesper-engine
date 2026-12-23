@@ -16,6 +16,6 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests.rs) act a
 - Lost acknowledgements do not end an active session.
 - Logout allows pending messages up to four seconds to settle. On a slow circuit, a late acknowledgement cannot override `Unconfirmed` or restart retries. Repeating logout does not reset the timer.
 - The logout request starts a separate five-second reply wait. A reply confirms logout. Silence produces `LogoutUnconfirmed`.
-- If a cancelled login succeeds, the first batch contains the circuit code followed immediately by the logout request. The avatar never enters the region. No second login can start before it ends.
+- If a cancelled login succeeds, the first batch contains the circuit code followed immediately by the logout request. No second login can start before it ends.
 
-Then run the [model check](../../verify-session-rules/SKILL.md), which covers every order of a small number of steps.
+Then run the [model check](../../verify-session-rules/SKILL.md). It checks that a cancelled login never enters the region across all orderings within its bounds.
