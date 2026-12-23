@@ -115,6 +115,7 @@ impl std::error::Error for SessionError {}
 /// session.login_succeeded(pass, clock.elapsed())?;
 /// let mut buffer = [0; 65_536];
 /// let mut pending = None;
+/// let mut queued = 0;
 /// loop {
 ///     while let Some(datagram) = session.poll_transmit() {
 ///         socket.send(&datagram)?;
@@ -126,13 +127,28 @@ impl std::error::Error for SessionError {}
 ///         return Ok(());
 ///     };
 ///     let now = clock.elapsed();
-///     if now >= deadline && !(pending.is_some() && session.idle_timeout_due(now)) {
+///     // Check the socket even if we were suspended before the blocking read.
+///     // Limit the drain so unreadable datagrams cannot defer the timeout forever.
+///     let drain = session.idle_timeout_due(now) && queued < 64;
+///     if drain && pending.is_none() {
+///         socket.set_nonblocking(true)?;
+///         let result = socket.recv(&mut buffer);
+///         socket.set_nonblocking(false)?;
+///         match result {
+///             Ok(length) => pending = Some(length),
+///             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+///             Err(e) => return Err(e.into()),
+///         }
+///     }
+///     if now >= deadline && !(drain && pending.is_some()) {
 ///         session.tick(now);
 ///     } else if let Some(length) = pending.take() {
+///         queued += 1;
 ///         if let Err(error) = session.receive(&buffer[..length], now) {
 ///             eprintln!("ignored a datagram: {error}");
 ///         }
 ///     } else {
+///         queued = 0;
 ///         socket.set_read_timeout(Some(deadline - now))?;
 ///         match socket.recv(&mut buffer) {
 ///             Ok(length) => pending = Some(length),
