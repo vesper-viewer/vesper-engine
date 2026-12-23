@@ -4,9 +4,29 @@ Vesper Engine is the planned Rust core for [Vesper Viewer](https://github.com/ve
 
 The goal is to share the same core across phones, tablets, and desktops.
 
-**Status**
+## Status
 
-This repository is in initial setup. There is no runnable code yet.
+The Rust workspace builds the `vesper-proto` library. It has no protocol implementation or network client yet.
+
+The design separates message formats and connection rules in `vesper-proto` from networking in a future `vesper-engine` crate.
+
+## Development
+
+Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.
+
+```sh
+rustup toolchain install --no-self-update
+cargo install cargo-deny --version 0.22.3 --locked
+git config --local core.hooksPath .githooks
+cargo build --locked
+scripts/check
+```
+
+The check runs rustfmt, Clippy and dependency license checks. GitHub Actions runs the same check and `cargo test --workspace --all-features --locked` on Linux. See [CONTRIBUTING.md](CONTRIBUTING.md) for sign-off instructions.
+
+## License
+
+The source code is available under the [Mozilla Public License 2.0](LICENSE). The license excludes the Vesper name and logo.
 
 ---
 

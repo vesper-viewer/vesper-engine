@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+cargo_path=$(rustup which cargo)
+export PATH="${cargo_path%/*}:$PATH"
+
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo deny --locked check licenses
