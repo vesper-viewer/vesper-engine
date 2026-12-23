@@ -80,9 +80,12 @@ fn response(fields: &[(&str, &str)]) -> Result<Grant, LoginError> {
             format!("<member><name>{k}</name><value><string>{v}</string></value></member>")
         })
         .collect::<String>();
-    login::parse_response(&format!(
-        "<methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
-    ))
+    login::parse_response(
+        &format!(
+            "<methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
+        ),
+        false,
+    )
 }
 
 fn accepted() -> Grant {

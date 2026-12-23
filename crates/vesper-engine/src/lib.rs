@@ -23,13 +23,13 @@ mod inbox;
     )
 ))]
 mod ios;
-#[cfg(all(feature = "ios-login", unix))]
-pub use ios::IOS_CHANNEL;
 #[cfg(all(
     feature = "ios-login-proof",
     any(target_os = "linux", target_os = "macos")
 ))]
 pub use ios::ios_login_proof;
+#[cfg(all(feature = "ios-login", unix))]
+pub use ios::{IOS_CHANNEL, IosLogin};
 mod login;
 mod logout;
 

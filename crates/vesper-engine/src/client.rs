@@ -286,6 +286,7 @@ impl Client {
                 grant
             },
         )
+        .map(|(person, _)| person)
     }
 
     /// Sign in from a physical iPhone to the fixed Second Life service.
@@ -300,6 +301,20 @@ impl Client {
         id0: [u8; 16],
         prompt: impl FnOnce() -> Result<String, LoginError>,
     ) -> Result<Person, LoginError> {
+        self.log_in_ios_with_trust(credentials, id0, None, prompt)
+            .map(|login| login.person)
+    }
+
+    /// Submit only a grant saved for this account, grid and device. A challenge always
+    /// requires a fresh code. Discard new trust unless opted in and still active.
+    #[cfg(all(feature = "ios-login", unix))]
+    pub fn log_in_ios_with_trust(
+        &self,
+        credentials: Credentials,
+        id0: [u8; 16],
+        remembered: Option<&str>,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<crate::IosLogin, LoginError> {
         if !cfg!(all(
             target_os = "ios",
             target_arch = "aarch64",
@@ -309,20 +324,62 @@ impl Client {
                 "iPhone sign-in requires a physical device".into(),
             ));
         }
-        self.enter(
+        self.ios_login(
+            credentials,
+            crate::ios::Route::Device(id0),
+            remembered,
+            prompt,
+        )
+    }
+
+    /// Synthetic inputs only. Uses the host's HTTPS trust on IPv4 loopback.
+    #[cfg(all(
+        feature = "ios-login-fixture",
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "ios", target_abi = "sim")
+        )
+    ))]
+    pub fn log_in_ios_fixture(
+        &self,
+        port: u16,
+        credentials: Credentials,
+        remembered: Option<&str>,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<crate::IosLogin, LoginError> {
+        self.ios_login(
+            credentials,
+            crate::ios::Route::Fixture(port),
+            remembered,
+            prompt,
+        )
+    }
+
+    #[cfg(all(feature = "ios-login", unix))]
+    fn ios_login(
+        &self,
+        credentials: Credentials,
+        route: crate::ios::Route,
+        remembered: Option<&str>,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<crate::IosLogin, LoginError> {
+        let (person, new_trust) = self.enter(
             Mode::Grid,
             || false,
             || {
                 let agent = login::agent("https")?;
                 crate::ios::authenticate(
                     credentials,
-                    id0,
+                    route,
+                    remembered,
                     || lock(&self.state).session.can_answer_challenge(),
                     prompt,
-                    |endpoint, request| login::post(&agent, endpoint, request),
+                    |endpoint, request| login::submit(&agent, endpoint, request, true),
                 )
             },
-        )
+        )?;
+        Ok(crate::IosLogin { person, new_trust })
     }
 
     /// Enter a disposable loopback region for the interactive chat rehearsal.
@@ -343,6 +400,7 @@ impl Client {
                 prompt,
             )
         })
+        .map(|(person, _)| person)
     }
 
     #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
@@ -365,7 +423,7 @@ impl Client {
         };
         let cancelled = cancelled() || peer.as_bytes() == &grant.pass.agent.agent_id;
         lock(&self.state).session.start_login().expect("new client");
-        Ok(self.activate(mode, grant, transport, cancelled))
+        Ok(self.activate(mode, grant, transport, cancelled).0)
     }
 
     fn enter(
@@ -373,7 +431,7 @@ impl Client {
         mode: Mode,
         cancelled: impl Fn() -> bool,
         request: impl FnOnce() -> Result<Grant, LoginError>,
-    ) -> Result<Person, LoginError> {
+    ) -> Result<(Person, Option<String>), LoginError> {
         lock(&self.state)
             .session
             .start_login()
@@ -400,7 +458,7 @@ impl Client {
             waker,
         }: Transport,
         cancelled: bool,
-    ) -> Person {
+    ) -> (Person, Option<String>) {
         let mut state = lock(&self.state);
         let person = Person {
             id: Uuid::from_bytes(grant.pass.agent.agent_id),
@@ -418,6 +476,11 @@ impl Client {
         if cancelled {
             state.session.log_out(clock::now());
         }
+        let new_trust = if state.session.can_answer_challenge() {
+            grant.new_trust
+        } else {
+            None
+        };
         let now = clock::now();
         if mode == Mode::Local {
             state.session.login_succeeded(grant.pass, now)
@@ -429,7 +492,7 @@ impl Client {
         start
             .send((Arc::clone(&self.state), grant.simulator.into()))
             .expect("network worker waiting");
-        person
+        (person, new_trust)
     }
 
     /// Sends text once. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`] with this ID

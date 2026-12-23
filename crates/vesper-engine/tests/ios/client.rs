@@ -34,7 +34,8 @@ fn challenge_uses_the_same_identity_and_destination_once() {
     let mut tokens = ["", "012345"].into_iter();
     let result = ios::authenticate(
         credentials(),
-        SYNTHETIC,
+        ios::Route::Device(SYNTHETIC),
+        None,
         || true,
         || Ok("012345".into()),
         |url, body| {
@@ -71,7 +72,7 @@ fn challenge_uses_the_same_identity_and_destination_once() {
                 Err(LoginError::MfaRequired)
             } else {
                 // Parse a grant in memory. Never connect to its address.
-                let mut response = login::parse_response(&grant("8.8.8.8", 13000))?;
+                let mut response = login::parse_response(&grant("8.8.8.8", 13000), false)?;
                 response.inbox.seed = Some("https://example.invalid/seed".into());
                 Ok(response)
             }
@@ -87,7 +88,8 @@ fn no_fallback_identity_or_challenge_loop_or_local_destination() {
     assert!(matches!(
         ios::authenticate(
             credentials(),
-            [0; 16],
+            ios::Route::Device([0; 16]),
+            None,
             || true,
             || panic!(),
             |_, _| panic!()
@@ -97,7 +99,8 @@ fn no_fallback_identity_or_challenge_loop_or_local_destination() {
     let mut sends = 0;
     let repeated = ios::authenticate(
         credentials(),
-        SYNTHETIC,
+        ios::Route::Device(SYNTHETIC),
+        None,
         || true,
         || Ok("123456".into()),
         |_, _| {
@@ -109,10 +112,11 @@ fn no_fallback_identity_or_challenge_loop_or_local_destination() {
     assert_eq!(sends, 2);
     let rejected = ios::authenticate(
         credentials(),
-        SYNTHETIC,
+        ios::Route::Device(SYNTHETIC),
+        None,
         || true,
         || panic!(),
-        |_, _| login::parse_response(&grant("127.0.0.1", 13000)),
+        |_, _| login::parse_response(&grant("127.0.0.1", 13000), false),
     );
     assert!(matches!(rejected, Err(LoginError::InvalidResponse(_))));
 }
@@ -127,7 +131,8 @@ fn cancellation_during_code_prevents_a_second_request() {
         || {
             ios::authenticate(
                 credentials(),
-                SYNTHETIC,
+                ios::Route::Device(SYNTHETIC),
+                None,
                 || lock(&client.state).session.can_answer_challenge(),
                 || {
                     client.log_out();
@@ -148,7 +153,7 @@ fn cancellation_during_code_prevents_a_second_request() {
 fn region(client: &Client, cancel: bool) -> UdpSocket {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.set_read_timeout(Some(WAIT)).unwrap();
-    client
+    let (_, trust) = client
         .enter(
             Mode::Grid,
             || false,
@@ -156,10 +161,16 @@ fn region(client: &Client, cancel: bool) -> UdpSocket {
                 if cancel {
                     client.log_out();
                 }
-                login::parse_response(&grant("127.0.0.1", socket.local_addr().unwrap().port()))
+                let mut result = login::parse_response(
+                    &grant("127.0.0.1", socket.local_addr().unwrap().port()),
+                    false,
+                )?;
+                result.new_trust = Some("fixture".into());
+                Ok(result)
             },
         )
         .unwrap();
+    assert_eq!(trust.is_none(), cancel);
     socket
 }
 
@@ -299,4 +310,123 @@ fn queued_reply_keeps_chat_active_after_a_pause() {
         events.try_recv().unwrap(),
         Event::Closed(CloseReason::TimedOut)
     );
+}
+
+fn trust_reply(value: &str) -> String {
+    grant("8.8.8.8", 13000).replace(
+        "</struct>",
+        &format!(
+            "<member><name>mfa_hash</name><value><string>{value}</string></value></member></struct>"
+        ),
+    )
+}
+
+#[test]
+fn a_new_challenge_supersedes_saved_trust_and_never_reuses_the_code() {
+    for previous in [None, Some("fixture&amp;old"), Some("012345")] {
+        let mut first = true;
+        let accepted = ios::authenticate(
+            credentials(),
+            ios::Route::Device(SYNTHETIC),
+            previous,
+            || true,
+            || Ok("012345".into()),
+            |endpoint, body| {
+                assert_eq!(endpoint, crate::grid::ENDPOINT);
+                let expected = if first && previous == Some("fixture&amp;old") {
+                    "fixture&amp;amp;old"
+                } else {
+                    ""
+                };
+                assert!(body.contains(&format!(
+                    "<name>mfa_hash</name><value><string>{expected}</string>"
+                )));
+                if first {
+                    first = false;
+                    assert!(!body.contains("012345</string>"));
+                    return Err(LoginError::MfaRequired);
+                }
+                assert!(body.contains("<name>token</name><value><string>012345</string>"));
+                login::parse_response(&trust_reply("fixture-new"), true)
+            },
+        )
+        .unwrap();
+        assert!(accepted.new_trust.as_deref() == Some("fixture-new"));
+    }
+}
+
+#[test]
+fn no_trust_from_ordinary_login_reuse_invalid_values_or_cancellation() {
+    assert!(
+        login::parse_response(&trust_reply("fixture"), false)
+            .unwrap()
+            .new_trust
+            .is_none()
+    );
+    for value in ["", "012345", "bad&#10;value", &"x".repeat(4097)] {
+        assert!(
+            login::parse_response(&trust_reply(value), true)
+                .unwrap()
+                .new_trust
+                .is_none()
+        );
+    }
+    let reused = ios::authenticate(
+        credentials(),
+        ios::Route::Device(SYNTHETIC),
+        Some("fixture-old"),
+        || true,
+        || panic!(),
+        |_, body| {
+            assert!(body.contains("<name>mfa_hash</name><value><string>fixture-old</string>"));
+            login::parse_response(&trust_reply("fixture-new"), true)
+        },
+    )
+    .unwrap();
+    assert!(reused.new_trust.is_none());
+    let pending = std::cell::Cell::new(true);
+    let late = ios::authenticate(
+        credentials(),
+        ios::Route::Device(SYNTHETIC),
+        None,
+        || pending.get(),
+        || Ok("012345".into()),
+        |_, body| {
+            if !body.contains("012345</string>") {
+                return Err(LoginError::MfaRequired);
+            }
+            pending.set(false);
+            login::parse_response(&trust_reply("fixture-new"), true)
+        },
+    )
+    .unwrap();
+    assert!(late.new_trust.is_none());
+}
+
+#[cfg(all(
+    feature = "ios-login-fixture",
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "ios", target_abi = "sim")
+    )
+))]
+#[test]
+fn fixture_is_loopback_only_and_never_uses_device_identity() {
+    for address in ["127.0.0.1", "8.8.8.8"] {
+        let result = ios::authenticate(
+            credentials(),
+            ios::Route::Fixture(9443),
+            Some("fixture"),
+            || true,
+            || panic!(),
+            |url, body| {
+                assert_eq!(url, "https://127.0.0.1:9443/");
+                assert!(!body.contains("<name>id0") && !body.contains(ios::IOS_CHANNEL));
+                assert!(body.contains("<name>mfa_hash</name><value><string>fixture</string>"));
+                login::parse_response(&grant(address, 13000), true)
+            },
+        );
+        assert_eq!(result.is_ok(), address == "127.0.0.1");
+    }
 }

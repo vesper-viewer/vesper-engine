@@ -106,7 +106,7 @@ fn authorize(
             }
             post(
                 ENDPOINT,
-                login::request_body(&credentials, token, CHANNEL, &fields),
+                login::request_body(&credentials, token, "", CHANNEL, &fields),
             )
         },
     );

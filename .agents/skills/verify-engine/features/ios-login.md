@@ -28,3 +28,11 @@ The [published protocol](https://wiki.secondlife.com/wiki/Current_login_protocol
 ## Resume after suspension
 
 The queued-packet tests advance time ten minutes with an active session. A queued acknowledgement keeps chat active. A queued kick or circuit close ends the session with the simulator's reason. An empty socket or only unreadable input still times out. The worker checks timers after at most 64 queued datagrams. This does not change entry or logout deadlines, add a background grace timer or guarantee iOS will keep the socket alive.
+
+## Optional device trust
+
+Use `log_in_ios_with_trust` for the [documented device grant](https://wiki.secondlife.com/wiki/User%3ABrad_Linden/Login_MFA). Supply no saved value unless the user has opted in and the grant belongs to this account, device and grid. The app checks expiry before login. Send the saved value only on the initial request. If challenged, invalidate it and always prompt for a fresh code. The second request omits the previous grant value.
+
+`IosLogin.new_trust` is an optional opaque value returned after a successful challenge. The user can opt in during that challenge. Save it only for a still-current active session with consent, in device-only secure storage for up to 30 days from issue. Reuse never extends that deadline. Clear it on sign-out, expiry, account or device change and opt-out. Never save the code. The engine does no storage. The ordinary, terminal and original `log_in_ios` APIs expose no grant.
+
+For synthetic inputs on Linux, macOS or the iOS Simulator, enable `ios-login-fixture` and call `log_in_ios_fixture` with a disposable HTTPS server's port. The host must already trust its certificate for 127.0.0.1. This route never reads a vendor identifier and only accepts a loopback simulator. Never supply a service grant or real credentials. Test opt-out, expiry, changed account, changed device, cancellation and sign-out in the app as well as testing the wire exchange in Rust.
