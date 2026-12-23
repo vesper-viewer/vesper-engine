@@ -6,7 +6,9 @@ The goal is to share the same core across phones, tablets, and desktops.
 
 ## Status
 
-The `vesper-proto` library encodes and decodes Second Life UDP packets for connection setup, acknowledgements, nearby chat, instant messages and disconnects. It performs no network I/O. The workspace has no network client yet.
+The `vesper-proto` library encodes and decodes Second Life UDP packets for connection setup, acknowledgements, nearby chat, instant messages and disconnects. Its `Session` type runs one avatar's session from login to logout. It resends lost packets, drops repeated ones, and reports whether the simulator acknowledged each message.
+
+The library performs no network I/O. The caller supplies the socket, the login request and the clock. The workspace has no network client yet.
 
 The design separates message formats and connection rules in `vesper-proto` from networking in a future `vesper-engine` crate.
 

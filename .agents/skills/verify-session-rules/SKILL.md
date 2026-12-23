@@ -1,0 +1,70 @@
+---
+name: verify-session-rules
+description: Model-check resending, duplicate suppression, session ownership and logout after changing Session, Circuit or the packet header rules they depend on.
+---
+
+# Verify the session rules
+
+Two promises are easy to break and hard to notice in ordinary tests.
+
+- **Messages.** Each chat or instant message is delivered at most once, and each send ends as acknowledged or unconfirmed. A break shows a message twice, drops it, or tells the user it arrived when it did not.
+- **Ownership.** One [`Session`](../../../crates/vesper-proto/src/session.rs) holds at most one login or circuit. A break leaves the avatar online after a cancelled login, or lets two sessions run together.
+
+## When to run it
+
+Run it after any change to `crates/vesper-proto/src/session.rs`, `crates/vesper-proto/src/circuit.rs`, or the sequence, flag and acknowledgement handling in `crates/vesper-proto/src/lib.rs`.
+
+## Run it
+
+Use the repository root and the pinned Rust toolchain.
+
+```sh
+cargo test --locked -p vesper-proto --lib session::tests::model -- --nocapture
+```
+
+Expect four passing tests. Each prints how many states it explored. A run takes about 70 seconds of processor time, spread over all cores.
+
+[Stateright](https://github.com/stateright/stateright) explores every order of steps. It calls the real `Session` and the real packet codec, so there is no second description of the rules to keep in step. The simulator is [scripted](../../../crates/vesper-proto/src/session/tests/simulator.rs) to follow OpenSimulator.
+
+## What it covers
+
+Datagrams can arrive in any order or never. "Deliveries" is how often each one can arrive after it is sent or resent. Time moves only to the next deadline.
+
+| Test | Steps in any order | Deliveries | Time limit |
+| --- | --- | --- | --- |
+| `sends_survive_loss_repeats_and_reordering` | Two identical chats from the viewer | 2 | 5 s |
+| `incoming_chat_survives_loss_repeats_and_reordering` | Two identical chats from the region and two resends | 2 | 1 s |
+| `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
+| `logins_never_overlap` | Two logins that succeed or fail. The first can be cancelled or logged out at any step | 1 | 5 s |
+
+The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
+
+A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model drops the viewer's own pings, so the resend delay stays at one second. It ignores the resent flag and the numbers of acknowledgements, because neither end reads them. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
+
+## Read a failure
+
+The test prints the shortest path to the broken rule. Each line is one step, such as `viewer receives #2: PacketAck([3])`. Read it with the pstack `/statechart` skill or from top to bottom.
+
+- **A real bug.** Every step can happen on a network, and `Session` broke the rule. Fix the code. Keep the property.
+- **A modeling error.** The scripted simulator did something no simulator does, or the caller skipped a step that the `Session` documentation requires. Fix the test, and cite the source for the behavior.
+- **"Not found".** A `sometimes` property was unreachable. The limits are too small, or the code can no longer reach that case.
+
+## Prove it can still fail
+
+After you change the model, break the code in a scratch copy and confirm that the check fails. These changes each break one rule.
+
+| Change in the code | Rule that fails |
+| --- | --- |
+| Give a resend a new sequence number | The region hears a send at most once |
+| Return repeated messages from `Circuit::receive` | Each chat that arrives is shown once |
+| Drop packets older than the newest one | Each chat that arrives is shown once |
+| Omit `Event::Unconfirmed` when a session closes | Each send gets one outcome |
+| Send the logout request without waiting | Logout follows every send |
+| Go offline at once when a login is cancelled | One login or circuit at a time |
+| Accept `start_login` during an open session | One login or circuit at a time |
+| Forget a region handshake that arrives early | An admitted avatar becomes active |
+| Close when a region-entry packet runs out of resends | Lost acknowledgements never end an active session |
+
+## Keep it current
+
+Last confirmed at `6d56a2b3f52d`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
