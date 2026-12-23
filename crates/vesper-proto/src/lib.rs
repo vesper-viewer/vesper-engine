@@ -23,7 +23,6 @@ pub enum Error {
     InvalidAckCount,
     LengthOverflow,
     DatagramTooLarge,
-    TrailingData,
 }
 
 impl std::fmt::Display for Error {
@@ -67,6 +66,7 @@ impl Packet {
     }
 
     /// Reads one datagram. Both wire and expanded sizes must fit an IPv4 UDP payload.
+    /// Unknown fields after the last known block are ignored for forward compatibility.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_DATAGRAM {
             return Err(Error::DatagramTooLarge);
@@ -74,7 +74,7 @@ impl Packet {
         let mut header = Reader(bytes);
         let flags = header.byte()?;
         let sequence = u32::from_be_bytes(header.array()?);
-        let extra_header = header.short()?.to_vec();
+        let extra_len = usize::from(header.byte()?);
         let mut body = header.0;
         let mut appended_acks = Vec::new();
         if flags & APPENDED_ACKS != 0 {
@@ -98,13 +98,20 @@ impl Packet {
             expanded = expand(body, MAX_DATAGRAM - (bytes.len() - body.len()))?;
             body = &expanded;
         }
+        let mut reader = Reader(body);
+        let id = message::read_id(&mut reader)?;
+        let extra_header = reader
+            .0
+            .split_off(..extra_len)
+            .ok_or(Error::Truncated)?
+            .to_vec();
         Ok(Self {
             sequence,
             reliable: flags & RELIABLE != 0,
             resent: flags & RESENT != 0,
             zerocoded,
             extra_header,
-            message: Message::decode(Reader(body))?,
+            message: Message::decode(id, reader)?,
             appended_acks,
         })
     }
@@ -126,10 +133,9 @@ impl Packet {
         let mut bytes = vec![flags];
         bytes.extend(self.sequence.to_be_bytes());
         bytes.push(count(self.extra_header.len())?);
-        bytes.extend(&self.extra_header);
         let n = count(self.appended_acks.len())?;
         let mut body = Writer(Vec::new());
-        self.message.encode(&mut body)?;
+        self.message.encode(&mut body, &self.extra_header)?;
         let overhead = bytes.len() + self.appended_acks.len() * 4 + usize::from(n != 0);
         if overhead + body.0.len() > MAX_DATAGRAM {
             return Err(Error::DatagramTooLarge);

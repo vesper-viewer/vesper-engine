@@ -160,7 +160,7 @@ const IM: u32 = 0xffff_00fe;
 const ACK: u32 = 0xffff_fffb;
 const CLOSE: u32 = 0xffff_fffd;
 
-fn read_id(r: &mut Reader) -> Result<u32, Error> {
+pub(crate) fn read_id(r: &mut Reader) -> Result<u32, Error> {
     let id = match r.byte()? {
         0xff => match r.byte()? {
             0xff => 0xffff_0000 | u32::from(u16::from_be_bytes(r.array()?)),
@@ -175,9 +175,13 @@ fn read_id(r: &mut Reader) -> Result<u32, Error> {
 }
 
 impl Message {
-    pub(crate) fn decode(mut r: Reader) -> Result<Self, Error> {
-        let message = match read_id(&mut r)? {
-            ACK => Self::PacketAck(r.blocks(|r| r.u32())?),
+    pub(crate) fn decode(id: u32, mut r: Reader) -> Result<Self, Error> {
+        Ok(match id {
+            ACK => Self::PacketAck(if r.0.is_empty() {
+                Vec::new()
+            } else {
+                r.blocks(|r| r.u32())?
+            }),
             START_PING => Self::StartPingCheck {
                 ping_id: r.byte()?,
                 oldest_unacked: r.u32()?,
@@ -212,7 +216,11 @@ impl Message {
             },
             LOGOUT_REPLY => Self::LogoutReply {
                 agent: AgentData::read(&mut r)?,
-                inventory: r.blocks(|r| r.array())?,
+                inventory: if r.0.is_empty() {
+                    Vec::new()
+                } else {
+                    r.blocks(|r| r.array())?
+                },
             },
             CLOSE => Self::CloseCircuit,
             KICK => Self::KickUser {
@@ -238,23 +246,27 @@ impl Message {
                 message: text(r.long()?)?,
             },
             IM => Self::ImprovedInstantMessage(InstantMessage::read(&mut r)?),
-            id => {
-                return Ok(Self::Unknown {
-                    id,
-                    payload: r.0.to_vec(),
-                });
-            }
-        };
-        if !r.0.is_empty() {
-            return Err(Error::TrailingData);
-        }
-        Ok(message)
+            id => Self::Unknown {
+                id,
+                payload: r.0.to_vec(),
+            },
+        })
     }
 
-    pub(crate) fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+    pub(crate) fn encode(&self, w: &mut Writer, extra_header: &[u8]) -> Result<(), Error> {
+        let start = |w: &mut Writer, id: u32| {
+            let bytes = id.to_be_bytes();
+            let prefix = match id {
+                1..=0xfe => &bytes[3..],
+                0xff01..=0xfffe => &bytes[2..],
+                _ => &bytes[..],
+            };
+            w.0.extend(prefix);
+            w.0.extend(extra_header);
+        };
         match self {
             Self::PacketAck(acks) => {
-                w.0.extend(ACK.to_be_bytes());
+                start(w, ACK);
                 w.0.push(count(acks.len())?);
                 for ack in acks {
                     w.0.extend(ack.to_le_bytes());
@@ -264,15 +276,19 @@ impl Message {
                 ping_id,
                 oldest_unacked,
             } => {
-                w.0.extend([START_PING as u8, *ping_id]);
+                start(w, START_PING);
+                w.0.push(*ping_id);
                 w.0.extend(oldest_unacked.to_le_bytes());
             }
-            Self::CompletePingCheck { ping_id } => w.0.extend([COMPLETE_PING as u8, *ping_id]),
+            Self::CompletePingCheck { ping_id } => {
+                start(w, COMPLETE_PING);
+                w.0.push(*ping_id);
+            }
             Self::UseCircuitCode {
                 agent,
                 circuit_code,
             } => {
-                w.0.extend(USE_CIRCUIT.to_be_bytes());
+                start(w, USE_CIRCUIT);
                 w.0.extend(circuit_code.to_le_bytes());
                 w.0.extend(agent.session_id);
                 w.0.extend(agent.agent_id);
@@ -281,7 +297,7 @@ impl Message {
                 agent,
                 circuit_code,
             } => {
-                w.0.extend(COMPLETE_MOVEMENT.to_be_bytes());
+                start(w, COMPLETE_MOVEMENT);
                 agent.write(w);
                 w.0.extend(circuit_code.to_le_bytes());
             }
@@ -293,7 +309,7 @@ impl Message {
                 timestamp,
                 channel_version,
             } => {
-                w.0.extend(MOVEMENT_COMPLETE.to_be_bytes());
+                start(w, MOVEMENT_COMPLETE);
                 agent.write(w);
                 w.floats(position);
                 w.floats(look_at);
@@ -302,32 +318,32 @@ impl Message {
                 w.text(channel_version, true)?;
             }
             Self::RegionHandshake(region) => {
-                w.0.extend(HANDSHAKE.to_be_bytes());
+                start(w, HANDSHAKE);
                 region.write(w)?;
             }
             Self::RegionHandshakeReply { agent, flags } => {
-                w.0.extend(HANDSHAKE_REPLY.to_be_bytes());
+                start(w, HANDSHAKE_REPLY);
                 agent.write(w);
                 w.0.extend(flags.to_le_bytes());
             }
             Self::LogoutRequest { agent } => {
-                w.0.extend(LOGOUT.to_be_bytes());
+                start(w, LOGOUT);
                 agent.write(w);
             }
             Self::LogoutReply { agent, inventory } => {
-                w.0.extend(LOGOUT_REPLY.to_be_bytes());
+                start(w, LOGOUT_REPLY);
                 agent.write(w);
                 w.0.push(count(inventory.len())?);
                 w.0.extend(inventory.as_flattened());
             }
-            Self::CloseCircuit => w.0.extend(CLOSE.to_be_bytes()),
+            Self::CloseCircuit => start(w, CLOSE),
             Self::KickUser {
                 target_ip,
                 target_port,
                 agent,
                 reason,
             } => {
-                w.0.extend(KICK.to_be_bytes());
+                start(w, KICK);
                 w.0.extend(target_ip);
                 w.0.extend(target_port.to_be_bytes());
                 agent.write(w);
@@ -339,7 +355,7 @@ impl Message {
                 chat_type,
                 channel,
             } => {
-                w.0.extend(VIEWER_CHAT.to_be_bytes());
+                start(w, VIEWER_CHAT);
                 agent.write(w);
                 w.text(message, true)?;
                 w.0.push(*chat_type);
@@ -355,7 +371,7 @@ impl Message {
                 position,
                 message,
             } => {
-                w.0.extend(SIM_CHAT.to_be_bytes());
+                start(w, SIM_CHAT);
                 w.text(from_name, false)?;
                 w.0.extend(source_id);
                 w.0.extend(owner_id);
@@ -364,17 +380,15 @@ impl Message {
                 w.text(message, true)?;
             }
             Self::ImprovedInstantMessage(im) => {
-                w.0.extend(IM.to_be_bytes());
+                start(w, IM);
                 im.write(w)?;
             }
             Self::Unknown { id, payload } => {
                 match *id {
-                    3..=0xfe => w.0.push(*id as u8),
-                    0xff01..=0xfffe => w.0.extend((*id as u16).to_be_bytes()),
                     USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
                     | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
                     | CLOSE => return Err(Error::InvalidMessageId),
-                    0xffff_0001.. => w.0.extend(id.to_be_bytes()),
+                    3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),
                     _ => return Err(Error::InvalidMessageId),
                 }
                 if payload.len() > crate::MAX_DATAGRAM {

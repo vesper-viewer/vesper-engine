@@ -9,7 +9,8 @@ const POSITION: [f32; 3] = [123.5, 45.25, 22.75];
 const NAME: &str = "Zoë Resident";
 const CHAT: &str = "Hello, 世界 🌙";
 
-fn sample(hex: &str, message: Message) {
+fn sample(hex: &str, message: Message) -> Vec<u8> {
+    assert!(hex.len().is_multiple_of(2));
     let wire: Vec<u8> = hex
         .as_bytes()
         .as_chunks::<2>()
@@ -24,6 +25,30 @@ fn sample(hex: &str, message: Message) {
     );
     assert_eq!(Packet::decode(&wire).unwrap(), expected);
     assert_eq!(expected.encode().unwrap(), wire);
+    for end in 0..wire.len() {
+        let prefix = Packet::decode(&wire[..end]);
+        let valid_legacy_end = match expected.message {
+            Message::PacketAck(_) => end == 10,
+            Message::LogoutReply { .. } => end == wire.len() - 33,
+            Message::RegionHandshake(_) => end == wire.len() - 14,
+            Message::ImprovedInstantMessage(_) => end == wire.len() - 4,
+            _ => false,
+        };
+        assert_eq!(
+            prefix.is_ok(),
+            valid_legacy_end,
+            "prefix {end} of {expected:?}"
+        );
+    }
+    for bit in 0..wire.len() * 8 {
+        let mut changed = wire.clone();
+        changed[bit / 8] ^= 1 << (bit % 8);
+        if let Ok(decoded) = Packet::decode(&changed) {
+            let encoded = decoded.encode().unwrap();
+            assert_eq!(Packet::decode(&encoded).unwrap().encode().unwrap(), encoded);
+        }
+    }
+    wire
 }
 
 #[test]
@@ -203,7 +228,7 @@ fn nearby_chat() {
 
 #[test]
 fn instant_message() {
-    sample(
+    let mut wire = sample(
         concat!(
             "c00102030400ffff0001fe111111111111111111111111111111112222222222",
             "2222222222222222222222000133333333333333333333333333333333785634",
@@ -231,4 +256,17 @@ fn instant_message() {
             }),
         }),
     );
+
+    wire.extend([2, 2, 0, 2, 0xff, 0, 2]);
+    let extended = Packet::decode(&wire).unwrap();
+    let Message::ImprovedInstantMessage(im) = &extended.message else {
+        panic!()
+    };
+    assert_eq!(
+        im.estate.as_ref().unwrap().metadata,
+        Some(vec![vec![0, 255], vec![]])
+    );
+    assert_eq!(extended.encode().unwrap(), wire);
+    wire.pop();
+    assert!(Packet::decode(&wire).is_err());
 }
