@@ -104,9 +104,45 @@ pub fn rehearse_login(
     cancelled: impl Fn() -> bool,
     prompt: impl FnOnce() -> Result<String, LoginError>,
 ) -> Result<CloseReason, LoginError> {
-    let agent = agent("https")?;
-    let endpoint = format!("https://127.0.0.1:{port}/cgi-bin/login.cgi");
-    let extra = linux_fixture();
+    let grant = fixture_login(Fixture::Https(port), credentials, cancelled, prompt)?;
+    Ok(if crate::logout::immediate_logout(grant).unwrap_or(false) {
+        CloseReason::LoggedOut
+    } else {
+        CloseReason::LogoutUnconfirmed
+    })
+}
+
+/// Only local test services. Neither route reads device identifiers.
+#[derive(Clone, Copy)]
+pub enum Fixture {
+    Https(std::num::NonZeroU16),
+    #[cfg(feature = "chat-rehearsal")]
+    OpenSim,
+}
+
+impl Fixture {
+    pub fn endpoint(self) -> String {
+        match self {
+            Self::Https(port) => format!("https://127.0.0.1:{port}/cgi-bin/login.cgi"),
+            #[cfg(feature = "chat-rehearsal")]
+            Self::OpenSim => "http://127.0.0.1:9000/".into(),
+        }
+    }
+}
+
+pub(crate) fn fixture_login(
+    fixture: Fixture,
+    credentials: Credentials,
+    cancelled: impl Fn() -> bool,
+    prompt: impl FnOnce() -> Result<String, LoginError>,
+) -> Result<Grant, LoginError> {
+    let endpoint = fixture.endpoint();
+    let (scheme, extra) = match fixture {
+        Fixture::Https(_) => ("https", linux_fixture()),
+        #[cfg(feature = "chat-rehearsal")]
+        Fixture::OpenSim => ("http", String::new()),
+    };
+    let agent = agent(scheme)?;
     let check = || {
         if cancelled() {
             Err(LoginError::Cancelled)
@@ -115,7 +151,7 @@ pub fn rehearse_login(
         }
     };
     let grant = authenticate(
-        "https",
+        scheme,
         || {
             check()?;
             prompt()
@@ -130,11 +166,7 @@ pub fn rehearse_login(
     if *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST {
         return Err(LoginError::LocalOnly);
     }
-    Ok(if crate::logout::immediate_logout(grant).unwrap_or(false) {
-        CloseReason::LoggedOut
-    } else {
-        CloseReason::LogoutUnconfirmed
-    })
+    Ok(grant)
 }
 
 pub(crate) fn agent(scheme: &str) -> Result<ureq::Agent, LoginError> {

@@ -216,6 +216,7 @@ struct Link {
     agent: AgentData,
     name: String,
     region: String,
+    direct_only: bool,
 }
 
 impl Client {
@@ -255,21 +256,58 @@ impl Client {
         credentials: Credentials,
         prompt: impl FnOnce() -> Result<String, LoginError>,
     ) -> Result<Person, LoginError> {
+        self.enter(
+            false,
+            || false,
+            || {
+                let grant = login::request(url, &credentials, || {
+                    if !lock(&self.state).session.can_answer_challenge() {
+                        return Err(LoginError::Cancelled);
+                    }
+                    let code = prompt();
+                    if !lock(&self.state).session.can_answer_challenge() {
+                        return Err(LoginError::Cancelled);
+                    }
+                    code
+                });
+                drop(credentials);
+                grant
+            },
+        )
+    }
+
+    /// Enter a disposable loopback region for the interactive chat rehearsal.
+    /// Cancellation during login closes a late grant without enabling chat.
+    #[cfg(feature = "chat-rehearsal")]
+    pub fn rehearse_chat(
+        &self,
+        fixture: login::Fixture,
+        credentials: Credentials,
+        cancelled: impl Fn() -> bool,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<Person, LoginError> {
+        self.enter(true, &cancelled, || {
+            login::fixture_login(
+                fixture,
+                credentials,
+                || cancelled() || !lock(&self.state).session.can_answer_challenge(),
+                prompt,
+            )
+        })
+    }
+
+    fn enter(
+        &self,
+        direct_only: bool,
+        cancelled: impl Fn() -> bool,
+        request: impl FnOnce() -> Result<Grant, LoginError>,
+    ) -> Result<Person, LoginError> {
         lock(&self.state)
             .session
             .start_login()
             .map_err(|_| LoginError::Busy)?;
-        let connected = connect(url, &credentials, || {
-            if !lock(&self.state).session.can_answer_challenge() {
-                return Err(LoginError::Cancelled);
-            }
-            let code = prompt();
-            if !lock(&self.state).session.can_answer_challenge() {
-                return Err(LoginError::Cancelled);
-            }
-            code
-        });
-        drop(credentials);
+        let connected = connect(request);
+        let cancelled = cancelled();
         let mut state = lock(&self.state);
         let (grant, socket, poll, waker) = match connected {
             Ok(connected) => connected,
@@ -289,7 +327,11 @@ impl Client {
             agent: grant.pass.agent,
             name: person.name.clone(),
             region: String::new(),
+            direct_only,
         });
+        if cancelled {
+            state.session.log_out(clock::now());
+        }
         state
             .session
             .login_succeeded(grant.pass, clock::now())
@@ -450,12 +492,10 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn connect(
-    url: &str,
-    credentials: &Credentials,
-    prompt: impl FnOnce() -> Result<String, LoginError>,
+    request: impl FnOnce() -> Result<Grant, LoginError>,
 ) -> Result<(Grant, UdpSocket, Poll, Waker), LoginError> {
     let (socket, poll, waker) = open_socket().map_err(LoginError::Socket)?;
-    let grant = login::request(url, credentials, prompt)?;
+    let grant = request()?;
     socket
         .connect(SocketAddr::V4(grant.simulator))
         .map_err(LoginError::Socket)?;
@@ -733,8 +773,15 @@ impl State {
                 })
             }
             Message::ImprovedInstantMessage(im) => {
-                let me = self.link.as_ref()?.agent.agent_id;
+                let link = self.link.as_ref()?;
+                let me = link.agent.agent_id;
                 let own = im.agent.agent_id == me;
+                if link.direct_only
+                    && (im.from_group
+                        || (im.to_agent_id != me && !(own && im.dialog == IM_AUTOMATIC_REPLY)))
+                {
+                    return None;
+                }
                 if im.offline == 1
                     && (im.to_agent_id != me || im.from_group || im.agent.agent_id == [0; 16])
                 {
@@ -812,6 +859,7 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         agent,
         name: "Ada Resident".into(),
         region: String::new(),
+        direct_only: false,
     });
     state.session.start_login().unwrap();
     state.session.log_out(Duration::ZERO);
@@ -861,6 +909,7 @@ fn a_new_login_skips_a_recently_retired_port() {
         },
         name: String::new(),
         region: String::new(),
+        direct_only: false,
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+chat-rehearsal = []
 supervised-login = []
 
 [dependencies]

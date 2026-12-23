@@ -14,6 +14,8 @@ Two clients can sign in to a local OpenSimulator region, exchange nearby chat an
 
 After [setup](#development), run `scripts/test-chat` on Linux with Python 3, Docker and Docker Compose. The script builds a fresh region and runs the clients on its isolated loopback network. It creates temporary accounts, prints their conversation and removes the project. The first build downloads OpenSimulator and dependencies.
 
+For an opt-in Linux [terminal chat rehearsal](.agents/skills/verify-engine/features/chat-rehearsal.md), use disposable local fixtures only. The separate `vesper-chat-rehearsal` command fixes one peer by UUID and previews each Nearby message or IM before sending. It never opens the inbox. It cannot connect to Second Life.
+
 Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.

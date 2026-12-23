@@ -163,12 +163,9 @@ def friends(region, password, ada, ben):
         store.wait(timeout=10)
 
 
-def test(region, binary, probe):
-    subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
-    password = secrets.token_hex(16)
-    names = ("Ada", "Ben")
+def accounts(region, names, password):
     ids = []
-    for name in (*names, "Cal"):
+    for name in names:
         subprocess.run(
             ["docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0"],
             input=f"create user {name} Resident {password} {name}@example.invalid\n\n\n",
@@ -179,6 +176,14 @@ def test(region, binary, probe):
             region, rf"Account {name} Resident ([0-9a-f-]+) created successfully"
         )
         ids.append(match[1])
+    return ids
+
+
+def test(region, binary, probe):
+    subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
+    password = secrets.token_hex(16)
+    names = ("Ada", "Ben")
+    ids = accounts(region, (*names, "Cal"), password)
     if "--friends" in sys.argv:
         return friends(region, password, *ids[:2])
     a = Client(region, names[0], password)

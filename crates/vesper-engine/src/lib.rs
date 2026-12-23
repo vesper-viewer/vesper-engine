@@ -20,6 +20,8 @@ pub use client::{
     Client, Conversation, Event, Person, Profile, ProfileError, SendError, Speaker, SpeakerKind,
 };
 pub use inbox::Friend;
+#[cfg(feature = "chat-rehearsal")]
+pub use login::Fixture;
 pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehearse_login};
 pub use uuid::Uuid;
 pub use vesper_proto::{CloseReason, SendId};

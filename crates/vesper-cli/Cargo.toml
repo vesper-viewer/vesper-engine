@@ -17,7 +17,13 @@ name = "vesper-sign-in"
 path = "src/bin/sign_in.rs"
 required-features = ["supervised-login"]
 
+[[bin]]
+name = "vesper-chat-rehearsal"
+path = "src/bin/chat_rehearsal.rs"
+required-features = ["chat-rehearsal"]
+
 [features]
+chat-rehearsal = ["vesper-engine/chat-rehearsal"]
 supervised-login = ["vesper-engine/supervised-login"]
 
 [lints]
