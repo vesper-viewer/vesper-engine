@@ -26,6 +26,8 @@ use vesper_proto::{
 const MAX_TEXT: usize = 1023;
 const MAX_DATAGRAM: usize = u16::MAX as usize;
 
+const NAME_BATCH: usize = 40;
+
 const SAY: u8 = 1;
 const START_TYPING: u8 = 4;
 const STOP_TYPING: u8 = 5;
@@ -402,8 +404,7 @@ fn resolve_names(
     if let Some((origin, seed)) = endpoint
         && let Some(directory) = inbox::Directory::open(&origin, &seed)
     {
-        // Keep UUID query parameters below 2 KiB per request.
-        for batch in ids.chunks(40) {
+        for batch in ids.chunks(NAME_BATCH) {
             if !current() {
                 return;
             }
@@ -431,7 +432,7 @@ fn resolve_names(
     if state.inbox.request != Some(request) {
         return;
     }
-    for ids in state.inbox.missing().chunks(40) {
+    for ids in state.inbox.missing().chunks(NAME_BATCH) {
         if let Ok(id) = state.send(Message::UuidNameRequest(ids.to_vec())) {
             state.internal.insert(id);
         }

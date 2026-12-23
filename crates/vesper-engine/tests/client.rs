@@ -761,15 +761,18 @@ fn delayed_names_do_not_cross_relogin_and_only_addressed_offline_ims_arrive() {
             ..message.clone()
         },
     );
-    for seq in [11, 11, 12] {
-        send(seq, message.clone());
+    let other = Uuid::from_u128(4);
+    for (seq, sender) in [(11, peer), (11, peer), (12, other), (13, peer)] {
+        let mut line = message.clone();
+        line.agent.agent_id = sender.into_bytes();
+        send(seq, line);
     }
-    for _ in 0..2 {
+    for sender in [peer, other, peer] {
         assert_eq!(
             next(),
             Event::OfflineMessage {
                 from: Speaker {
-                    id: peer,
+                    id: sender,
                     name: "Ada Resident".into(),
                     kind: SpeakerKind::Avatar
                 },
@@ -778,7 +781,7 @@ fn delayed_names_do_not_cross_relogin_and_only_addressed_offline_ims_arrive() {
             }
         );
     }
-    reply(&region, 13, Message::CloseCircuit);
+    reply(&region, 14, Message::CloseCircuit);
     assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
 }
 

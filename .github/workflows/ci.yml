@@ -32,3 +32,5 @@ jobs:
           scripts/test-sign-in "${CARGO_TARGET_DIR:-target}/debug/vesper-sign-in"
       - name: Exchange nearby chat and IMs on OpenSimulator
         run: scripts/test-chat
+      - name: Check friends and stored IMs on a fresh OpenSimulator
+        run: scripts/test-chat --friends

@@ -35,17 +35,12 @@ const COMMANDS: &str = "Type a line to say it nearby.
 
 fn friend_line(friend: &Friend) -> String {
     let status = if friend.online { "online" } else { "offline" };
-    format!(
-        "[friend {}] {status} {}",
-        friend.id,
-        clean(
-            friend
-                .display_name
-                .as_deref()
-                .or(friend.account_name.as_deref())
-                .unwrap_or("")
-        )
-    )
+    let label = match (&friend.display_name, &friend.account_name) {
+        (Some(name), _) => format!(" display {}", clean(name)),
+        (_, Some(name)) => format!(" account {}", clean(name)),
+        _ => String::new(),
+    };
+    format!("[friend {}] {status}{label}", friend.id)
 }
 
 fn main() -> ExitCode {

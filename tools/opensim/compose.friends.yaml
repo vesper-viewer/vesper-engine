@@ -1,0 +1,4 @@
+services:
+  region:
+    build:
+      target: friends

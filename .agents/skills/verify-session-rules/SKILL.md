@@ -80,4 +80,4 @@ After you change the model, break the code in a scratch copy and confirm that th
 
 ## Keep it current
 
-Last confirmed at `9fdb20bd5ef4`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
+Last confirmed at `9ea128e6aa22`. The four searches cover circuit ownership, delivery and logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.

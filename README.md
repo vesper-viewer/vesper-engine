@@ -4,7 +4,7 @@ Vesper Engine is the Rust core for [Vesper Viewer](https://github.com/vesper-vie
 
 ## Status
 
-Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. Live chat remains unverified. Friends, group chat and offline storage are outside this version.
+Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. The local client also reads friends, presence, display names and stored IMs. These features and chat remain unverified on Second Life. The engine keeps no message history on disk and does not support group chat.
 
 - `vesper-proto` encodes and decodes UDP packets. Its `Session` handles region entry, acknowledgements, retransmission, duplicate packets and logout without network I/O.
 - `vesper-engine` runs login and the UDP connection. It delivers events in arrival order and requests no textures.
@@ -13,6 +13,8 @@ Two clients can sign in to a local OpenSimulator region, exchange nearby chat an
 ## Try local chat
 
 After [setup](#development), run `scripts/test-chat` on Linux with Python 3, Docker and Docker Compose. The script builds a fresh region and runs the clients on its isolated loopback network. It creates temporary accounts, prints their conversation and removes the project. The first build downloads OpenSimulator and dependencies.
+
+Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.
 
@@ -45,6 +47,12 @@ For a local HTTPS server that requests a code, use `log_in_with_mfa` instead. Th
 The ordinary loopback chat CLI hides code entry and requires an interactive terminal. Press Enter with an empty code to cancel. Plain `log_in`, piped input and a second challenge return `MfaRequired` on HTTPS. The engine discards remembered-device data. Any future secure storage belongs to the caller.
 
 Call `send` with `Conversation::Nearby` or `Conversation::Im(peer)` and up to 1,023 bytes of UTF-8 text without a zero character. Display each accepted send once. Repeated text gets a new `SendId` and the engine filters the avatar’s own echoes. Messages and typing events include the conversation, speaker ID, name and kind.
+
+After each `Event::Active`, call `start_inbox()` to load friends and request stored IMs. Repeated calls have no effect during that login. The terminal client does this automatically.
+
+- Replace the roster on `Event::Friends`. An empty vector means no friends. `None` means no list was available. Apply each `Event::FriendChanged` by `Friend.id`, the same UUID used in `Conversation::Im`. Clear the roster on `Closed`. Membership is a login snapshot.
+- Show `display_name` when available, otherwise `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
+- Route `Event::OfflineMessage` by `from.id`, preserving the speaker kind, text and Unix timestamp (zero means unknown). Do not collapse identical lines. `OfflineRequestUnconfirmed` means the request lacked an acknowledgement. The protocol has no end-of-inbox marker.
 
 Call `request_profile(avatar)` only when the user chooses to view a profile. Use the same `SpeakerKind::Avatar` speaker ID as for an IM. Keep the returned request ID and compare it and the avatar ID with `Event::Profile` before displaying a result. The event replaces a chat acknowledgement for this request.
 
