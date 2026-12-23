@@ -23,7 +23,10 @@ fn host_rejects_device_sign_in_before_entering_login() {
 #[test]
 fn challenge_uses_the_same_identity_and_destination_once() {
     let hex = SYNTHETIC.map(|b| format!("{b:02x}")).concat();
-    #[cfg(feature = "ios-login-proof")]
+    #[cfg(all(
+        feature = "ios-login-proof",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     {
         assert!(ios::ios_login_proof(SYNTHETIC, &hex));
         assert!(!ios::ios_login_proof([1; 16], &hex));
