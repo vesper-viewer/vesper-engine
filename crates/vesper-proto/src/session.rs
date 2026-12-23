@@ -35,6 +35,12 @@ pub enum Event {
     /// A message from the simulator, once per packet, in arrival order. Packets can arrive out of
     /// order.
     Message(Message),
+    /// Compare positions within this circuit only, separately for each avatar.
+    Presence {
+        position: i64,
+        online: bool,
+        avatars: Vec<crate::Uuid>,
+    },
     /// The simulator received this send. It says nothing about the recipient.
     Acknowledged(SendId),
     /// No acknowledgement arrived for this send. The message may have.
@@ -313,6 +319,7 @@ impl Session {
             return Ok(());
         };
         let packet = Packet::decode(datagram)?;
+        let sequence = packet.sequence;
         let Receipt {
             acknowledged,
             new_message,
@@ -325,7 +332,7 @@ impl Session {
             }
         }
         if let Some(message) = new_message
-            && let Some(reason) = connection.handle(message, &mut self.events, now)
+            && let Some(reason) = connection.handle(message, sequence, &mut self.events, now)
         {
             self.close(reason, false);
         } else {
@@ -479,6 +486,7 @@ impl Connection {
     fn handle(
         &mut self,
         message: Message,
+        sequence: u32,
         events: &mut VecDeque<Event>,
         now: Duration,
     ) -> Option<CloseReason> {
@@ -505,6 +513,22 @@ impl Connection {
             cancelled: true, ..
         } = self.stage
         {
+            return None;
+        }
+        let online = matches!(message, Message::OnlineNotification(_));
+        if let Message::OnlineNotification(avatars) | Message::OfflineNotification(avatars) =
+            message
+        {
+            if !matches!(
+                self.stage,
+                Stage::Finishing { .. } | Stage::LoggingOut { .. }
+            ) {
+                events.push_back(Event::Presence {
+                    position: self.circuit.position(sequence),
+                    online,
+                    avatars,
+                });
+            }
             return None;
         }
         let entered = matches!(&message, Message::AgentMovementComplete { agent, .. } if *agent == self.agent);

@@ -308,3 +308,31 @@ fn avatar_properties() {
         }),
     );
 }
+
+#[test]
+fn presence_and_offline_retrieval() {
+    sample(
+        "400102030400ffff00ff1111111111111111111111111111111122222222222222222222222222222222",
+        Message::RetrieveInstantMessages(AGENT),
+    );
+    sample(
+        "400102030400ffff0142021111111111111111111111111111111122222222222222222222222222222222",
+        Message::OnlineNotification(vec![[0x11; 16], [0x22; 16]]),
+    );
+    sample(
+        "400102030400ffff01430122222222222222222222222222222222",
+        Message::OfflineNotification(vec![[0x22; 16]]),
+    );
+}
+
+#[test]
+fn account_name_lookup() {
+    sample(
+        "400102030400ffff00eb0122222222222222222222222222222222",
+        Message::UuidNameRequest(vec![[0x22; 16]]),
+    );
+    sample(
+        "400102030400ffff00ec01222222222222222222222222222222220441646100095265736964656e7400",
+        Message::UuidNameReply(vec![([0x22; 16], "Ada".into(), "Resident".into())]),
+    );
+}

@@ -133,7 +133,7 @@ impl World {
                 Event::Acknowledged(id) => *self.seen.acknowledged.entry(id).or_default() += 1,
                 Event::Unconfirmed(id) => *self.seen.unconfirmed.entry(id).or_default() += 1,
                 Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
-                Event::Message(_) => {}
+                Event::Message(_) | Event::Presence { .. } => {}
                 Event::Closed(reason) => {
                     self.seen.closed = Some(reason);
                     self.seen.login = Login::None;

@@ -37,6 +37,10 @@ fn grant(address: &str, port: u16) -> String {
 }
 
 fn login(client: &Client, cancel: bool) -> UdpSocket {
+    login_with(client, cancel, |_| String::new())
+}
+
+fn login_with(client: &Client, cancel: bool, fields: impl FnOnce(u16) -> String) -> UdpSocket {
     let login = Server::http("127.0.0.1:0").unwrap();
     let region = UdpSocket::bind("127.0.0.1:0").unwrap();
     region.set_read_timeout(Some(WAIT)).unwrap();
@@ -48,6 +52,7 @@ fn login(client: &Client, cancel: bool) -> UdpSocket {
         let mut body = String::new();
         request.as_reader().read_to_string(&mut body).unwrap();
         assert!(body.contains("A&amp;B"));
+        assert!(body.contains("<string>buddy-list</string>"));
         assert!(!body.contains("test-only"));
         assert!(matches!(
             client.log_in(&url, credentials()),
@@ -57,7 +62,10 @@ fn login(client: &Client, cancel: bool) -> UdpSocket {
             client.log_out();
         }
         request
-            .respond(Response::from_string(grant("127.0.0.1", port)))
+            .respond(Response::from_string(
+                grant("127.0.0.1", port)
+                    .replace("</struct>", &format!("{}</struct>", fields(port))),
+            ))
             .unwrap();
         let person = attempt.join().unwrap().unwrap();
         assert_eq!(person.id, Uuid::from_bytes(AGENT.agent_id));
@@ -131,7 +139,10 @@ fn enter() -> (Client, Receiver<Event>, UdpSocket) {
 }
 
 fn enter_region(client: &Client, events: &Receiver<Event>) -> UdpSocket {
-    let region = login(client, false);
+    activate(login(client, false), events)
+}
+
+fn activate(region: UdpSocket, events: &Receiver<Event>) -> UdpSocket {
     let open = receive_reliable(&region);
     reply(&region, 1, Message::PacketAck(vec![open.sequence]));
     let movement = receive_reliable(&region);
@@ -565,4 +576,266 @@ fn cancellation_after_password_stops_rehearsal_before_connecting() {
         server.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+fn inbox_region(client: &Client, events: &Receiver<Event>, ids: &[Uuid]) -> (UdpSocket, Server) {
+    let region = login_with(client, false, |port| {
+        let buddies: String = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    "<value><struct><member><name>buddy_id</name>\
+                <value><string>{id}</string></value></member></struct></value>"
+                )
+            })
+            .collect();
+        format!(
+            "<member><name>buddy-list</name><value><array><data>{buddies}</data></array></value></member><member><name>seed_capability</name><value>http://127.0.0.1:{port}/CAPS/seed/</value></member>"
+        )
+    });
+    let server = Server::http(region.local_addr().unwrap()).unwrap();
+    let region = activate(region, events);
+    client.start_inbox().unwrap();
+    client.start_inbox().unwrap();
+    let fetch = receive_reliable(&region);
+    assert_eq!(fetch.message, Message::RetrieveInstantMessages(AGENT));
+    reply(&region, 6, Message::PacketAck(vec![fetch.sequence]));
+    (region, server)
+}
+
+fn lookup(server: &Server) -> tiny_http::Request {
+    let mut seed = server.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(seed.url(), "/CAPS/seed/");
+    let mut request = String::new();
+    seed.as_reader().read_to_string(&mut request).unwrap();
+    assert_eq!(
+        request,
+        "<llsd><array><string>GetDisplayNames</string></array></llsd>"
+    );
+    seed.respond(Response::from_string(format!(
+        "<llsd><map><key>GetDisplayNames</key><string>http://{}/names</string></map></llsd>",
+        server.server_addr()
+    )))
+    .unwrap();
+    server.recv_timeout(WAIT).unwrap().unwrap()
+}
+
+fn names(ids: &[Uuid], name: &str) -> Response<std::io::Cursor<Vec<u8>>> {
+    let rows: String = ids
+        .iter()
+        .map(|id| {
+            format!(
+                "<map><key>id</key><uuid>{id}</uuid>\
+            <key>display_name</key><string>{name}</string></map>"
+            )
+        })
+        .collect();
+    Response::from_string(format!(
+        "<llsd><map><key>agents</key><array>{rows}</array></map></llsd>"
+    ))
+}
+
+#[test]
+fn same_names_and_reordered_presence_stay_with_the_right_friend() {
+    use vesper_engine::Friend;
+    let (client, events) = Client::new();
+    assert_eq!(client.start_inbox(), Err(SendError::NotActive));
+    let next = || events.recv_timeout(WAIT).unwrap();
+    let a = Uuid::from_u128(3);
+    let b = Uuid::from_u128(4);
+    let stranger = Uuid::from_u128(5);
+    let (region, server) = inbox_region(
+        &client,
+        &events,
+        &[b, a, a, Uuid::nil(), Uuid::from_bytes(AGENT.agent_id)],
+    );
+    let friend = |id, online, display_name: Option<&str>| Friend {
+        id,
+        online,
+        account_name: None,
+        display_name: display_name.map(str::to_owned),
+    };
+    assert_eq!(
+        next(),
+        Event::Friends(Some(vec![friend(a, false, None), friend(b, false, None)]))
+    );
+    let request = lookup(&server);
+    assert_eq!(request.url(), format!("/names?ids={a}&ids={b}"));
+    reply(
+        &region,
+        12,
+        Message::OnlineNotification(vec![a.into_bytes(), stranger.into_bytes()]),
+    );
+    assert_eq!(next(), Event::FriendChanged(friend(a, true, None)));
+    reply(
+        &region,
+        15,
+        Message::OnlineNotification(vec![a.into_bytes()]),
+    );
+    reply(
+        &region,
+        14,
+        Message::OfflineNotification(vec![a.into_bytes()]),
+    );
+    reply(
+        &region,
+        13,
+        Message::OnlineNotification(vec![b.into_bytes()]),
+    );
+    assert_eq!(next(), Event::FriendChanged(friend(b, true, None)));
+    request.respond(names(&[stranger, b, a], "同名")).unwrap();
+    for id in [b, a] {
+        assert_eq!(next(), Event::FriendChanged(friend(id, true, Some("同名"))));
+    }
+    reply(
+        &region,
+        16,
+        Message::OfflineNotification(vec![a.into_bytes()]),
+    );
+    assert_eq!(next(), Event::FriendChanged(friend(a, false, Some("同名"))));
+    client.log_out();
+    assert_eq!(
+        receive_reliable(&region).message,
+        Message::LogoutRequest { agent: AGENT }
+    );
+    logout_reply(&region);
+    assert_eq!(next(), Event::Closed(CloseReason::LoggedOut));
+}
+
+#[test]
+fn delayed_names_do_not_cross_relogin_and_only_addressed_offline_ims_arrive() {
+    use vesper_engine::{Speaker, SpeakerKind};
+    let (client, events) = Client::new();
+    let peer = Uuid::from_u128(3);
+    let next = || events.recv_timeout(WAIT).unwrap();
+    let (old, first) = inbox_region(&client, &events, &[peer]);
+    let snapshot = next();
+    let delayed = lookup(&first);
+    reply(&old, 7, Message::CloseCircuit);
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+    let (region, second) = inbox_region(&client, &events, &[peer]);
+    assert_eq!(next(), snapshot);
+    delayed.respond(names(&[peer], "Old")).unwrap();
+    lookup(&second).respond(names(&[peer], "New")).unwrap();
+    assert!(
+        matches!(next(),Event::FriendChanged(f) if f.id==peer && f.display_name.as_deref()==Some("New") && !f.online)
+    );
+    let message = vesper_proto::InstantMessage {
+        agent: AgentData {
+            agent_id: peer.into_bytes(),
+            session_id: [0; 16],
+        },
+        from_group: false,
+        to_agent_id: AGENT.agent_id,
+        parent_estate_id: 0,
+        region_id: [0; 16],
+        position: [0.; 3],
+        offline: 1,
+        dialog: 0,
+        id: [9; 16],
+        timestamp: 123,
+        from_agent_name: "Ada Resident".into(),
+        message: "Same".into(),
+        binary_bucket: vec![],
+        estate: None,
+    };
+    let send = |seq, im| reply(&region, seq, Message::ImprovedInstantMessage(im));
+    send(
+        7,
+        vesper_proto::InstantMessage {
+            to_agent_id: [8; 16],
+            ..message.clone()
+        },
+    );
+    send(
+        8,
+        vesper_proto::InstantMessage {
+            from_group: true,
+            ..message.clone()
+        },
+    );
+    send(
+        9,
+        vesper_proto::InstantMessage {
+            dialog: 41,
+            ..message.clone()
+        },
+    );
+    for seq in [11, 11, 12] {
+        send(seq, message.clone());
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            next(),
+            Event::OfflineMessage {
+                from: Speaker {
+                    id: peer,
+                    name: "Ada Resident".into(),
+                    kind: SpeakerKind::Avatar
+                },
+                timestamp: 123,
+                text: "Same".into()
+            }
+        );
+    }
+    reply(&region, 13, Message::CloseCircuit);
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+}
+
+#[test]
+fn names_stay_on_the_region_origin_and_missing_labels_fall_back_by_id() {
+    let (client, events) = Client::new();
+    let next = || events.recv_timeout(WAIT).unwrap();
+    let id = Uuid::from_u128(23);
+    let (region, server) = inbox_region(&client, &events, &[id]);
+    assert!(matches!(next(),Event::Friends(Some(list)) if list.len()==1));
+    let other = Server::http("127.0.0.1:0").unwrap();
+    server
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap()
+        .respond(Response::from_string(format!(
+            "<llsd><map><key>GetDisplayNames</key><string>http://{}/names</string></map></llsd>",
+            other.server_addr()
+        )))
+        .unwrap();
+    let fallback = receive_reliable(&region);
+    assert_eq!(
+        fallback.message,
+        Message::UuidNameRequest(vec![id.into_bytes()])
+    );
+    assert!(other.try_recv().unwrap().is_none());
+    reply(&region, 7, Message::PacketAck(vec![fallback.sequence]));
+    reply(
+        &region,
+        8,
+        Message::UuidNameReply(vec![
+            ([8; 16], "Unlisted".into(), "Resident".into()),
+            (id.into_bytes(), "Alex".into(), "Resident".into()),
+        ]),
+    );
+    assert!(
+        matches!(next(), Event::FriendChanged(f) if f.id==id && f.account_name.as_deref()==Some("Alex Resident") && f.display_name.is_none())
+    );
+    reply(&region, 9, Message::CloseCircuit);
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+}
+
+#[test]
+fn absent_and_empty_rosters_differ_and_failed_retrieval_is_visible() {
+    let (client, events, region) = enter();
+    let next = || events.recv_timeout(WAIT).unwrap();
+    client.start_inbox().unwrap();
+    assert_eq!(next(), Event::Friends(None));
+    assert_eq!(
+        receive_reliable(&region).message,
+        Message::RetrieveInstantMessages(AGENT)
+    );
+    reply(&region, 9, Message::CloseCircuit);
+    assert_eq!(next(), Event::OfflineRequestUnconfirmed);
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+    let (region, _server) = inbox_region(&client, &events, &[]);
+    assert_eq!(next(), Event::Friends(Some(vec![])));
+    reply(&region, 9, Message::CloseCircuit);
+    assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
 }
