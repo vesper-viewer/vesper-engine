@@ -15,7 +15,7 @@ Compare the five new [wire samples](packets.md) for presence, account names and 
 
 - Calling `start_inbox` twice requests stored IMs once. An omitted list differs from an empty list. Closing before acknowledgement produces a separate offline request warning. Start logout with the request still pending. Withhold its acknowledgement and confirm logout. The warning must precede the confirmed logout event.
 - The roster excludes self, duplicate and nil IDs. Two friends with the same display name retain separate presence, even when an earlier notification arrives after a newer one. An unrelated ID in a name response or presence notification never creates a friend.
-- The engine requests only `GetDisplayNames` from the seed. A name service on another port receives no request. Only an account name reply for a listed ID supplies a fallback.
+- Name resolution requests only `GetDisplayNames` from the seed. A name service on another port receives no request. Only an account name reply for a listed ID supplies a fallback.
 - Hold the first name response across a disconnect. After signing back in, release it and answer the current request with a different label. Only the second label should appear.
 - Drop misaddressed, group and typing packets from the stored direct IM stream. Repeating a packet number must not show another line. Repeating the text with new packet numbers must preserve sender order and timestamps, even when two senders have the same name. A stored message from an object owned by the recipient must arrive as an object message. An avatar echo with the same sender ID must stay hidden.
 
@@ -28,3 +28,15 @@ Run the [ordinary chat check](chat.md) and then `scripts/test-chat --friends`. E
 3. Ben receives both stored messages from Ada with nonzero timestamps. Sign in again and check for an empty retrieval and no replay. Verify all four sessions went offline and Compose removed its resources.
 
 This checks the local protocol and an ephemeral backing store. It does not establish durable grid storage, live name behavior or Second Life delivery. Those require separately authorized supervised accounts.
+
+## Visible friend pictures
+
+Run `cargo test --locked -p vesper-engine --all-features picture` with no real account or service connection. The loopback fixtures send synthetic profile data and a one-pixel JPEG 2000 codestream.
+
+- Wait for the roster. Confirm no image is requested automatically. Ask for a visible friend and check the simulator request contains that avatar ID. Only a reply for the signed-in agent and selected avatar supplies the Second Life `image_id`. Ignore the first life image. A missing image leaves a placeholder.
+- Keep a profile lookup and chat active during a delayed download. Neither depends on its success. Refuse nonfriends, duplicates and a fifth concurrent request. Deliver an old response after a new login with the same friend. It must never replace the new picture.
+- Check both the seed and returned asset capability. Local fixtures stay on the exact login origin. The grid accepts HTTPS on the [Agni simulator hosts](ios-login.md#friend-names) and the exact HTTPS asset CDN root for returned texture capabilities only. Unsupported routes fail closed. Never log capability URLs or picture bytes.
+- The client asks for `GetTexture` and `ViewerAsset` on demand. The [HTTP texture request](https://wiki.secondlife.com/wiki/HTTP_Texture) carries only the image ID and ordinary HTTP headers. No login credentials, saved grants, redirects or world downloads. Allow up to ten seconds each for metadata, discovery and download. Reject oversized responses and unexpected formats. The engine checks the signature. The app must validate and downsample the image when decoding it.
+- Network work already in progress can finish after logout. The engine drops late results and clears pending requests. Profile replies carry no request number, so two requests for the same avatar on one circuit can share a reply.
+
+These checks establish no live service or device decoding result.

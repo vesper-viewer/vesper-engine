@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exchanges nearby chat and instant messages with a simulator.
-//! The engine has no user interface and requests no textures or other world detail.
+//! The engine has no user interface and requests no world detail. Friend pictures load only on explicit request.
 //!
 //! Each [`Client`] is one avatar. Logging in returns who it is. Everything after that arrives, in
 //! order, on the receiver made with the client.
@@ -37,7 +37,8 @@ mod logout;
 pub mod supervised;
 
 pub use client::{
-    Client, Conversation, Event, Person, Profile, ProfileError, SendError, Speaker, SpeakerKind,
+    Client, Conversation, Event, Person, PictureError, Profile, ProfileError, SendError, Speaker,
+    SpeakerKind,
 };
 pub use inbox::Friend;
 #[cfg(feature = "chat-rehearsal")]
