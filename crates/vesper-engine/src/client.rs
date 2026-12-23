@@ -221,11 +221,32 @@ impl Client {
     /// the server briefly admits the avatar to clear its presence at logout. The client
     /// never becomes active.
     pub fn log_in(&self, url: &str, credentials: Credentials) -> Result<Person, LoginError> {
+        self.log_in_with_mfa(url, credentials, || Err(LoginError::MfaRequired))
+    }
+
+    /// Like [`Self::log_in`], with a single code prompt on an HTTPS challenge.
+    /// Return six digits or [`LoginError::Cancelled`] to decline. The prompt runs without the session lock.
+    /// Cancellation suppresses the retry when the prompt returns.
+    pub fn log_in_with_mfa(
+        &self,
+        url: &str,
+        credentials: Credentials,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<Person, LoginError> {
         lock(&self.state)
             .session
             .start_login()
             .map_err(|_| LoginError::Busy)?;
-        let connected = connect(url, &credentials);
+        let connected = connect(url, &credentials, || {
+            if !lock(&self.state).session.can_answer_challenge() {
+                return Err(LoginError::Cancelled);
+            }
+            let code = prompt();
+            if !lock(&self.state).session.can_answer_challenge() {
+                return Err(LoginError::Cancelled);
+            }
+            code
+        });
         drop(credentials);
         let mut state = lock(&self.state);
         let (grant, socket, poll, waker) = match connected {
@@ -330,9 +351,10 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 fn connect(
     url: &str,
     credentials: &Credentials,
+    prompt: impl FnOnce() -> Result<String, LoginError>,
 ) -> Result<(Grant, UdpSocket, Poll, Waker), LoginError> {
     let (socket, poll, waker) = open_socket().map_err(LoginError::Socket)?;
-    let grant = login::request(url, credentials)?;
+    let grant = login::request(url, credentials, prompt)?;
     socket
         .connect(SocketAddr::V4(grant.simulator))
         .map_err(LoginError::Socket)?;

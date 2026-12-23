@@ -207,6 +207,11 @@ impl Session {
         Ok(())
     }
 
+    /// A challenge may continue only the pending login, before cancellation.
+    pub fn can_answer_challenge(&self) -> bool {
+        matches!(self.phase, Phase::LoggingIn { cancelled: false })
+    }
+
     pub fn login_failed(&mut self) -> Result<(), SessionError> {
         let Phase::LoggingIn { .. } = self.phase else {
             return Err(SessionError::NoLogin);

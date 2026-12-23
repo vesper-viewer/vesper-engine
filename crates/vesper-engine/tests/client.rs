@@ -21,6 +21,21 @@ fn credentials() -> Credentials {
     }
 }
 
+fn grant(address: &str, port: u16) -> String {
+    format!(
+        r#"<methodResponse><params><param><value><struct>
+          <member><name>login</name><value>true</value></member>
+          <member><name>agent_id</name><value>11111111-1111-1111-1111-111111111111</value></member>
+          <member><name>session_id</name><value>22222222-2222-2222-2222-222222222222</value></member>
+          <member><name>circuit_code</name><value><i4>-1</i4></value></member>
+          <member><name>sim_ip</name><value>{address}</value></member>
+          <member><name>sim_port</name><value>{port}</value></member>
+          <member><name>first_name</name><value>"A&amp;B"</value></member>
+          <member><name>last_name</name><value>Resident</value></member>
+        </struct></value></param></params></methodResponse>"#
+    )
+}
+
 fn login(client: &Client, cancel: bool) -> UdpSocket {
     let login = Server::http("127.0.0.1:0").unwrap();
     let region = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -41,16 +56,9 @@ fn login(client: &Client, cancel: bool) -> UdpSocket {
         if cancel {
             client.log_out();
         }
-        request.respond(Response::from_string(format!(r#"<methodResponse><params><param><value><struct>
-          <member><name>login</name><value>true</value></member>
-          <member><name>agent_id</name><value>11111111-1111-1111-1111-111111111111</value></member>
-          <member><name>session_id</name><value>22222222-2222-2222-2222-222222222222</value></member>
-          <member><name>circuit_code</name><value><i4>-1</i4></value></member>
-          <member><name>sim_ip</name><value>127.0.0.1</value></member>
-          <member><name>sim_port</name><value>{port}</value></member>
-          <member><name>first_name</name><value>"A&amp;B"</value></member>
-          <member><name>last_name</name><value>Resident</value></member>
-        </struct></value></param></params></methodResponse>"#))).unwrap();
+        request
+            .respond(Response::from_string(grant("127.0.0.1", port)))
+            .unwrap();
         let person = attempt.join().unwrap().unwrap();
         assert_eq!(person.id, Uuid::from_bytes(AGENT.agent_id));
         assert_eq!(person.name, "A&B Resident");
@@ -464,4 +472,97 @@ fn signing_back_in_does_not_revive_a_profile_request() {
     );
     reply(&current, 9, Message::CloseCircuit);
     assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+}
+
+#[test]
+fn only_local_endpoints_can_open_a_circuit() {
+    let (client, events) = Client::new();
+    for url in [
+        "https://192.0.2.1:443/",
+        "https://example.invalid:443/",
+        "https://127.0.0.1:443@192.0.2.1:443/",
+        "https://127.0.0.1:443/?next=elsewhere",
+        "ftp://127.0.0.1:9000/",
+    ] {
+        assert!(matches!(
+            client.log_in(url, credentials()),
+            Err(LoginError::LocalOnly)
+        ));
+    }
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr());
+    thread::scope(|threads| {
+        let attempt = threads.spawn(|| client.log_in(&url, credentials()));
+        let request = server.recv_timeout(WAIT).unwrap().unwrap();
+        request
+            .respond(Response::from_string(grant("192.0.2.1", 9000)))
+            .unwrap();
+        assert!(matches!(
+            attempt.join().unwrap(),
+            Err(LoginError::LocalOnly)
+        ));
+    });
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn http_never_prompts_or_follows_a_challenge() {
+    let (client, events) = Client::new();
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr());
+    let challenge = r#"<member><name>login</name><value>false</value></member>
+        <member><name>reason</name><value>mfa_challenge</value></member>"#;
+    thread::scope(|threads| {
+        for (case, fields) in [
+            ("challenge", challenge.to_owned()),
+            ("duplicate", challenge.repeat(2)),
+            (
+                "failure",
+                r#"<member><name>login</name><value>false</value></member>
+                <member><name>reason</name><value>private-marker</value></member>
+                <member><name>message</name><value>private-marker</value></member>"#
+                    .to_owned(),
+            ),
+            (
+                "redirect",
+                r#"<member><name>login</name><value>indeterminate</value></member>
+                <member><name>next_url</name><value>private-marker</value></member>"#
+                    .to_owned(),
+            ),
+        ] {
+            let attempt = threads.spawn(|| {
+                client.log_in_with_mfa(&url, credentials(), || panic!("unexpected prompt"))
+            });
+            let request = server.recv_timeout(WAIT).unwrap().unwrap();
+            request.respond(Response::from_string(format!(
+                "<methodResponse><params><param><value><struct>{fields}</struct></value></param></params></methodResponse>"
+            ))).unwrap();
+            let error = attempt.join().unwrap().unwrap_err();
+            assert!(!format!("{error} {error:?}").contains("private-marker"));
+            match case {
+                "challenge" => assert!(matches!(error, LoginError::MfaRequiresHttps)),
+                "failure" => assert!(matches!(error, LoginError::Rejected { .. })),
+                _ => assert!(matches!(error, LoginError::InvalidResponse(_))),
+            }
+            assert!(server.try_recv().unwrap().is_none());
+            assert!(events.try_recv().is_err());
+        }
+    });
+}
+
+#[test]
+fn cancellation_after_password_stops_rehearsal_before_connecting() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let result = vesper_engine::rehearse_login(
+        server.local_addr().unwrap().port().try_into().unwrap(),
+        credentials(),
+        || true,
+        || panic!("unexpected prompt"),
+    );
+    assert!(matches!(result, Err(LoginError::Cancelled)));
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

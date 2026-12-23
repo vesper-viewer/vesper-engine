@@ -4,7 +4,7 @@ Vesper Engine is the Rust core for [Vesper Viewer](https://github.com/vesper-vie
 
 ## Status
 
-Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The client accepts IPv4 loopback addresses only. Use disposable test accounts. The login request uses plain HTTP. Real Second Life login, friends, group chat and offline storage are outside this version.
+Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. Live chat remains unverified. Friends, group chat and offline storage are outside this version.
 
 - `vesper-proto` encodes and decodes UDP packets. Its `Session` handles region entry, acknowledgements, retransmission, duplicate packets and logout without network I/O.
 - `vesper-engine` runs login and the UDP connection. It delivers events in arrival order and requests no textures.
@@ -22,9 +22,27 @@ cargo run --locked --bin vesper -- http://127.0.0.1:9000/ Ada Resident
 
 Enter the password at the prompt. Piped input uses the first line for the password. Wait for the region name. Type a line for nearby chat or use `/im <avatar ID> <text>` with the UUID shown beside a speaker. The CLI prints usage for `/IM` and `/msg`. It also rejects `/im` or `/msg` joined directly to a UUID, regardless of case. Other unrecognized commands can appear in nearby chat. Use `/profile <avatar ID>` to read the avatar’s About and Born On fields. Send `/typing on` and `/typing off` nearby or append the peer UUID to either command for an IM. Use `/quit`, Ctrl-D or Ctrl-C to log out.
 
+## Try a verification challenge
+
+Run `scripts/test-login` on Linux with Python 3.10 or later and the OpenSSL command line. It generates a disposable HTTPS server, test inputs and a certificate trusted only by the test client. No account or grid is needed. See [login verification](.agents/skills/verify-engine/features/login.md) for the checks and protocol references.
+
+On Linux, the script also drives `vesper --rehearse-login <HTTPS port>` in a private terminal. This command is for the synthetic server only. The terminal shows confirmation, test username and code as you type. The engine’s `rehearse_login` function returns a separate logout result for each call. Only the password is hidden. A grant triggers immediate logout without chat. Only a matching logout reply gives a successful exit. A terms prompt, required notice or handoff stops the attempt. Never enter real credentials in the rehearsal.
+
+The local channel is `Vesper Offline Test`. Run `vesper --version` to see the channel and four-part version. These identify the fixture only. The default build has no remote login endpoint.
+
+## Private Linux sign-in check
+
+The separate `vesper-sign-in` binary requires the nondefault `supervised-login` feature. It is intended for a single authorized, interactive sign-in and immediate sign-out. **This is a real service connection.** Use [offline verification](.agents/skills/verify-engine/features/login.md) for development. Never enter real credentials in a script, agent session, shared log or rehearsal.
+
+Before it reads device identifiers or asks for credentials, the client shows the destination and data on the same terminal that reads the confirmation. Use a private, unrecorded terminal. Confirmation, username and verification code are visible as you type. Only the password is hidden. Empty input or Ctrl-C cancels the prompt. The client accepts no arguments. It sends no chat, follows no redirects, saves no login and accepts no terms on the user's behalf. A challenge allows one code submission. Only a matching simulator reply confirms logout. An uncertain result requires checking account status before any further attempt.
+
 ## Use the engine
 
-Call `Client::new()` for a client and its event receiver. Call `log_in` off the UI thread with the URL and `Credentials` containing the first name, last name and password. The caller splits the name. Login returns the avatar ID and name or a displayable `LoginError`. The session never receives the password. Wait for `Event::Active { region }` before sending.
+Call `Client::new()` for a client and its event receiver. Call `log_in` off the UI thread with the URL and `Credentials` containing the first name, last name and password. The caller splits the name. Login returns the avatar ID and name or a displayable `LoginError`. The session never receives the password or verification code. Wait for `Event::Active { region }` before sending.
+
+For a local HTTPS server that requests a code, use `log_in_with_mfa` instead. The callback runs once on the calling thread. Return a six-digit string, preserving leading zeros, or `Err(LoginError::Cancelled)`. When cancelling from another thread, call `log_out` and dismiss the prompt so it can return. A cancellation observed during the prompt prevents the retry. A request already in flight follows the late login rules below.
+
+The ordinary loopback chat CLI hides code entry and requires an interactive terminal. Press Enter with an empty code to cancel. Plain `log_in`, piped input and a second challenge return `MfaRequired` on HTTPS. The engine discards remembered-device data. Any future secure storage belongs to the caller.
 
 Call `send` with `Conversation::Nearby` or `Conversation::Im(peer)` and up to 1,023 bytes of UTF-8 text without a zero character. Display each accepted send once. Repeated text gets a new `SendId` and the engine filters the avatar’s own echoes. Messages and typing events include the conversation, speaker ID, name and kind.
 
@@ -38,7 +56,7 @@ Call `log_out` to cancel a login or end a session. A late success queues circuit
 
 ## Development
 
-Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.
+On Linux the TLS dependency builds OpenSSL from source. Install a C compiler, Make and Perl. Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.
 
 ```sh
 rustup toolchain install --no-self-update

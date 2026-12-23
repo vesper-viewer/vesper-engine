@@ -395,6 +395,13 @@ impl Model for Limits {
                     || w.seen.log_out_at.is_some()
                     || w.seen.login != Login::Online
             }),
+            Property::always(
+                "only a pending, uncancelled login can answer a challenge",
+                |_, w: &World| {
+                    w.viewer.can_answer_challenge()
+                        == (w.seen.login == Login::Pending && !w.seen.cancelled)
+                },
+            ),
             Property::always("one login or circuit exists at a time", |_, w: &World| {
                 !w.seen.overlapped_login
                     && !w.seen.login_result_refused

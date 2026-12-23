@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! A terminal chat client for one avatar.
 
+#[cfg(target_os = "linux")]
+mod prompt;
+#[cfg(target_os = "linux")]
+mod rehearsal;
+
 use std::{
     collections::HashMap,
     io::{BufRead, IsTerminal, Write},
@@ -9,12 +14,19 @@ use std::{
     thread,
 };
 use vesper_engine::{
-    Client, CloseReason, Conversation, Credentials, Event, SendId, Speaker, SpeakerKind, Uuid,
+    Client, CloseReason, Conversation, Credentials, Event, LoginError, SendId, Speaker,
+    SpeakerKind, Uuid, VIEWER_CHANNEL, VIEWER_VERSION,
 };
 
 const USAGE: &str = "Usage: vesper <login URL> <first name> <last name>
 
-Asks for the password, or reads it from the first line of piped input.";
+For disposable accounts on IPv4 loopback only. Use http://127.0.0.1:PORT/
+or https://127.0.0.1:PORT/ with a trusted certificate.
+Asks for the password, or reads it from the first line of piped input.
+Verification codes require an interactive terminal and HTTPS.
+
+Linux only: vesper --rehearse-login <HTTPS port>
+Use only synthetic data with the local login fixture. No chat or live access.";
 const COMMANDS: &str = "Type a line to say it nearby.
 /im <avatar ID> <text>  sends an instant message.
 /profile <avatar ID>    asks the region for About and Born On.
@@ -28,14 +40,39 @@ fn main() -> ExitCode {
     })
 }
 
+fn verification_code() -> Result<String, LoginError> {
+    match rpassword::prompt_password("Verification code (six digits): ") {
+        Ok(code) if code.is_empty() => Err(LoginError::Cancelled),
+        Ok(code) => Ok(code),
+        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Err(LoginError::Cancelled),
+        Err(_) => Err(LoginError::CodeInput),
+    }
+}
+
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--version"] {
+        writeln!(std::io::stdout(), "{VIEWER_CHANNEL} {VIEWER_VERSION}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if args == ["--help"] {
         writeln!(std::io::stdout(), "{USAGE}\n\n{COMMANDS}")?;
         return Ok(ExitCode::SUCCESS);
     }
+    if args.first().is_some_and(|arg| arg == "--rehearse-login") {
+        #[cfg(target_os = "linux")]
+        if let [_, port] = args.as_slice() {
+            return rehearsal::run(port.parse().map_err(|_| USAGE)?);
+        }
+        return Err(USAGE.into());
+    }
     let [url, first_name, last_name] = args.try_into().map_err(|_| USAGE)?;
-    let password = if std::io::stdin().is_terminal() {
+    let interactive = std::io::stdin().is_terminal();
+    let password = if interactive {
+        writeln!(
+            std::io::stderr(),
+            "{VIEWER_CHANNEL} {VIEWER_VERSION} (loopback only)"
+        )?;
         rpassword::prompt_password("Password: ")?
     } else {
         let mut line = String::new();
@@ -46,12 +83,18 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let client = Arc::new(client);
     let on_signal = Arc::clone(&client);
     ctrlc::set_handler(move || on_signal.log_out())?;
-    let me = client.log_in(
+    let me = client.log_in_with_mfa(
         &url,
         Credentials {
             first_name,
             last_name,
             password,
+        },
+        || {
+            if !interactive {
+                return Err(LoginError::MfaRequired);
+            }
+            verification_code()
         },
     )?;
     let show = |text: &str| {
