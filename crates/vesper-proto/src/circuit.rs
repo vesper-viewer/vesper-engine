@@ -74,8 +74,15 @@ impl Circuit {
         self.last_heard
     }
 
-    pub fn is_settled(&self) -> bool {
-        self.unacknowledged.is_empty()
+    pub fn has_pending_sends(&self) -> bool {
+        self.unacknowledged
+            .iter()
+            .any(|sent| matches!(sent.purpose, Purpose::Send(_)))
+    }
+
+    pub fn stop_region_entry(&mut self) {
+        self.unacknowledged
+            .retain(|sent| matches!(sent.purpose, Purpose::OpenCircuit | Purpose::Send(_)));
     }
 
     pub fn start_pings(&mut self, now: Duration) {
@@ -168,10 +175,14 @@ impl Circuit {
             .collect()
     }
 
-    pub fn resend_or_abandon(&mut self, now: Duration) -> Vec<Purpose> {
+    pub fn resend_or_abandon(&mut self, now: Duration, expire_sends: bool) -> Vec<Purpose> {
         let delay = self.resend_delay();
         let mut abandoned = Vec::new();
         self.unacknowledged.retain_mut(|sent| {
+            if expire_sends && matches!(sent.purpose, Purpose::Send(_)) {
+                abandoned.push(sent.purpose);
+                return false;
+            }
             if sent.due > now {
                 return true;
             }

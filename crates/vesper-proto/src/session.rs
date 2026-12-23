@@ -11,6 +11,7 @@ use std::{collections::VecDeque, time::Duration};
 /// OpenSimulator drops a silent client after this time (`AckTimeout`). LibreMetaverse allows as
 /// long for a region's handshake (`LoginTimeout`).
 const CIRCUIT_TIMEOUT: Duration = Duration::from_secs(60);
+const SEND_GRACE: Duration = Duration::from_secs(4);
 /// LibreMetaverse's `LogoutTimeout`.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(5);
 const DISABLE_SIMULATOR: u32 = 0xffff_0098;
@@ -170,7 +171,9 @@ enum Stage {
     },
     Active,
     /// Logout waits for earlier packets, because the simulator drops the circuit once it logs out.
-    Finishing,
+    Finishing {
+        deadline: Duration,
+    },
     LoggingOut {
         deadline: Duration,
     },
@@ -219,11 +222,7 @@ impl Session {
             agent,
             circuit_code,
             circuit: Circuit::new(now),
-            stage: if cancelled {
-                Stage::Finishing
-            } else {
-                Stage::Opening { greeted: false }
-            },
+            stage: Stage::Opening { greeted: false },
         };
         connection.send_control(
             Message::UseCircuitCode {
@@ -233,12 +232,16 @@ impl Session {
             Purpose::OpenCircuit,
             now,
         );
+        if cancelled {
+            connection.request_logout(now);
+        }
         self.phase = Phase::Online(Box::new(connection));
         Ok(())
     }
 
-    /// Ends the session, or cancels the login. Unacknowledged packets settle before the logout
-    /// request is sent. [`Event::Closed`] follows, unless a cancelled login fails.
+    /// Waits up to four seconds for pending sends, then up to five for the logout reply.
+    /// A cancelled login that succeeds queues logout immediately after the circuit code.
+    /// [`Event::Closed`] follows, unless a cancelled login fails.
     pub fn log_out(&mut self, now: Duration) {
         match &mut self.phase {
             Phase::Offline => {}
@@ -246,9 +249,12 @@ impl Session {
             Phase::Online(connection) => {
                 if !matches!(
                     connection.stage,
-                    Stage::Finishing | Stage::LoggingOut { .. }
+                    Stage::Finishing { .. } | Stage::LoggingOut { .. }
                 ) {
-                    connection.stage = Stage::Finishing;
+                    connection.circuit.stop_region_entry();
+                    connection.stage = Stage::Finishing {
+                        deadline: now + SEND_GRACE,
+                    };
                     connection.finish_if_settled(now);
                 }
             }
@@ -318,22 +324,20 @@ impl Session {
         let Phase::Online(connection) = &mut self.phase else {
             return;
         };
-        if connection.circuit.last_heard() + CIRCUIT_TIMEOUT <= now {
-            return self.close(CloseReason::TimedOut, true);
-        }
-        match connection.stage {
-            Stage::Entering { deadline, .. } if deadline <= now => {
-                return self.close(CloseReason::TimedOut, true);
-            }
+        let expire_sends = match connection.stage {
+            Stage::Finishing { deadline } => deadline <= now,
             Stage::LoggingOut { deadline } if deadline <= now => {
                 return self.close(CloseReason::LogoutUnconfirmed, true);
             }
-            _ => {}
-        }
+            _ if connection.timeout() <= now => return self.close(CloseReason::TimedOut, true),
+            _ => false,
+        };
         let mut unreachable = false;
-        for purpose in connection.circuit.resend_or_abandon(now) {
+        for purpose in connection.circuit.resend_or_abandon(now, expire_sends) {
             match purpose {
-                Purpose::OpenCircuit => unreachable = true,
+                Purpose::OpenCircuit => {
+                    unreachable = matches!(connection.stage, Stage::Opening { .. })
+                }
                 Purpose::EnterRegion => {
                     unreachable |= matches!(connection.stage, Stage::Entering { moved: false, .. });
                 }
@@ -355,18 +359,12 @@ impl Session {
         let Phase::Online(connection) = &self.phase else {
             return None;
         };
-        let stage = match connection.stage {
-            Stage::Entering { deadline, .. } | Stage::LoggingOut { deadline } => Some(deadline),
-            Stage::Opening { .. } | Stage::Active | Stage::Finishing => None,
-        };
-        [
-            Some(connection.circuit.last_heard() + CIRCUIT_TIMEOUT),
-            connection.circuit.deadline(),
-            stage,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        Some(
+            connection
+                .circuit
+                .deadline()
+                .map_or(connection.timeout(), |due| due.min(connection.timeout())),
+        )
     }
 
     /// The next datagram to send, including the last ones of a closed session.
@@ -428,17 +426,30 @@ impl Connection {
         self.circuit.start_pings(now);
     }
 
-    fn finish_if_settled(&mut self, now: Duration) {
-        if self.stage == Stage::Finishing && self.circuit.is_settled() {
-            self.stage = Stage::LoggingOut {
-                deadline: now + LOGOUT_TIMEOUT,
-            };
-            self.send_control(
-                Message::LogoutRequest { agent: self.agent },
-                Purpose::Other,
-                now,
-            );
+    fn timeout(&self) -> Duration {
+        let silence = self.circuit.last_heard() + CIRCUIT_TIMEOUT;
+        match self.stage {
+            Stage::Finishing { deadline } | Stage::LoggingOut { deadline } => deadline,
+            Stage::Entering { deadline, .. } => deadline.min(silence),
+            Stage::Opening { .. } | Stage::Active => silence,
         }
+    }
+
+    fn finish_if_settled(&mut self, now: Duration) {
+        if matches!(self.stage, Stage::Finishing { .. }) && !self.circuit.has_pending_sends() {
+            self.request_logout(now);
+        }
+    }
+
+    fn request_logout(&mut self, now: Duration) {
+        self.stage = Stage::LoggingOut {
+            deadline: now + LOGOUT_TIMEOUT,
+        };
+        self.send_control(
+            Message::LogoutRequest { agent: self.agent },
+            Purpose::Other,
+            now,
+        );
     }
 
     fn handle(
@@ -469,7 +480,12 @@ impl Connection {
         let entered = matches!(&message, Message::AgentMovementComplete { agent, .. } if *agent == self.agent);
         let greeting = matches!(message, Message::RegionHandshake(_));
         events.push_back(Event::Message(message));
-        if greeting && !matches!(self.stage, Stage::Finishing | Stage::LoggingOut { .. }) {
+        if greeting
+            && !matches!(
+                self.stage,
+                Stage::Finishing { .. } | Stage::LoggingOut { .. }
+            )
+        {
             self.send_control(
                 Message::RegionHandshakeReply {
                     agent: self.agent,
@@ -489,7 +505,7 @@ impl Connection {
                     events.push_back(Event::Active);
                 }
             }
-            Stage::Active | Stage::Finishing | Stage::LoggingOut { .. } => {}
+            Stage::Active | Stage::Finishing { .. } | Stage::LoggingOut { .. } => {}
         }
         None
     }
