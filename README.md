@@ -6,7 +6,7 @@ The goal is to share the same core across phones, tablets, and desktops.
 
 ## Status
 
-The Rust workspace builds the `vesper-proto` library. It has no protocol implementation or network client yet.
+The `vesper-proto` library encodes and decodes Second Life UDP packets for connection setup, acknowledgements, nearby chat, instant messages and disconnects. It performs no network I/O. The workspace has no network client yet.
 
 The design separates message formats and connection rules in `vesper-proto` from networking in a future `vesper-engine` crate.
 
