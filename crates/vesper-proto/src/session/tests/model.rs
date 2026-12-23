@@ -87,6 +87,7 @@ struct CurrentLogin {
     login: Login,
     log_out_at: Option<Duration>,
     cancelled: bool,
+    logout_sent_at: Option<Duration>,
     active: bool,
     greeted: bool,
     moved: bool,
@@ -113,13 +114,15 @@ impl World {
         let was_online = self.seen.login == Login::Online;
         while let Some(datagram) = self.viewer.poll_transmit() {
             self.seen.sent_while_offline |= !was_online;
-            if !matches!(
-                Packet::decode(&datagram).unwrap().message,
-                Message::StartPingCheck { .. }
-            ) {
-                self.to_region
-                    .insert(without_ignored_fields(&datagram), max_deliveries);
+            match Packet::decode(&datagram).unwrap().message {
+                Message::StartPingCheck { .. } => continue,
+                Message::LogoutRequest { .. } => {
+                    self.seen.logout_sent_at.get_or_insert(self.now);
+                }
+                _ => {}
             }
+            self.to_region
+                .insert(without_ignored_fields(&datagram), max_deliveries);
         }
         while let Some(event) = self.viewer.poll_event() {
             match event {
@@ -396,11 +399,8 @@ impl Model for Limits {
                 |_, w: &World| !w.seen.active || w.seen.closed != Some(CloseReason::Unreachable),
             ),
             Property::always(
-                "the region is asked to log out after every send settles",
-                |_, w: &World| {
-                    w.region_heard(|m| matches!(m, Message::LogoutRequest { .. })) == 0
-                        || w.settled() == w.seen.sends
-                },
+                "logout is sent only after every send settles",
+                |_, w: &World| w.seen.logout_sent_at.is_none() || w.settled() == w.seen.sends,
             ),
             Property::always(
                 "a cancelled login never enters the region",
@@ -419,13 +419,31 @@ impl Model for Limits {
                         && w.viewer.deadline().is_none_or(|deadline| deadline > w.now)
                 },
             ),
-            Property::always("logout ends within nine seconds", |_, w: &World| {
-                w.seen.cancelled
-                    || w.seen.login != Login::Online
-                    || w.seen
-                        .log_out_at
-                        .is_none_or(|at| w.now < at + SETTLE + LOGOUT_REPLY)
+            Property::always(
+                "a late success requests logout immediately",
+                |_, w: &World| {
+                    !w.seen.cancelled
+                        || w.seen.login != Login::Online
+                        || w.seen.logout_sent_at == w.seen.log_out_at
+                },
+            ),
+            Property::always("logout is sent within four seconds", |_, w: &World| {
+                w.seen.login != Login::Online
+                    || w.seen.log_out_at.is_none_or(|at| {
+                        w.seen
+                            .logout_sent_at
+                            .map_or(w.now < at + SETTLE, |sent| sent <= at + SETTLE)
+                    })
             }),
+            Property::always(
+                "the reply wait lasts at most five seconds",
+                |_, w: &World| {
+                    w.seen.login != Login::Online
+                        || w.seen
+                            .logout_sent_at
+                            .is_none_or(|sent| w.now < sent + LOGOUT_REPLY)
+                },
+            ),
         ];
         if self.viewer_chats > 0 {
             properties.extend([

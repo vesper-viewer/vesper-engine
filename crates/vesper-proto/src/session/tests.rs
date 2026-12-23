@@ -262,8 +262,7 @@ fn an_unanswered_message_is_reported_after_three_resends() {
     assert_eq!(world.events(), [Event::Acknowledged(next)]);
 }
 
-#[test]
-fn a_slow_circuit_waits_longer_before_resending() {
+fn slow_circuit() -> World {
     let mut world = World::active();
     world.wait_for_deadline();
     let ping = world.take_outgoing();
@@ -276,6 +275,12 @@ fn a_slow_circuit_waits_longer_before_resending() {
     world.give_viewer(&[answer.encode().unwrap()]);
     assert_eq!(world.viewer.deadline(), Some(sent + 5 * SECOND));
 
+    world
+}
+
+#[test]
+fn a_slow_circuit_waits_longer_before_resending() {
+    let mut world = slow_circuit();
     world.viewer.send(chat_out(1, "hello"), world.now).unwrap();
     assert_eq!(
         world.viewer.deadline(),
@@ -325,6 +330,37 @@ fn logout_waits_for_a_lost_message_to_arrive() {
 }
 
 #[test]
+fn logout_limits_slow_sends_to_four_seconds_then_waits_five_for_a_reply() {
+    let mut world = slow_circuit();
+    let start = world.now;
+    let id = world.viewer.send(chat_out(1, "bye"), start).unwrap();
+    let sent = world.take_outgoing();
+    let late_ack = world.give_region(&sent);
+    world.viewer.log_out(start);
+    world.wait_for_deadline();
+    assert_eq!(messages(&world.take_outgoing()), [chat_out(1, "bye")]);
+    assert!(world.events().is_empty());
+    world.viewer.log_out(world.now);
+    world.wait_for_deadline();
+    assert_eq!(world.now, start + 4 * SECOND);
+    assert_eq!(world.events(), [Event::Unconfirmed(id)]);
+    assert_eq!(
+        messages(&world.take_outgoing()),
+        [Message::LogoutRequest { agent: agent(1) }]
+    );
+    world.give_viewer(&late_ack);
+    while world.viewer.deadline().is_some() {
+        world.wait_for_deadline();
+        assert!(!messages(&world.take_outgoing()).contains(&chat_out(1, "bye")));
+    }
+    assert_eq!(world.now, start + 9 * SECOND);
+    assert_eq!(
+        world.events(),
+        [Event::Closed(CloseReason::LogoutUnconfirmed)]
+    );
+}
+
+#[test]
 fn logout_ends_without_an_answer() {
     let mut world = World::active();
     world.viewer.log_out(world.now);
@@ -348,9 +384,9 @@ fn a_cancelled_login_logs_out_before_another_can_start() {
     assert_eq!(world.viewer.start_login(), Err(SessionError::Busy));
     world.viewer.login_succeeded(pass(1), world.now).unwrap();
     assert_eq!(world.viewer.start_login(), Err(SessionError::Busy));
-    world.deliver_all();
+    let outgoing = world.take_outgoing();
     assert_eq!(
-        world.region.reliable_messages,
+        messages(&outgoing),
         [
             Message::UseCircuitCode {
                 agent: agent(1),
@@ -359,6 +395,10 @@ fn a_cancelled_login_logs_out_before_another_can_start() {
             Message::LogoutRequest { agent: agent(1) }
         ]
     );
+    let replies = world.give_region(&outgoing);
+    world.give_viewer(&replies);
+    world.deliver_all();
+    assert!(world.region.logged_out);
     assert_eq!(
         world.events().last(),
         Some(&Event::Closed(CloseReason::LoggedOut))
