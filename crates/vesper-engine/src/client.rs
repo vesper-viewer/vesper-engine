@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
     clock,
-    login::{self, Credentials, Grant, LoginError},
+    login::{self, Credentials, Grant, LoginError, Target},
 };
 use mio::{Interest, Poll, Token, Waker, net::UdpSocket};
 use std::{
@@ -233,11 +233,33 @@ impl Client {
         credentials: Credentials,
         prompt: impl FnOnce() -> Result<String, LoginError>,
     ) -> Result<Person, LoginError> {
+        self.start(Target::Chat(url), credentials, prompt)
+    }
+
+    /// Exercise login on a disposable HTTPS server at 127.0.0.1, then immediately
+    /// request logout without entering chat. Wait for `Event::Closed` to check the reply.
+    /// Use synthetic credentials only. The Linux device fields are also synthetic.
+    pub fn rehearse_login(
+        &self,
+        port: std::num::NonZeroU16,
+        credentials: Credentials,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<(), LoginError> {
+        self.start(Target::Rehearsal(port), credentials, prompt)
+            .map(|_| ())
+    }
+
+    fn start(
+        &self,
+        target: Target<'_>,
+        credentials: Credentials,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<Person, LoginError> {
         lock(&self.state)
             .session
             .start_login()
             .map_err(|_| LoginError::Busy)?;
-        let connected = connect(url, &credentials, || {
+        let connected = connect(target, &credentials, || {
             if !lock(&self.state).session.can_answer_challenge() {
                 return Err(LoginError::Cancelled);
             }
@@ -271,6 +293,10 @@ impl Client {
             .session
             .login_succeeded(grant.pass, clock::now())
             .expect("login was started");
+        if matches!(target, Target::Rehearsal(_)) {
+            // Queue movement and logout before the receiver can admit any chat.
+            state.session.log_out(clock::now());
+        }
         state.flush();
         let shared = Arc::clone(&self.state);
         thread::spawn(move || run(&shared, poll));
@@ -349,12 +375,12 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn connect(
-    url: &str,
+    target: Target<'_>,
     credentials: &Credentials,
     prompt: impl FnOnce() -> Result<String, LoginError>,
 ) -> Result<(Grant, UdpSocket, Poll, Waker), LoginError> {
     let (socket, poll, waker) = open_socket().map_err(LoginError::Socket)?;
-    let grant = login::request(url, credentials, prompt)?;
+    let grant = login::request(target, credentials, prompt)?;
     socket
         .connect(SocketAddr::V4(grant.simulator))
         .map_err(LoginError::Socket)?;

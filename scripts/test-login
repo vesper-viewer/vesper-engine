@@ -4,6 +4,7 @@
 
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -88,7 +89,7 @@ def receive(master, until=None):
     return data
 
 
-def exchange(listener, tls, response, expected_code, redirect=False):
+def exchange(listener, tls, response, expected_code, redirect=False, rehearsal=None):
     raw, _ = listener.accept()
     raw.settimeout(WAIT)
     with (
@@ -96,7 +97,8 @@ def exchange(listener, tls, response, expected_code, redirect=False):
         tls.wrap_socket(raw, server_side=True) as conn,
         conn.makefile("rb") as stream,
     ):
-        assert stream.readline().startswith(b"POST / HTTP/")
+        path = "/cgi-bin/login.cgi" if rehearsal else "/"
+        assert stream.readline().startswith(f"POST {path} HTTP/".encode())
         headers = {}
         while line := stream.readline().strip():
             key, value = line.split(b":", 1)
@@ -108,7 +110,26 @@ def exchange(listener, tls, response, expected_code, redirect=False):
         (fields,) = params
         assert fields["channel"] + " " + fields["version"] == IDENTITY
         assert fields["token"] == expected_code and fields["mfa_hash"] == ""
-        assert fields["first"] == "Ada" and fields["last"] == "Resident"
+        assert (fields["first"], fields["last"]) == (rehearsal or ("Ada", "Resident"))
+        if rehearsal:
+            for key in ("agree_to_tos", "read_critical"):
+                assert type(fields[key]) is int and fields[key] == 0
+            assert fields["host_id"] == ""
+            assert fields["platform"] == "lnx" and fields["address_size"] == 64
+            assert fields["platform_string"] == "Linux 6.8"
+            assert fields["platform_version"] == "2.39.0"
+            assert (
+                fields["mac"] == hashlib.md5(bytes.fromhex("020000000001")).hexdigest()
+            )
+            assert (
+                fields["id0"]
+                == hashlib.md5(b"57f0033c-a110-48cd-813c-9bd6916f7551").hexdigest()
+            )
+        else:
+            assert (
+                not {"mac", "id0", "platform", "agree_to_tos", "read_critical"}
+                & fields.keys()
+            )
         assert fields["passwd"].startswith("$1$") and len(fields["passwd"]) == 35
         body = xmlrpc.client.dumps((response,), methodresponse=True).encode()
         status = "200 OK"
@@ -236,6 +257,122 @@ def check(binary, root, tls, case):
             os.close(master)
 
 
+def immediate_logout(udp, confirmed):
+    agent = bytes([0x11]) * 16 + bytes([0x22]) * 16
+    opening, peer = udp.recvfrom(4096)
+    assert opening[6:10] == bytes.fromhex("ffff0003")
+    movement, source = udp.recvfrom(4096)
+    assert source == peer and movement[6:10] == bytes.fromhex("ffff00f9")
+    request, source = udp.recvfrom(4096)
+    assert source == peer and request[6:] == bytes.fromhex("ffff00fc") + agent
+    if confirmed:
+        udp.sendto(bytes.fromhex("400102030400ffff00fd") + agent + b"\x00", peer)
+        ack, source = udp.recvfrom(4096)
+        assert source == peer and ack[6:] == bytes.fromhex("fffffffb0104030201")
+    else:
+        # A reply for a different session followed by a circuit close is not confirmation.
+        udp.sendto(bytes.fromhex("000102030400ffff00fd") + agent[:16] + bytes(17), peer)
+        udp.sendto(bytes.fromhex("000102030500fffffffd"), peer)
+
+
+def rehearse_login(master, server, tls, udp, case, hidden):
+    first = "Test" + secrets.token_hex(6)
+    last = "Example" if case == "success" else "Resident"
+    password = secrets.token_hex(16)
+    code = "0" + str(secrets.randbelow(100000)).zfill(5)
+    marker = secrets.token_hex(12)
+    hidden.extend([first, password, code, marker])
+    output = receive(master, b"Test username: ")
+    name = first + ".Example" if last == "Example" else first
+    os.write(master, name.encode() + b"\n")
+    output += receive(master, b"Test password: ")
+    os.write(master, password.encode() + b"\n")
+    response = dict(CHALLENGE, message=marker)
+    if case == "unchallenged":
+        response = answer(case, udp, marker, code)
+        response["first_name"] = marker
+    elif case == "terms":
+        response["reason"] = "tos"
+    elif case == "handoff":
+        response = dict(
+            login="indeterminate",
+            next_url=f"https://{HOST}:{server.getsockname()[1]}/",
+            next_method="other",
+        )
+    digest = exchange(
+        server, tls, response, "", redirect=case == "redirect", rehearsal=(first, last)
+    )
+    hidden.append(digest)
+    if case == "unchallenged":
+        immediate_logout(udp, True)
+        return output
+    if case in ("terms", "handoff", "redirect"):
+        return output
+    output += receive(master, b"Verification code (six digits): ")
+    if case == "cancel":
+        os.write(master, b"\x03")
+        return output
+    os.write(master, code.encode() + b"\n")
+    response = answer(case, udp, marker, code)
+    response["first_name"] = marker
+    if case == "notice":
+        response = dict(login="false", reason="critical", message=marker + code)
+    if case == "remote":
+        response["sim_ip"] = "192.0.2.1"
+    assert exchange(server, tls, response, code, rehearsal=(first, last)) == digest
+    if case in ("success", "closed"):
+        immediate_logout(udp, case == "success")
+    return output
+
+
+def rehearse(binary, root, tls, case, expected):
+    with (
+        socket.create_server((HOST, 0)) as server,
+        socket.socket(type=socket.SOCK_DGRAM) as udp,
+    ):
+        server.settimeout(WAIT)
+        udp.bind((HOST, 0))
+        udp.settimeout(WAIT)
+        port = str(server.getsockname()[1])
+        args = [binary, "--rehearse-login", port]
+        if case == "pipe":
+            result = subprocess.run(args, input=b"", capture_output=True, timeout=WAIT)
+            assert result.returncode == 1 and expected in result.stderr
+            assert (
+                b"Test username" not in result.stderr
+                and not select.select([server], [], [], 0)[0]
+            )
+            print("Passed rehearsal pipe")
+            return
+        env = dict(os.environ, SSL_CERT_FILE=str(root))
+        env.pop("SSL_CERT_DIR", None)
+        hidden = []
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(
+            args, env=env, preexec_fn=terminal, stdin=slave, stdout=slave, stderr=slave
+        )
+        os.close(slave)
+        try:
+            output = receive(master, b"Type REHEARSE to continue: ")
+            assert IDENTITY.encode() in output
+            assert not select.select([server], [], [], 0)[0]
+            os.write(master, b"no\n" if case == "decline" else b"REHEARSE\n")
+            if case != "decline":
+                output += rehearse_login(master, server, tls, udp, case, hidden)
+            output += receive(master)
+            assert proc.wait(WAIT) == (0 if case in ("success", "unchallenged") else 1)
+            assert expected in output, case
+            assert not any(value.encode() in output for value in hidden)
+            assert b"You are" not in output and b"/im" not in output
+            assert not select.select([server, udp], [], [], 0)[0]
+            print(f"Passed rehearsal {case}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            os.close(master)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Run with Python assertions enabled")
@@ -249,6 +386,15 @@ def main():
         if m.get("executable")
     )
     assert subprocess.check_output([binary, "--version"], text=True).strip() == IDENTITY
+    for args in ([], ["0"], ["https://example.invalid/"], ["1234", "extra"]):
+        result = subprocess.run(
+            [binary, "--rehearse-login", *args],
+            input=b"",
+            capture_output=True,
+            timeout=WAIT,
+        )
+        assert result.returncode == 1 and result.stderr.startswith(b"Usage:")
+    print("Passed rehearsal argument checks")
     with tempfile.TemporaryDirectory() as tmp:
         root, tls = certificate(Path(tmp), HOST)
         other, wrong = certificate(Path(tmp), "127.0.0.2")
@@ -264,6 +410,20 @@ def main():
             "success",
         ):
             check(binary, root, tls, case)
+        for case, expected in {
+            "pipe": b"interactive terminal",
+            "decline": b"login canceled",
+            "terms": b"review the terms",
+            "notice": b"review the required notice",
+            "handoff": b"login handoff blocked",
+            "redirect": b"login request failed",
+            "cancel": b"login canceled",
+            "remote": b"loopback",
+            "closed": b"Logout was not confirmed",
+            "unchallenged": b"Login accepted without a code. Logout confirmed",
+            "success": b"Login accepted after a code. Logout confirmed",
+        }.items():
+            rehearse(binary, root, tls, case, expected)
 
 
 if __name__ == "__main__":

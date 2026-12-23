@@ -64,18 +64,33 @@ pub(crate) struct Grant {
     pub simulator: SocketAddrV4,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'a> {
+    Chat(&'a str),
+    Rehearsal(std::num::NonZeroU16),
+}
+
 pub(crate) fn request(
-    url: &str,
+    target: Target<'_>,
     credentials: &Credentials,
     prompt: impl FnOnce() -> Result<String, LoginError>,
 ) -> Result<Grant, LoginError> {
-    let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
-    let address = host
-        .trim_end_matches('/')
-        .parse::<SocketAddrV4>()
-        .ok()
-        .filter(|address| address.ip().is_loopback())
-        .ok_or(LoginError::LocalOnly)?;
+    let (scheme, endpoint) = match target {
+        Target::Chat(url) => {
+            let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
+            let address = host
+                .trim_end_matches('/')
+                .parse::<SocketAddrV4>()
+                .ok()
+                .filter(|address| address.ip().is_loopback())
+                .ok_or(LoginError::LocalOnly)?;
+            (scheme, format!("{scheme}://{address}/"))
+        }
+        Target::Rehearsal(port) => (
+            "https",
+            format!("https://127.0.0.1:{port}/cgi-bin/login.cgi"),
+        ),
+    };
     let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(crate::REQUEST_TIMEOUT))
         .max_redirects(0)
@@ -92,12 +107,11 @@ pub(crate) fn request(
         _ => return Err(LoginError::LocalOnly),
     }
     let agent = config.build().new_agent();
-    let endpoint = format!("{scheme}://{address}/");
     let submit = |token: &str| {
         let mut response = agent
             .post(&endpoint)
             .content_type("text/xml")
-            .send(request_body(credentials, token))
+            .send(request_body(target, credentials, token))
             .map_err(|_| LoginError::Request("check the server and its certificate".into()))?;
         if response.status() != 200 {
             return Err(LoginError::Request("unexpected HTTP status".into()));
@@ -121,15 +135,18 @@ pub(crate) fn request(
         }
         result => result?,
     };
-    if !grant.simulator.ip().is_loopback() {
+    if !grant.simulator.ip().is_loopback()
+        || (matches!(target, Target::Rehearsal(_))
+            && *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST)
+    {
         return Err(LoginError::LocalOnly);
     }
     Ok(grant)
 }
 
-fn request_body(credentials: &Credentials, token: &str) -> String {
+fn request_body(target: Target<'_>, credentials: &Credentials, token: &str) -> String {
     let password = format!("$1${:x}", md5::compute(&credentials.password));
-    let members: String = [
+    let mut members: String = [
         ("first", credentials.first_name.as_str()),
         ("last", &credentials.last_name),
         ("passwd", &password),
@@ -148,9 +165,29 @@ fn request_body(credentials: &Credentials, token: &str) -> String {
         format!("<member><name>{name}</name><value><string>{value}</string></value></member>")
     })
     .collect();
+    if matches!(target, Target::Rehearsal(_)) {
+        members.push_str(&linux_fixture());
+    }
     format!(
         "<?xml version=\"1.0\"?><methodCall><methodName>login_to_simulator</methodName>\
          <params><param><value><struct>{members}</struct></value></param></params></methodCall>"
+    )
+}
+
+// Synthetic inputs for the loopback fixture. Never inspect the host's network or disks.
+fn linux_fixture() -> String {
+    let mac = md5::compute([0x02, 0, 0, 0, 0, 1]);
+    let id0 = md5::compute("57f0033c-a110-48cd-813c-9bd6916f7551");
+    format!(
+        "<member><name>platform</name><value><string>lnx</string></value></member>\
+         <member><name>platform_string</name><value><string>Linux 6.8</string></value></member>\
+         <member><name>platform_version</name><value><string>2.39.0</string></value></member>\
+         <member><name>address_size</name><value><int>64</int></value></member>\
+         <member><name>mac</name><value><string>{mac:x}</string></value></member>\
+         <member><name>id0</name><value><string>{id0:x}</string></value></member>\
+         <member><name>host_id</name><value><string></string></value></member>\
+         <member><name>agree_to_tos</name><value><int>0</int></value></member>\
+         <member><name>read_critical</name><value><int>0</int></value></member>"
     )
 }
 
@@ -206,6 +243,14 @@ fn parse_response(body: &str) -> Result<Grant, LoginError> {
                     "key",
                     "check the account name, password and verification code",
                 ),
+                "tos" => (
+                    "tos",
+                    "review the terms in an official viewer before trying again",
+                ),
+                "critical" => (
+                    "critical",
+                    "review the required notice in an official viewer before trying again",
+                ),
                 _ => ("rejected", "the server declined this login"),
             };
             return Err(LoginError::Rejected {
@@ -213,6 +258,7 @@ fn parse_response(body: &str) -> Result<Grant, LoginError> {
                 message: message.into(),
             });
         }
+        "indeterminate" => return Err(LoginError::InvalidResponse("login handoff blocked")),
         _ => return Err(LoginError::InvalidResponse("unsupported login result")),
     }
     let id = |name| {

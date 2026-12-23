@@ -26,6 +26,8 @@ Enter the password at the prompt. Piped input uses the first line for the passwo
 
 Run `scripts/test-login` on Linux with Python 3.10 or later and the OpenSSL command line. It generates a disposable HTTPS server, test inputs and a certificate trusted only by the test client. No account or grid is needed. See [login verification](.agents/skills/verify-engine/features/login.md) for the checks and protocol references.
 
+On Linux, the script also drives `vesper --rehearse-login <HTTPS port>` in a private terminal. This command is for the synthetic server only. It asks for confirmation and hides the test username, password and code. A grant triggers immediate logout without chat. Only a matching logout reply gives a successful exit. A terms prompt, required notice or handoff stops the attempt. Never enter real credentials in the rehearsal.
+
 The local channel is `Vesper Offline Test`. Run `vesper --version` to see the channel and four-part version. These identify the fixture only. The engine has no live viewer identity or remote login endpoint.
 
 ## Use the engine
