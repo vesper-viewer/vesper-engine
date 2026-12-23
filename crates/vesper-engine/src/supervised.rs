@@ -8,13 +8,10 @@ use crate::{
     login::{self, Grant},
     logout::immediate_logout,
 };
-use std::{
-    io::{self, IsTerminal},
-    net::SocketAddrV4,
-};
+use std::io::{self, IsTerminal};
 
 pub const CHANNEL: &str = "Vesper Linux Terminal";
-pub const ENDPOINT: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
+pub use crate::grid::ENDPOINT;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -125,13 +122,7 @@ fn authorize(
         LoginError::Rejected { .. } => "Sign-in refused.",
         _ => "Sign-in outcome unknown. Check account status before any further attempt.",
     })?;
-    // Never pass an untrusted or incomplete grant to the UDP layer.
-    if !permitted(grant.simulator)
-        || grant.pass.circuit_code == 0
-        || grant.pass.agent.agent_id == [0; 16]
-        || grant.pass.agent.session_id == [0; 16]
-        || grant.pass.agent.agent_id == grant.pass.agent.session_id
-    {
+    if !crate::grid::valid(&grant) {
         return Err(
             "Login accepted. Unsafe or incomplete simulator grant. No logout sent. Check account status before any further attempt.",
         );
@@ -143,28 +134,6 @@ fn authorize(
 mod chat;
 #[cfg(feature = "supervised-chat")]
 pub use chat::{Chat, ChatPrompts};
-
-// Only the authenticated login response may select a simulator. Exclude IANA
-// special-purpose IPv4 networks, multicast and ports outside the simulator range.
-fn permitted(simulator: SocketAddrV4) -> bool {
-    (12000..=29999).contains(&simulator.port())
-        && !matches!(
-            simulator.ip().octets(),
-            [0 | 10 | 127 | 224..=255, ..]
-                | [100, 64..=127, ..]
-                | [169, 254, ..]
-                | [172, 16..=31, ..]
-                | [192, 0, 0 | 2, _]
-                | [192, 31, 196, _]
-                | [192, 52, 193, _]
-                | [192, 88, 99, _]
-                | [192, 168, ..]
-                | [192, 175, 48, _]
-                | [198, 18 | 19, ..]
-                | [198, 51, 100, _]
-                | [203, 0, 113, _]
-        )
-}
 
 #[cfg(test)]
 mod tests;

@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [features]
+ios-login = ["rustix/net"]
+ios-login-proof = []
 supervised-chat = ["supervised-login", "rustix/net"]
 chat-rehearsal = []
 supervised-login = []

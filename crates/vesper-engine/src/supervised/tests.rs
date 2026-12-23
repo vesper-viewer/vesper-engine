@@ -300,7 +300,7 @@ fn reject_unsafe_simulators_before_udp() {
     for port in [0, 53, 443, 11999, 30000, 65535] {
         let mut addr = accepted().simulator;
         addr.set_port(port);
-        assert!(!permitted(addr));
+        assert!(!crate::grid::permitted(addr));
     }
     let f = Fixture::default();
     assert!(

@@ -215,8 +215,11 @@ enum Mode {
     Local,
     #[cfg(feature = "chat-rehearsal")]
     Rehearsal,
-    #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-    Supervised,
+    #[cfg(any(
+        all(feature = "supervised-chat", target_os = "linux"),
+        all(feature = "ios-login", unix)
+    ))]
+    Grid,
 }
 
 struct Link {
@@ -285,6 +288,43 @@ impl Client {
         )
     }
 
+    /// Sign in from a physical iPhone to the fixed Second Life service.
+    /// Pass the app-specific 16-byte digest, never the vendor UUID. Use
+    /// Resident as the last name for a single username. Call off the UI
+    /// thread. The prompt can supply one six-digit code or return Cancelled.
+    /// Use [`Self::log_out`] to cancel even while the prompt is open.
+    #[cfg(all(feature = "ios-login", unix))]
+    pub fn log_in_ios(
+        &self,
+        credentials: Credentials,
+        id0: [u8; 16],
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<Person, LoginError> {
+        if !cfg!(all(
+            target_os = "ios",
+            target_arch = "aarch64",
+            target_abi = ""
+        )) {
+            return Err(LoginError::Request(
+                "iPhone sign-in requires a physical device".into(),
+            ));
+        }
+        self.enter(
+            Mode::Grid,
+            || false,
+            || {
+                let agent = login::agent("https")?;
+                crate::ios::authenticate(
+                    credentials,
+                    id0,
+                    || lock(&self.state).session.can_answer_challenge(),
+                    prompt,
+                    |endpoint, request| login::post(&agent, endpoint, request),
+                )
+            },
+        )
+    }
+
     /// Enter a disposable loopback region for the interactive chat rehearsal.
     /// Cancellation during login closes a late grant without enabling chat.
     #[cfg(feature = "chat-rehearsal")]
@@ -312,11 +352,11 @@ impl Client {
         cancelled: impl Fn() -> bool,
         authorize: impl FnOnce() -> Result<Grant, &'static str>,
     ) -> Result<Person, &'static str> {
-        let mode = Mode::Supervised;
+        let mode = Mode::Grid;
         let transport = open_socket(mode)
             .map_err(|_| "Could not prepare the simulator connection. Nothing sent.")?;
         let grant = authorize()?;
-        let Ok(transport) = transport.connect_supervised(grant.simulator.into()) else {
+        let Ok(transport) = transport.connect_grid(grant.simulator.into()) else {
             return Err(if crate::logout::immediate_logout(grant).unwrap_or(false) {
                 "Could not enter the region. Logout confirmed."
             } else {
@@ -559,6 +599,20 @@ fn connect(
 ) -> Result<(Grant, Transport), LoginError> {
     let transport = open_socket(mode).map_err(LoginError::Socket)?;
     let grant = request()?;
+    #[cfg(all(feature = "ios-login", unix))]
+    if mode == Mode::Grid {
+        return match transport.connect_grid(grant.simulator.into()) {
+            Ok(transport) => Ok((grant, transport)),
+            Err(_) => Err(LoginError::Request(
+                if crate::logout::immediate_logout(grant).unwrap_or(false) {
+                    "region entry failed, logout confirmed"
+                } else {
+                    "region entry failed, logout unconfirmed"
+                }
+                .into(),
+            )),
+        };
+    }
     transport
         .socket
         .connect(SocketAddr::V4(grant.simulator))
@@ -600,9 +654,12 @@ fn retired(port: u16) -> bool {
         .is_some_and(|expires| *expires > clock::now())
 }
 
-#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+#[cfg(any(
+    all(feature = "supervised-chat", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 impl Transport {
-    fn connect_supervised(mut self, simulator: SocketAddr) -> io::Result<Self> {
+    fn connect_grid(mut self, simulator: SocketAddr) -> io::Result<Self> {
         let mut skipped = Vec::new();
         loop {
             self.socket.connect(simulator)?;
@@ -610,7 +667,7 @@ impl Transport {
                 return Ok(self);
             }
             skipped.push(self.socket);
-            self = open_socket(Mode::Supervised)?;
+            self = open_socket(Mode::Grid)?;
         }
     }
 }
@@ -618,16 +675,37 @@ impl Transport {
 fn open_socket(mode: Mode) -> io::Result<Transport> {
     let poll = Poll::new()?;
     let mut socket = match mode {
-        #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-        Mode::Supervised => {
-            use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
-            let fd = socket_with(
-                AddressFamily::INET,
-                SocketType::DGRAM,
-                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-                Some(ipproto::UDP),
-            )?;
-            UdpSocket::from_std(fd.into())
+        #[cfg(any(
+            all(feature = "supervised-chat", target_os = "linux"),
+            all(feature = "ios-login", unix)
+        ))]
+        Mode::Grid => {
+            use rustix::net::{AddressFamily, SocketType, ipproto};
+            #[cfg(target_os = "linux")]
+            let fd = {
+                use rustix::net::{SocketFlags, socket_with};
+                socket_with(
+                    AddressFamily::INET,
+                    SocketType::DGRAM,
+                    SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                    Some(ipproto::UDP),
+                )?
+            };
+            #[cfg(not(target_os = "linux"))]
+            let fd = {
+                use rustix::io::{FdFlags, fcntl_setfd};
+                let fd = rustix::net::socket(
+                    AddressFamily::INET,
+                    SocketType::DGRAM,
+                    Some(ipproto::UDP),
+                )?;
+                fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
+                fd
+            };
+            let socket = std::net::UdpSocket::from(fd);
+            #[cfg(not(target_os = "linux"))]
+            socket.set_nonblocking(true)?;
+            UdpSocket::from_std(socket)
         }
         _ => fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?,
     };
@@ -759,8 +837,11 @@ impl State {
             Mode::Local => self.session.send(message, now),
             #[cfg(feature = "chat-rehearsal")]
             Mode::Rehearsal => self.session.send_once(message, now),
-            #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-            Mode::Supervised => self.session.send_once(message, now),
+            #[cfg(any(
+                all(feature = "supervised-chat", target_os = "linux"),
+                all(feature = "ios-login", unix)
+            ))]
+            Mode::Grid => self.session.send_once(message, now),
         };
         result.map_err(|error| match error {
             SessionError::Packet(_) => SendError::InvalidText,
@@ -1036,9 +1117,12 @@ fn a_new_login_skips_a_recently_retired_port() {
     assert_ne!(socket.local_addr().unwrap(), old);
 }
 
-#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+#[cfg(any(
+    all(feature = "supervised-chat", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 #[test]
 fn chat_reserves_no_udp_port_while_waiting_for_approval() {
-    let transport = open_socket(Mode::Supervised).unwrap();
+    let transport = open_socket(Mode::Grid).unwrap();
     assert_eq!(transport.socket.local_addr().unwrap().port(), 0);
 }
