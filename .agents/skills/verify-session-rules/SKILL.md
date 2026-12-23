@@ -22,7 +22,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib session::tests::model -- --nocapture
 ```
 
-Expect four passing tests. Each prints how many states it explored. A run takes about 70 seconds of processor time, spread over all cores.
+Expect four passing tests. Each prints how many states it explored. The searches use the available cores.
 
 [Stateright](https://github.com/stateright/stateright) explores every order of steps. It calls the real `Session` and the real packet codec, so there is no second description of the rules to keep in step. The simulator is [scripted](../../../crates/vesper-proto/src/session/tests/simulator.rs) to follow OpenSimulator.
 
@@ -37,7 +37,9 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 | `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
 | `logins_never_overlap` | Two logins that succeed or fail. The first can be cancelled or logged out at any step | 1 | 5 s |
 
-The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
+The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must produce a logout request in the same step. No time passes while the model waits for the login result.
+
+The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
 
 A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model drops the viewer's own pings, so the resend delay stays at one second. It ignores the resent flag and the numbers of acknowledgements, because neither end reads them. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
 
@@ -59,7 +61,9 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Return repeated messages from `Circuit::receive` | Each chat that arrives is shown once |
 | Drop packets older than the newest one | Each chat that arrives is shown once |
 | Omit `Event::Unconfirmed` when a session closes | Each send gets one outcome |
-| Send the logout request without waiting | Logout follows every send |
+| Send the logout request without waiting for pending sends | Logout follows every send |
+| Wait for the circuit acknowledgement on a cancelled login | A late success requests logout immediately |
+| Increase the reply wait to six seconds | The reply wait lasts at most five seconds |
 | Go offline at once when a login is cancelled | One login or circuit at a time |
 | Accept `start_login` during an open session | One login or circuit at a time |
 | Forget a region handshake that arrives early | An admitted avatar becomes active |
@@ -67,4 +71,4 @@ After you change the model, break the code in a scratch copy and confirm that th
 
 ## Keep it current
 
-Last confirmed at `6d56a2b3f52d`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
+Last confirmed at `417741bebecb`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.

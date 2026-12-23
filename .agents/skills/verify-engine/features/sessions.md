@@ -12,9 +12,10 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests.rs) act a
 - A lost message is resent with the same number and arrives once.
 - Two identical messages stay two messages in both directions.
 - Repeated and reordered packets each show one message.
-- A message with no acknowledgement is reported after three resends.
+- During an active session, a message with no acknowledgement is reported after three resends.
 - Lost acknowledgements do not end an active session.
-- Logout waits for a lost message, then reports `LoggedOut`. It reports `LogoutUnconfirmed` when nothing answers.
-- A cancelled login logs out without entering the region. No second login can start before it ends.
+- Logout allows pending messages up to four seconds to settle. On a slow circuit, a late acknowledgement cannot override `Unconfirmed` or restart retries. Repeating logout does not reset the timer.
+- The logout request starts a separate five-second reply wait. A reply confirms logout. Silence produces `LogoutUnconfirmed`.
+- If a cancelled login succeeds, the first batch contains the circuit code followed immediately by the logout request. The avatar never enters the region. No second login can start before it ends.
 
 Then run the [model check](../../verify-session-rules/SKILL.md), which covers every order of a small number of steps.
