@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: MPL-2.0
+use crate::{
+    Error,
+    wire::{Reader, Writer, count, text},
+};
+
+pub type Uuid = [u8; 16];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentData {
+    pub agent_id: Uuid,
+    pub session_id: Uuid,
+}
+
+impl AgentData {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        Ok(Self {
+            agent_id: r.array()?,
+            session_id: r.array()?,
+        })
+    }
+
+    fn write(&self, w: &mut Writer) {
+        w.0.extend(self.agent_id);
+        w.0.extend(self.session_id);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionHandshake {
+    pub region_flags: u32,
+    pub sim_access: u8,
+    pub sim_name: String,
+    pub sim_owner: Uuid,
+    pub is_estate_manager: bool,
+    pub water_height: f32,
+    pub billable_factor: f32,
+    pub cache_id: Uuid,
+    pub terrain_base: [Uuid; 4],
+    pub terrain_detail: [Uuid; 4],
+    pub terrain_start_height: [f32; 4],
+    pub terrain_height_range: [f32; 4],
+    pub region_id: Uuid,
+    pub cpu_class_id: i32,
+    pub cpu_ratio: i32,
+    pub colo_name: String,
+    pub product_sku: String,
+    pub product_name: String,
+    /// Pairs of extended region flags and protocol bits, if the simulator sent RegionInfo4.
+    pub region_info4: Option<Vec<(u64, u64)>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstantMessage {
+    pub agent: AgentData,
+    pub from_group: bool,
+    pub to_agent_id: Uuid,
+    pub parent_estate_id: u32,
+    pub region_id: Uuid,
+    pub position: [f32; 3],
+    pub offline: u8,
+    pub dialog: u8,
+    pub id: Uuid,
+    pub timestamp: u32,
+    pub from_agent_name: String,
+    pub message: String,
+    pub binary_bucket: Vec<u8>,
+    /// Older senders omit the estate block or stop before the metadata count.
+    pub estate: Option<Estate>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Estate {
+    pub estate_id: u32,
+    pub metadata: Option<Vec<Vec<u8>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    PacketAck(Vec<u32>),
+    StartPingCheck {
+        ping_id: u8,
+        oldest_unacked: u32,
+    },
+    CompletePingCheck {
+        ping_id: u8,
+    },
+    UseCircuitCode {
+        agent: AgentData,
+        circuit_code: u32,
+    },
+    CompleteAgentMovement {
+        agent: AgentData,
+        circuit_code: u32,
+    },
+    AgentMovementComplete {
+        agent: AgentData,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        region_handle: u64,
+        timestamp: u32,
+        channel_version: String,
+    },
+    RegionHandshake(Box<RegionHandshake>),
+    RegionHandshakeReply {
+        agent: AgentData,
+        flags: u32,
+    },
+    LogoutRequest {
+        agent: AgentData,
+    },
+    LogoutReply {
+        agent: AgentData,
+        inventory: Vec<Uuid>,
+    },
+    CloseCircuit,
+    KickUser {
+        target_ip: [u8; 4],
+        target_port: u16,
+        agent: AgentData,
+        reason: String,
+    },
+    ChatFromViewer {
+        agent: AgentData,
+        message: String,
+        chat_type: u8,
+        channel: i32,
+    },
+    ChatFromSimulator {
+        from_name: String,
+        source_id: Uuid,
+        owner_id: Uuid,
+        source_type: u8,
+        chat_type: u8,
+        audible: u8,
+        position: [f32; 3],
+        message: String,
+    },
+    ImprovedInstantMessage(InstantMessage),
+    /// The ID includes the frequency prefix. The payload excludes appended ACKs.
+    Unknown {
+        id: u32,
+        payload: Vec<u8>,
+    },
+}
+
+const START_PING: u32 = 1;
+const COMPLETE_PING: u32 = 2;
+const USE_CIRCUIT: u32 = 0xffff_0003;
+const VIEWER_CHAT: u32 = 0xffff_0050;
+const SIM_CHAT: u32 = 0xffff_008b;
+const HANDSHAKE: u32 = 0xffff_0094;
+const HANDSHAKE_REPLY: u32 = 0xffff_0095;
+const KICK: u32 = 0xffff_00a3;
+const COMPLETE_MOVEMENT: u32 = 0xffff_00f9;
+const MOVEMENT_COMPLETE: u32 = 0xffff_00fa;
+const LOGOUT: u32 = 0xffff_00fc;
+const LOGOUT_REPLY: u32 = 0xffff_00fd;
+const IM: u32 = 0xffff_00fe;
+const ACK: u32 = 0xffff_fffb;
+const CLOSE: u32 = 0xffff_fffd;
+
+fn read_id(r: &mut Reader) -> Result<u32, Error> {
+    let id = match r.byte()? {
+        0xff => match r.byte()? {
+            0xff => 0xffff_0000 | u32::from(u16::from_be_bytes(r.array()?)),
+            byte => 0xff00 | u32::from(byte),
+        },
+        byte => u32::from(byte),
+    };
+    match id {
+        0 | 0xff00 | 0xffff_0000 => Err(Error::InvalidMessageId),
+        _ => Ok(id),
+    }
+}
+
+impl Message {
+    pub(crate) fn decode(mut r: Reader) -> Result<Self, Error> {
+        let message = match read_id(&mut r)? {
+            ACK => Self::PacketAck(r.blocks(|r| r.u32())?),
+            START_PING => Self::StartPingCheck {
+                ping_id: r.byte()?,
+                oldest_unacked: r.u32()?,
+            },
+            COMPLETE_PING => Self::CompletePingCheck { ping_id: r.byte()? },
+            USE_CIRCUIT => Self::UseCircuitCode {
+                circuit_code: r.u32()?,
+                agent: AgentData {
+                    session_id: r.array()?,
+                    agent_id: r.array()?,
+                },
+            },
+            COMPLETE_MOVEMENT => Self::CompleteAgentMovement {
+                agent: AgentData::read(&mut r)?,
+                circuit_code: r.u32()?,
+            },
+            MOVEMENT_COMPLETE => Self::AgentMovementComplete {
+                agent: AgentData::read(&mut r)?,
+                position: r.floats()?,
+                look_at: r.floats()?,
+                region_handle: u64::from_le_bytes(r.array()?),
+                timestamp: r.u32()?,
+                channel_version: text(r.long()?)?,
+            },
+            HANDSHAKE => Self::RegionHandshake(Box::new(RegionHandshake::read(&mut r)?)),
+            HANDSHAKE_REPLY => Self::RegionHandshakeReply {
+                agent: AgentData::read(&mut r)?,
+                flags: r.u32()?,
+            },
+            LOGOUT => Self::LogoutRequest {
+                agent: AgentData::read(&mut r)?,
+            },
+            LOGOUT_REPLY => Self::LogoutReply {
+                agent: AgentData::read(&mut r)?,
+                inventory: r.blocks(|r| r.array())?,
+            },
+            CLOSE => Self::CloseCircuit,
+            KICK => Self::KickUser {
+                target_ip: r.array()?,
+                target_port: u16::from_be_bytes(r.array()?),
+                agent: AgentData::read(&mut r)?,
+                reason: text(r.long()?)?,
+            },
+            VIEWER_CHAT => Self::ChatFromViewer {
+                agent: AgentData::read(&mut r)?,
+                message: text(r.long()?)?,
+                chat_type: r.byte()?,
+                channel: i32::from_le_bytes(r.array()?),
+            },
+            SIM_CHAT => Self::ChatFromSimulator {
+                from_name: text(r.short()?)?,
+                source_id: r.array()?,
+                owner_id: r.array()?,
+                source_type: r.byte()?,
+                chat_type: r.byte()?,
+                audible: r.byte()?,
+                position: r.floats()?,
+                message: text(r.long()?)?,
+            },
+            IM => Self::ImprovedInstantMessage(InstantMessage::read(&mut r)?),
+            id => {
+                return Ok(Self::Unknown {
+                    id,
+                    payload: r.0.to_vec(),
+                });
+            }
+        };
+        if !r.0.is_empty() {
+            return Err(Error::TrailingData);
+        }
+        Ok(message)
+    }
+
+    pub(crate) fn encode(&self, w: &mut Writer) -> Result<(), Error> {
+        match self {
+            Self::PacketAck(acks) => {
+                w.0.extend(ACK.to_be_bytes());
+                w.0.push(count(acks.len())?);
+                for ack in acks {
+                    w.0.extend(ack.to_le_bytes());
+                }
+            }
+            Self::StartPingCheck {
+                ping_id,
+                oldest_unacked,
+            } => {
+                w.0.extend([START_PING as u8, *ping_id]);
+                w.0.extend(oldest_unacked.to_le_bytes());
+            }
+            Self::CompletePingCheck { ping_id } => w.0.extend([COMPLETE_PING as u8, *ping_id]),
+            Self::UseCircuitCode {
+                agent,
+                circuit_code,
+            } => {
+                w.0.extend(USE_CIRCUIT.to_be_bytes());
+                w.0.extend(circuit_code.to_le_bytes());
+                w.0.extend(agent.session_id);
+                w.0.extend(agent.agent_id);
+            }
+            Self::CompleteAgentMovement {
+                agent,
+                circuit_code,
+            } => {
+                w.0.extend(COMPLETE_MOVEMENT.to_be_bytes());
+                agent.write(w);
+                w.0.extend(circuit_code.to_le_bytes());
+            }
+            Self::AgentMovementComplete {
+                agent,
+                position,
+                look_at,
+                region_handle,
+                timestamp,
+                channel_version,
+            } => {
+                w.0.extend(MOVEMENT_COMPLETE.to_be_bytes());
+                agent.write(w);
+                w.floats(position);
+                w.floats(look_at);
+                w.0.extend(region_handle.to_le_bytes());
+                w.0.extend(timestamp.to_le_bytes());
+                w.text(channel_version, true)?;
+            }
+            Self::RegionHandshake(region) => {
+                w.0.extend(HANDSHAKE.to_be_bytes());
+                region.write(w)?;
+            }
+            Self::RegionHandshakeReply { agent, flags } => {
+                w.0.extend(HANDSHAKE_REPLY.to_be_bytes());
+                agent.write(w);
+                w.0.extend(flags.to_le_bytes());
+            }
+            Self::LogoutRequest { agent } => {
+                w.0.extend(LOGOUT.to_be_bytes());
+                agent.write(w);
+            }
+            Self::LogoutReply { agent, inventory } => {
+                w.0.extend(LOGOUT_REPLY.to_be_bytes());
+                agent.write(w);
+                w.0.push(count(inventory.len())?);
+                w.0.extend(inventory.as_flattened());
+            }
+            Self::CloseCircuit => w.0.extend(CLOSE.to_be_bytes()),
+            Self::KickUser {
+                target_ip,
+                target_port,
+                agent,
+                reason,
+            } => {
+                w.0.extend(KICK.to_be_bytes());
+                w.0.extend(target_ip);
+                w.0.extend(target_port.to_be_bytes());
+                agent.write(w);
+                w.text(reason, true)?;
+            }
+            Self::ChatFromViewer {
+                agent,
+                message,
+                chat_type,
+                channel,
+            } => {
+                w.0.extend(VIEWER_CHAT.to_be_bytes());
+                agent.write(w);
+                w.text(message, true)?;
+                w.0.push(*chat_type);
+                w.0.extend(channel.to_le_bytes());
+            }
+            Self::ChatFromSimulator {
+                from_name,
+                source_id,
+                owner_id,
+                source_type,
+                chat_type,
+                audible,
+                position,
+                message,
+            } => {
+                w.0.extend(SIM_CHAT.to_be_bytes());
+                w.text(from_name, false)?;
+                w.0.extend(source_id);
+                w.0.extend(owner_id);
+                w.0.extend([*source_type, *chat_type, *audible]);
+                w.floats(position);
+                w.text(message, true)?;
+            }
+            Self::ImprovedInstantMessage(im) => {
+                w.0.extend(IM.to_be_bytes());
+                im.write(w)?;
+            }
+            Self::Unknown { id, payload } => {
+                match *id {
+                    3..=0xfe => w.0.push(*id as u8),
+                    0xff01..=0xfffe => w.0.extend((*id as u16).to_be_bytes()),
+                    USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
+                    | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
+                    | CLOSE => return Err(Error::InvalidMessageId),
+                    0xffff_0001.. => w.0.extend(id.to_be_bytes()),
+                    _ => return Err(Error::InvalidMessageId),
+                }
+                if payload.len() > crate::MAX_DATAGRAM {
+                    return Err(Error::DatagramTooLarge);
+                }
+                w.0.extend(payload);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl InstantMessage {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        Ok(Self {
+            agent: AgentData::read(r)?,
+            from_group: r.boolean()?,
+            to_agent_id: r.array()?,
+            parent_estate_id: r.u32()?,
+            region_id: r.array()?,
+            position: r.floats()?,
+            offline: r.byte()?,
+            dialog: r.byte()?,
+            id: r.array()?,
+            timestamp: r.u32()?,
+            from_agent_name: text(r.short()?)?,
+            message: text(r.long()?)?,
+            binary_bucket: r.long()?.to_vec(),
+            estate: if r.0.is_empty() {
+                None
+            } else {
+                Some(Estate {
+                    estate_id: r.u32()?,
+                    metadata: if r.0.is_empty() {
+                        None
+                    } else {
+                        Some(r.blocks(|r| Ok(r.long()?.to_vec()))?)
+                    },
+                })
+            },
+        })
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        self.agent.write(w);
+        w.0.push(u8::from(self.from_group));
+        w.0.extend(self.to_agent_id);
+        w.0.extend(self.parent_estate_id.to_le_bytes());
+        w.0.extend(self.region_id);
+        w.floats(&self.position);
+        w.0.extend([self.offline, self.dialog]);
+        w.0.extend(self.id);
+        w.0.extend(self.timestamp.to_le_bytes());
+        w.text(&self.from_agent_name, false)?;
+        w.text(&self.message, true)?;
+        w.binary(&self.binary_bucket)?;
+        if let Some(estate) = &self.estate {
+            w.0.extend(estate.estate_id.to_le_bytes());
+            if let Some(blocks) = &estate.metadata {
+                w.0.push(count(blocks.len())?);
+                for block in blocks {
+                    w.binary(block)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl RegionHandshake {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        Ok(Self {
+            region_flags: r.u32()?,
+            sim_access: r.byte()?,
+            sim_name: text(r.short()?)?,
+            sim_owner: r.array()?,
+            is_estate_manager: r.boolean()?,
+            water_height: r.float()?,
+            billable_factor: r.float()?,
+            cache_id: r.array()?,
+            terrain_base: [r.array()?, r.array()?, r.array()?, r.array()?],
+            terrain_detail: [r.array()?, r.array()?, r.array()?, r.array()?],
+            terrain_start_height: r.floats()?,
+            terrain_height_range: r.floats()?,
+            region_id: r.array()?,
+            cpu_class_id: i32::from_le_bytes(r.array()?),
+            cpu_ratio: i32::from_le_bytes(r.array()?),
+            colo_name: text(r.short()?)?,
+            product_sku: text(r.short()?)?,
+            product_name: text(r.short()?)?,
+            region_info4: if r.0.is_empty() {
+                None
+            } else {
+                Some(r.blocks(|r| {
+                    Ok((
+                        u64::from_le_bytes(r.array()?),
+                        u64::from_le_bytes(r.array()?),
+                    ))
+                })?)
+            },
+        })
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        w.0.extend(self.region_flags.to_le_bytes());
+        w.0.push(self.sim_access);
+        w.text(&self.sim_name, false)?;
+        w.0.extend(self.sim_owner);
+        w.0.push(u8::from(self.is_estate_manager));
+        w.floats(&[self.water_height, self.billable_factor]);
+        w.0.extend(self.cache_id);
+        w.0.extend(self.terrain_base.as_flattened());
+        w.0.extend(self.terrain_detail.as_flattened());
+        w.floats(&self.terrain_start_height);
+        w.floats(&self.terrain_height_range);
+        w.0.extend(self.region_id);
+        w.0.extend(self.cpu_class_id.to_le_bytes());
+        w.0.extend(self.cpu_ratio.to_le_bytes());
+        w.text(&self.colo_name, false)?;
+        w.text(&self.product_sku, false)?;
+        w.text(&self.product_name, false)?;
+        if let Some(blocks) = &self.region_info4 {
+            w.0.push(count(blocks.len())?);
+            for (flags, protocols) in blocks {
+                w.0.extend(flags.to_le_bytes());
+                w.0.extend(protocols.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}

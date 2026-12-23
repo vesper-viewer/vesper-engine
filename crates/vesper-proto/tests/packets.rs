@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MPL-2.0
+use vesper_proto::{AgentData, Estate, InstantMessage, Message, Packet, RegionHandshake};
+
+const AGENT: AgentData = AgentData {
+    agent_id: [0x11; 16],
+    session_id: [0x22; 16],
+};
+const POSITION: [f32; 3] = [123.5, 45.25, 22.75];
+const NAME: &str = "Zoë Resident";
+const CHAT: &str = "Hello, 世界 🌙";
+
+fn sample(hex: &str, message: Message) {
+    let wire: Vec<u8> = hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let mut expected = Packet::new(0x01020304, message);
+    expected.reliable = !matches!(
+        expected.message,
+        Message::PacketAck(_) | Message::StartPingCheck { .. } | Message::CompletePingCheck { .. }
+    );
+    assert_eq!(Packet::decode(&wire).unwrap(), expected);
+    assert_eq!(expected.encode().unwrap(), wire);
+}
+
+#[test]
+fn acknowledgements_and_pings() {
+    sample(
+        "000102030400fffffffb027856341298badcfe",
+        Message::PacketAck(vec![0x12345678, 0xfedcba98]),
+    );
+    sample(
+        "000102030400018940302010",
+        Message::StartPingCheck {
+            ping_id: 137,
+            oldest_unacked: 0x10203040,
+        },
+    );
+    sample(
+        "0001020304000289",
+        Message::CompletePingCheck { ping_id: 137 },
+    );
+}
+
+#[test]
+fn circuit_and_movement() {
+    sample(
+        concat!(
+            "400102030400ffff0003efcdab89222222222222222222222222222222221111",
+            "1111111111111111111111111111",
+        ),
+        Message::UseCircuitCode {
+            agent: AGENT,
+            circuit_code: 0x89abcdef,
+        },
+    );
+    sample(
+        concat!(
+            "400102030400ffff00f911111111111111111111111111111111222222222222",
+            "22222222222222222222efcdab89",
+        ),
+        Message::CompleteAgentMovement {
+            agent: AGENT,
+            circuit_code: 0x89abcdef,
+        },
+    );
+    sample(
+        concat!(
+            "400102030400ffff00fa11111111111111111111111111111111222222222222",
+            "222222222222222222220000f742000035420000b641000000bf000000000000",
+            "403f0005040000070600cdab896709005465737420312e3200",
+        ),
+        Message::AgentMovementComplete {
+            agent: AGENT,
+            position: POSITION,
+            look_at: [-0.5, 0., 0.75],
+            region_handle: 0x00060700_00040500,
+            timestamp: 0x6789abcd,
+            channel_version: "Test 1.2".into(),
+        },
+    );
+}
+
+#[test]
+fn region_handshake() {
+    sample(
+        concat!(
+            "c00102030400ffff000194674523811505c38e6c650001333333333333333333",
+            "33333333333333010002a4410002a03f55555555555555555555555555555555",
+            "0010010101010101010101010101010101010202020202020202020202020202",
+            "0202030303030303030303030303030303030404040404040404040404040404",
+            "0404050505050505050505050505050505050606060606060606060606060606",
+            "0606070707070707070707070707070707070002803f00034000024040000280",
+            "400002a0400002c0400002e04000034144444444444444444444444444444444",
+            "7b0003c801000205456173740001034131000105546573740001016745238102",
+            "0003030003010003",
+        ),
+        Message::RegionHandshake(Box::new(RegionHandshake {
+            region_flags: 0x81234567,
+            sim_access: 21,
+            sim_name: "Île".into(),
+            sim_owner: [0x33; 16],
+            is_estate_manager: true,
+            water_height: 20.5,
+            billable_factor: 1.25,
+            cache_id: [0x55; 16],
+            terrain_base: [[0; 16], [1; 16], [2; 16], [3; 16]],
+            terrain_detail: [[4; 16], [5; 16], [6; 16], [7; 16]],
+            terrain_start_height: [1., 2., 3., 4.],
+            terrain_height_range: [5., 6., 7., 8.],
+            region_id: [0x44; 16],
+            cpu_class_id: 123,
+            cpu_ratio: 456,
+            colo_name: "East".into(),
+            product_sku: "A1".into(),
+            product_name: "Test".into(),
+            region_info4: Some(vec![(0x2_81234567, 0x1_00000003)]),
+        })),
+    );
+    sample(
+        concat!(
+            "c00102030400ffff000195111111111111111111111111111111112222222222",
+            "2222222222222222222222050003",
+        ),
+        Message::RegionHandshakeReply {
+            agent: AGENT,
+            flags: 5,
+        },
+    );
+}
+
+#[test]
+fn leaving_a_region() {
+    sample(
+        concat!(
+            "400102030400ffff00fc11111111111111111111111111111111222222222222",
+            "22222222222222222222",
+        ),
+        Message::LogoutRequest { agent: AGENT },
+    );
+    sample(
+        concat!(
+            "c00102030400ffff0001fd111111111111111111111111111111112222222222",
+            "2222222222222222222222026666666666666666666666666666666677777777",
+            "777777777777777777777777",
+        ),
+        Message::LogoutReply {
+            agent: AGENT,
+            inventory: vec![[0x66; 16], [0x77; 16]],
+        },
+    );
+    sample("400102030400fffffffd", Message::CloseCircuit);
+    sample(
+        concat!(
+            "400102030400ffff00a300000000000011111111111111111111111111111111",
+            "22222222222222222222222222222222040042796500",
+        ),
+        Message::KickUser {
+            target_ip: [0; 4],
+            target_port: 0,
+            agent: AGENT,
+            reason: "Bye".into(),
+        },
+    );
+}
+
+#[test]
+fn nearby_chat() {
+    sample(
+        concat!(
+            "c00102030400ffff000150111111111111111111111111111111112222222222",
+            "222222222222222222222213000148656c6c6f2c20e4b896e7958c20f09f8c99",
+            "0001017929edff",
+        ),
+        Message::ChatFromViewer {
+            agent: AGENT,
+            message: CHAT.into(),
+            chat_type: 1,
+            channel: -1234567,
+        },
+    );
+    sample(
+        concat!(
+            "400102030400ffff008b0e5a6fc3ab205265736964656e740033333333333333",
+            "333333333333333333555555555555555555555555555555550201010000f742",
+            "000035420000b641130048656c6c6f2c20e4b896e7958c20f09f8c9900",
+        ),
+        Message::ChatFromSimulator {
+            from_name: NAME.into(),
+            source_id: [0x33; 16],
+            owner_id: [0x55; 16],
+            source_type: 2,
+            chat_type: 1,
+            audible: 1,
+            position: POSITION,
+            message: CHAT.into(),
+        },
+    );
+}
+
+#[test]
+fn instant_message() {
+    sample(
+        concat!(
+            "c00102030400ffff0001fe111111111111111111111111111111112222222222",
+            "2222222222222222222222000133333333333333333333333333333333785634",
+            "12444444444444444444444444444444440002f742000235420002b641010001",
+            "88888888888888888888888888888888cdab89670e5a6fc3ab20526573696465",
+            "6e7400010c000150726976c3a920f09f8c8a0001050002ff0001807e78563412",
+        ),
+        Message::ImprovedInstantMessage(InstantMessage {
+            agent: AGENT,
+            from_group: false,
+            to_agent_id: [0x33; 16],
+            parent_estate_id: 0x12345678,
+            region_id: [0x44; 16],
+            position: POSITION,
+            offline: 1,
+            dialog: 0,
+            id: [0x88; 16],
+            timestamp: 0x6789abcd,
+            from_agent_name: NAME.into(),
+            message: "Privé 🌊".into(),
+            binary_bucket: vec![0, 255, 0, 128, 126],
+            estate: Some(Estate {
+                estate_id: 0x12345678,
+                metadata: None,
+            }),
+        }),
+    );
+}
