@@ -485,25 +485,41 @@ fn a_cancelled_chat_grant_never_opens_a_chat_window() {
 
 #[cfg(feature = "supervised-chat")]
 #[test]
-fn socket_failure_precedes_the_authorization_request() {
+fn transport_failure_precedes_the_authorization_request() {
+    use rustix::process::{Resource, getrlimit, getuid, setrlimit};
     if std::env::var_os("VESPER_TEST_LOW_FDS").is_none() {
-        let status = std::process::Command::new("sh")
+        let child = std::process::Command::new("sh")
             .args(["-c", "ulimit -n 24 && exec \"$@\"", "sh"])
             .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "supervised::tests::socket_failure_precedes_the_authorization_request",
-            ])
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
             .env("VESPER_TEST_LOW_FDS", "1")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
         return;
     }
     let files: Vec<_> = (0..24)
         .map_while(|_| std::fs::File::open("/dev/null").ok())
         .collect();
     assert!(files.len() < 24);
+    assert_no_authorization();
+    drop(files);
+
+    // Linux exempts root from RLIMIT_NPROC.
+    if !getuid().is_root() {
+        let mut limit = getrlimit(Resource::Nproc);
+        limit.current = Some(0);
+        setrlimit(Resource::Nproc, limit).unwrap();
+        assert_no_authorization();
+    }
+}
+
+#[cfg(feature = "supervised-chat")]
+fn assert_no_authorization() {
     let fixture = Fixture::default();
     let peer = crate::Uuid::from_bytes([0x33; 16]);
     let authorize_chat = || {
@@ -512,11 +528,10 @@ fn socket_failure_precedes_the_authorization_request() {
         Ok::<_, &'static str>(grant)
     };
     let result = Chat::enter(authorize_chat, peer, || false);
-    drop(files);
     assert!(result.is_err());
     assert_eq!(
         fixture.names.get(),
         0,
-        "should not ask for credentials if no socket is available"
+        "should not ask for credentials if transport preparation fails"
     );
 }

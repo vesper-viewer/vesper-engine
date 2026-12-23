@@ -140,7 +140,7 @@ def main():
         decline(binary, mode, cancel=True)
         decline(binary, mode, split=True)
     print(
-        "PASS arguments, pipes, TLS overrides, same-terminal disclosure, visible confirmation, decline and Ctrl-C"
+        "PASS consent-only target checks arguments, pipes, TLS overrides, same-terminal disclosure, visible confirmation, decline and Ctrl-C"
     )
 
 

@@ -219,16 +219,6 @@ enum Mode {
     Supervised,
 }
 
-impl Mode {
-    fn bind_address(self) -> Ipv4Addr {
-        match self {
-            #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-            Self::Supervised => Ipv4Addr::UNSPECIFIED,
-            _ => Ipv4Addr::LOCALHOST,
-        }
-    }
-}
-
 struct Link {
     socket: UdpSocket,
     waker: Waker,
@@ -323,21 +313,16 @@ impl Client {
         authorize: impl FnOnce() -> Result<Grant, &'static str>,
     ) -> Result<Person, &'static str> {
         let mode = Mode::Supervised;
-        let transport = open_socket(mode.bind_address())
+        let transport = open_socket(mode)
             .map_err(|_| "Could not prepare the simulator connection. Nothing sent.")?;
         let grant = authorize()?;
-        if transport
-            .socket
-            .connect(SocketAddr::V4(grant.simulator))
-            .is_err()
-        {
-            drop(transport);
+        let Ok(transport) = transport.connect_supervised(grant.simulator.into()) else {
             return Err(if crate::logout::immediate_logout(grant).unwrap_or(false) {
                 "Could not enter the region. Logout confirmed."
             } else {
                 "Login accepted. Logout unconfirmed. Check account status before any further attempt."
             });
-        }
+        };
         let cancelled = cancelled() || peer.as_bytes() == &grant.pass.agent.agent_id;
         lock(&self.state).session.start_login().expect("new client");
         Ok(self.activate(mode, grant, transport, cancelled))
@@ -371,7 +356,7 @@ impl Client {
         grant: Grant,
         Transport {
             socket,
-            poll,
+            start,
             waker,
         }: Transport,
         cancelled: bool,
@@ -401,8 +386,9 @@ impl Client {
         }
         .expect("login was started");
         state.flush();
-        let shared = Arc::clone(&self.state);
-        thread::spawn(move || run(&shared, poll));
+        start
+            .send((Arc::clone(&self.state), grant.simulator.into()))
+            .expect("network worker waiting");
         person
     }
 
@@ -557,7 +543,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Transport {
     socket: UdpSocket,
-    poll: Poll,
+    start: Sender<(Arc<Mutex<State>>, SocketAddr)>,
     waker: Waker,
 }
 
@@ -565,7 +551,7 @@ fn connect(
     mode: Mode,
     request: impl FnOnce() -> Result<Grant, LoginError>,
 ) -> Result<(Grant, Transport), LoginError> {
-    let transport = open_socket(mode.bind_address()).map_err(LoginError::Socket)?;
+    let transport = open_socket(mode).map_err(LoginError::Socket)?;
     let grant = request()?;
     transport
         .socket
@@ -594,10 +580,7 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
     loop {
         let socket = bind()?;
         let port = socket.local_addr()?.port();
-        if lock(&RETIRED_PORTS)
-            .get(&port)
-            .is_none_or(|expires| *expires <= clock::now())
-        {
+        if !retired(port) {
             return Ok(socket);
         }
         // Keep rejected candidates bound so the OS cannot offer the same port twice.
@@ -605,20 +588,60 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
     }
 }
 
-fn open_socket(bind: Ipv4Addr) -> io::Result<Transport> {
+fn retired(port: u16) -> bool {
+    lock(&RETIRED_PORTS)
+        .get(&port)
+        .is_some_and(|expires| *expires > clock::now())
+}
+
+#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+impl Transport {
+    fn connect_supervised(mut self, simulator: SocketAddr) -> io::Result<Self> {
+        let mut skipped = Vec::new();
+        loop {
+            self.socket.connect(simulator)?;
+            if !retired(self.socket.local_addr()?.port()) {
+                return Ok(self);
+            }
+            skipped.push(self.socket);
+            self = open_socket(Mode::Supervised)?;
+        }
+    }
+}
+
+fn open_socket(mode: Mode) -> io::Result<Transport> {
     let poll = Poll::new()?;
-    let mut socket = fresh_socket(|| UdpSocket::bind((bind, 0).into()))?;
+    let mut socket = match mode {
+        #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+        Mode::Supervised => {
+            use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
+            let fd = socket_with(
+                AddressFamily::INET,
+                SocketType::DGRAM,
+                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                Some(ipproto::UDP),
+            )?;
+            UdpSocket::from_std(fd.into())
+        }
+        _ => fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?,
+    };
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Waker::new(poll.registry(), Token(1))?;
+    let (start, ready) = channel::<(Arc<Mutex<State>>, SocketAddr)>();
+    thread::Builder::new().spawn(move || {
+        if let Ok((state, simulator)) = ready.recv() {
+            run(&state, poll, simulator);
+        }
+    })?;
     Ok(Transport {
         socket,
-        poll,
         waker,
+        start,
     })
 }
 
-fn run(state: &Mutex<State>, mut poll: Poll) {
+fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
     let mut ready = mio::Events::with_capacity(2);
     let mut buffer = vec![0; MAX_DATAGRAM];
     let mut deadline = clock::now();
@@ -631,8 +654,9 @@ fn run(state: &Mutex<State>, mut poll: Poll) {
         loop {
             let mut state = lock(state);
             let Some(link) = &state.link else { return };
-            let data = match link.socket.recv(&mut buffer) {
-                Ok(length) => Some(&buffer[..length]),
+            let data = match link.socket.recv_from(&mut buffer) {
+                Ok((length, source)) if source == simulator => Some(&buffer[..length]),
+                Ok(_) => continue,
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -934,9 +958,9 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
     let region = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let Transport {
         socket,
-        poll: _poll,
+        start: _start,
         waker,
-    } = open_socket(Ipv4Addr::LOCALHOST).unwrap();
+    } = open_socket(Mode::Local).unwrap();
     socket.connect(region.local_addr().unwrap()).unwrap();
     let mut state = lock(&client.state);
     state.link = Some(Link {
@@ -1004,4 +1028,11 @@ fn a_new_login_skips_a_recently_retired_port() {
     })
     .unwrap();
     assert_ne!(socket.local_addr().unwrap(), old);
+}
+
+#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+#[test]
+fn chat_reserves_no_udp_port_while_waiting_for_approval() {
+    let transport = open_socket(Mode::Supervised).unwrap();
+    assert_eq!(transport.socket.local_addr().unwrap().port(), 0);
 }
