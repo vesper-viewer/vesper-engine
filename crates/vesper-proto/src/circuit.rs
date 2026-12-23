@@ -70,6 +70,10 @@ impl Circuit {
         }
     }
 
+    pub fn position(&self, sequence: u32) -> i64 {
+        self.received.position_nearest_newest(sequence)
+    }
+
     pub fn last_heard(&self) -> Duration {
         self.last_heard
     }

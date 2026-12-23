@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 use vesper_engine::{
-    Client, CloseReason, Conversation, Credentials, Event, LoginError, SendId, Speaker,
+    Client, CloseReason, Conversation, Credentials, Event, Friend, LoginError, SendId, Speaker,
     SpeakerKind, Uuid, VIEWER_CHANNEL, VIEWER_VERSION,
 };
 
@@ -32,6 +32,16 @@ const COMMANDS: &str = "Type a line to say it nearby.
 /profile <avatar ID>    asks the region for About and Born On.
 /typing on|off [ID]     starts or stops typing nearby or in an IM.
 /quit                   logs out, as do Ctrl-C and Ctrl-D.";
+
+fn friend_line(friend: &Friend) -> String {
+    let status = if friend.online { "online" } else { "offline" };
+    let label = match (&friend.display_name, &friend.account_name) {
+        (Some(name), _) => format!(" display {}", clean(name)),
+        (_, Some(name)) => format!(" account {}", clean(name)),
+        _ => String::new(),
+    };
+    format!("[friend {}] {status}{label}", friend.id)
+}
 
 fn main() -> ExitCode {
     run().unwrap_or_else(|error| {
@@ -109,12 +119,33 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         match event {
             Event::Active { region } => {
                 show(&format!("In {}\n{COMMANDS}", clean(&region)));
+                if let Err(error) = client.start_inbox() {
+                    show(&error.to_string());
+                }
                 let (client, sent) = (Arc::clone(&client), Arc::clone(&sent));
                 thread::spawn(move || {
                     let _ = read_commands(&client, &sent);
                     client.log_out();
                 });
             }
+            Event::Friends(Some(friends)) => {
+                show(&format!("Friends: {}", friends.len()));
+                for friend in friends {
+                    show(&friend_line(&friend));
+                }
+            }
+            Event::Friends(None) => show("Friend list unavailable"),
+            Event::FriendChanged(friend) => show(&friend_line(&friend)),
+            Event::OfflineRequestUnconfirmed => show("Offline request not confirmed"),
+            Event::OfflineMessage {
+                from,
+                text,
+                timestamp,
+            } => show(&format!(
+                "[offline {timestamp}] {}: {}",
+                label(Conversation::Im(from.id), &from),
+                clean(&text)
+            )),
             Event::Message {
                 conversation,
                 from,

@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from queue import Empty, Queue
@@ -25,7 +26,7 @@ def wait_for_log(region, pattern, start=0):
         log = output("docker", "exec", region, "cat", "OpenSim.log")
         if match := re.search(pattern, log[start:]):
             print(f"Region: {match[0]}", flush=True)
-            return
+            return match
         time.sleep(0.1)
     raise TimeoutError(pattern)
 
@@ -104,10 +105,69 @@ def exchange(sender, other):
             other.expect(re.escape(f"{label}: {text}"))
 
 
+def friends(region, password, ada, ben):
+    store = subprocess.Popen(
+        ["docker", "exec", region, "python3", "offline.py", ada, ben],
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        records = Queue()
+
+        def read_store():
+            for line in store.stdout:
+                records.put(line.strip())
+
+        threading.Thread(target=read_store, daemon=True).start()
+        assert records.get(timeout=20) == "Ready"
+        a = Client(region, "Ada", password)
+        a.enter()
+        assert a.id == ada
+        a.expect("Friends: 1")
+        a.expect(rf"\[friend {ben}\] offline account Ben Resident")
+        b = Client(region, "Ben", password)
+        b.enter()
+        assert b.id == ben
+        b.expect("Friends: 1")
+        b.expect(rf"\[friend {ada}\] online display Ada Resident")
+        a.expect(rf"\[friend {ben}\] online account Ben Resident")
+        b.quit(region)
+        a.expect(rf"\[friend {ben}\] offline account Ben Resident")
+        for _ in range(2):
+            a.send(f"/im {ben} stored 🌊")
+            a.expect(
+                rf"\[IM\] system System \({ben}\): User is not logged in. Message saved."
+            )
+        again = Client(region, "Ben", password)
+        again.enter()
+        assert again.id == ben
+        a.expect(rf"\[friend {ben}\] online account Ben Resident")
+        for _ in range(2):
+            again.expect(
+                rf"\[offline [1-9][0-9]*\] \[IM\] Ada Resident \({ada}\): stored 🌊"
+            )
+        again.quit(region)
+        a.expect(rf"\[friend {ben}\] offline account Ben Resident")
+        empty = Client(region, "Ben", password)
+        empty.enter()
+        assert empty.id == ben
+        empty.expect(rf"\[friend {ada}\] online display Ada Resident")
+        empty.quit(region)
+        assert not any("[offline " in line for line in empty.lines)
+        a.quit(region)
+        for recipient, count in [(ada, 0), (ben, 0), (ben, 2), (ben, 0)]:
+            assert records.get(timeout=20) == f"Retrieved {count} for {recipient}"
+        assert sum(line.endswith("stored 🌊") for line in again.lines) == 2
+    finally:
+        store.terminate()
+        store.wait(timeout=10)
+
+
 def test(region, binary, probe):
     subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
     password = secrets.token_hex(16)
     names = ("Ada", "Ben")
+    ids = []
     for name in (*names, "Cal"):
         subprocess.run(
             ["docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0"],
@@ -115,9 +175,12 @@ def test(region, binary, probe):
             text=True,
             check=True,
         )
-        wait_for_log(
-            region, rf"Account {name} Resident [0-9a-f-]+ created successfully"
+        match = wait_for_log(
+            region, rf"Account {name} Resident ([0-9a-f-]+) created successfully"
         )
+        ids.append(match[1])
+    if "--friends" in sys.argv:
+        return friends(region, password, *ids[:2])
     a = Client(region, names[0], password)
     a.enter()
     b = Client(region, names[1], password)
@@ -191,6 +254,8 @@ def executable(*args):
 
 
 def main():
+    if "--friends" in sys.argv:
+        COMPOSE.extend(["-f", "tools/opensim/compose.friends.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
     try:

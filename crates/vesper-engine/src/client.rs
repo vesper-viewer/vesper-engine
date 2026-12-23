@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    clock,
+    Friend, clock,
+    inbox::{self, Inbox},
     login::{self, Credentials, Grant, LoginError},
 };
 use mio::{Interest, Poll, Token, Waker, net::UdpSocket};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     io,
     net::{Ipv4Addr, SocketAddr},
     sync::{
@@ -24,6 +25,8 @@ use vesper_proto::{
 /// The simulator cuts longer text. A terminating zero takes the last of 1024 bytes.
 const MAX_TEXT: usize = 1023;
 const MAX_DATAGRAM: usize = u16::MAX as usize;
+
+const NAME_BATCH: usize = 40;
 
 const SAY: u8 = 1;
 const START_TYPING: u8 = 4;
@@ -123,6 +126,18 @@ struct PendingProfile {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// Replace the roster. None means the grid supplied no usable list.
+    Friends(Option<Vec<Friend>>),
+    /// Replace the entry with this ID. Names need not be unique.
+    FriendChanged(Friend),
+    /// A stored IM. The timestamp is Unix seconds, or zero if unspecified.
+    OfflineMessage {
+        from: Speaker,
+        text: String,
+        timestamp: u32,
+    },
+    /// The simulator did not acknowledge the offline request. Some messages may still arrive.
+    OfflineRequestUnconfirmed,
     Profile {
         request: SendId,
         avatar: Uuid,
@@ -181,10 +196,16 @@ pub struct Client {
     state: Arc<Mutex<State>>,
 }
 
+enum InternalSend {
+    Silent,
+    OfflineRequest,
+}
+
 struct State {
     session: Session,
+    inbox: Inbox,
     link: Option<Link>,
-    internal: HashSet<SendId>,
+    internal: HashMap<SendId, InternalSend>,
     profile: Option<PendingProfile>,
     events: Sender<Event>,
 }
@@ -203,8 +224,9 @@ impl Client {
         let (events, receiver) = channel();
         let state = State {
             session: Session::new(),
+            inbox: Inbox::default(),
             link: None,
-            internal: HashSet::new(),
+            internal: HashMap::new(),
             profile: None,
             events,
         };
@@ -260,6 +282,7 @@ impl Client {
             id: Uuid::from_bytes(grant.pass.agent.agent_id),
             name: grant.name,
         };
+        state.inbox = grant.inbox;
         state.link = Some(Link {
             socket,
             waker,
@@ -292,6 +315,30 @@ impl Client {
         Ok(id)
     }
 
+    /// Call after each [`Event::Active`] to receive [`Event::Friends`], subsequent
+    /// changes and stored IMs. Repeated calls during the session have no effect.
+    /// Discard the roster on [`Event::Closed`]. Display names are best effort.
+    pub fn start_inbox(&self) -> Result<(), SendError> {
+        let mut state = lock(&self.state);
+        let agent = state.link.as_ref().ok_or(SendError::NotActive)?.agent;
+        if state.inbox.request.is_some() {
+            return Ok(());
+        }
+        let request = state.send(Message::RetrieveInstantMessages(agent))?;
+        state.internal.insert(request, InternalSend::OfflineRequest);
+        state.inbox.request = Some(request);
+        let friends = state.inbox.snapshot();
+        let ids: Vec<_> = friends.iter().flatten().map(|friend| friend.id).collect();
+        _ = state.events.send(Event::Friends(friends));
+        state.flush_and_wake();
+        if !ids.is_empty() {
+            let shared = Arc::downgrade(&self.state);
+            let endpoint = state.inbox.origin.take().zip(state.inbox.seed.take());
+            thread::spawn(move || resolve_names(&shared, request, endpoint, &ids));
+        }
+        Ok(())
+    }
+
     /// Requests one avatar's profile. Each accepted request produces one [`Event::Profile`]
     /// instead of a chat acknowledgement. Selecting again supersedes the prior request.
     /// The wire identifies the avatar but cannot distinguish two replies for the same avatar.
@@ -303,7 +350,7 @@ impl Client {
             avatar_id: avatar.into_bytes(),
         })?;
         state.finish_profile(Err(ProfileError::Superseded));
-        state.internal.insert(request);
+        state.internal.insert(request, InternalSend::Silent);
         state.profile = Some(PendingProfile {
             request,
             avatar,
@@ -322,7 +369,7 @@ impl Client {
             (Conversation::Im(peer), true) => state.send_im(peer, IM_START_TYPING, "typing"),
             (Conversation::Im(peer), false) => state.send_im(peer, IM_STOP_TYPING, "typing"),
         }?;
-        state.internal.insert(id);
+        state.internal.insert(id, InternalSend::Silent);
         state.flush_and_wake();
         Ok(())
     }
@@ -333,6 +380,7 @@ impl Client {
     pub fn log_out(&self) {
         let mut state = lock(&self.state);
         state.finish_profile(Err(ProfileError::Closed));
+        state.inbox = Inbox::default();
         state.session.log_out(clock::now());
         state.flush_and_wake();
     }
@@ -342,6 +390,59 @@ impl Drop for Client {
     fn drop(&mut self) {
         self.log_out();
     }
+}
+
+fn resolve_names(
+    shared: &std::sync::Weak<Mutex<State>>,
+    request: SendId,
+    endpoint: Option<(String, String)>,
+    ids: &[Uuid],
+) {
+    let current = || {
+        shared
+            .upgrade()
+            .is_some_and(|state| lock(&state).inbox.request == Some(request))
+    };
+    if !current() {
+        return;
+    }
+    if let Some((origin, seed)) = endpoint
+        && let Some(directory) = inbox::Directory::open(&origin, &seed)
+    {
+        for batch in ids.chunks(NAME_BATCH) {
+            if !current() {
+                return;
+            }
+            let Some(names) = directory.lookup(batch) else {
+                continue;
+            };
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let mut state = lock(&shared);
+            if state.inbox.request != Some(request) {
+                return;
+            }
+            for (id, name) in names {
+                if let Some(friend) = state.inbox.name(id, name) {
+                    _ = state.events.send(Event::FriendChanged(friend));
+                }
+            }
+        }
+    }
+    let Some(shared) = shared.upgrade() else {
+        return;
+    };
+    let mut state = lock(&shared);
+    if state.inbox.request != Some(request) {
+        return;
+    }
+    for ids in state.inbox.missing().chunks(NAME_BATCH) {
+        if let Ok(id) = state.send(Message::UuidNameRequest(ids.to_vec())) {
+            state.internal.insert(id, InternalSend::Silent);
+        }
+    }
+    state.flush_and_wake();
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -537,25 +638,48 @@ impl State {
     fn translate(&mut self, event: vesper_proto::Event) -> Option<Event> {
         use vesper_proto::Event as Proto;
         match event {
+            Proto::Presence {
+                position,
+                online,
+                avatars,
+            } => {
+                self.inbox.presence(avatars, position, online, &self.events);
+                None
+            }
             Proto::Active => Some(Event::Active {
                 region: self.link.as_ref()?.region.clone(),
             }),
-            Proto::Acknowledged(id) => {
-                (!self.internal.remove(&id)).then_some(Event::Acknowledged(id))
-            }
+            Proto::Acknowledged(id) => self
+                .internal
+                .remove(&id)
+                .is_none()
+                .then_some(Event::Acknowledged(id)),
             Proto::Unconfirmed(id) => {
                 if self.profile.as_ref().is_some_and(|p| p.request == id) {
                     self.finish_profile(Err(ProfileError::Unavailable));
                 }
-                (!self.internal.remove(&id)).then_some(Event::Unconfirmed(id))
+                match self.internal.remove(&id) {
+                    Some(InternalSend::OfflineRequest) => Some(Event::OfflineRequestUnconfirmed),
+                    Some(InternalSend::Silent) => None,
+                    None => Some(Event::Unconfirmed(id)),
+                }
             }
             Proto::Closed(reason) => {
                 self.finish_profile(Err(ProfileError::Closed));
+                self.inbox = Inbox::default();
                 self.link = None;
                 Some(Event::Closed(reason))
             }
             Proto::Message(Message::RegionHandshake(greeting)) => {
                 self.link.as_mut()?.region = greeting.sim_name;
+                None
+            }
+            Proto::Message(Message::UuidNameReply(names)) => {
+                for (id, first, last) in names {
+                    if let Some(friend) = self.inbox.account(Uuid::from_bytes(id), first, last) {
+                        _ = self.events.send(Event::FriendChanged(friend));
+                    }
+                }
                 None
             }
             Proto::Message(Message::AvatarPropertiesReply(reply)) => {
@@ -609,7 +733,13 @@ impl State {
                 })
             }
             Message::ImprovedInstantMessage(im) => {
-                let own = im.agent.agent_id == self.link.as_ref()?.agent.agent_id;
+                let me = self.link.as_ref()?.agent.agent_id;
+                let own = im.agent.agent_id == me;
+                if im.offline == 1
+                    && (im.to_agent_id != me || im.from_group || im.agent.agent_id == [0; 16])
+                {
+                    return None;
+                }
                 if own && matches!(im.dialog, IM_FROM_AVATAR | IM_START_TYPING | IM_STOP_TYPING) {
                     return None;
                 }
@@ -622,14 +752,29 @@ impl State {
                 let conversation = Conversation::Im(id);
                 let from = Speaker {
                     id,
-                    name: im.from_agent_name,
                     kind: match im.dialog {
                         IM_FROM_OBJECT => SpeakerKind::Object,
+                        IM_FROM_AVATAR
+                            if im.offline == 0
+                                && im.from_agent_name == "System"
+                                && im.message.starts_with("User is not logged in. Message ") =>
+                        {
+                            SpeakerKind::System
+                        }
                         IM_AUTOMATIC_REPLY => SpeakerKind::System,
                         _ => SpeakerKind::Avatar,
                     },
+                    name: im.from_agent_name,
                 };
                 match im.dialog {
+                    IM_FROM_AVATAR | IM_FROM_OBJECT if im.offline == 1 => {
+                        Some(Event::OfflineMessage {
+                            from,
+                            text: im.message,
+                            timestamp: im.timestamp,
+                        })
+                    }
+                    IM_START_TYPING | IM_STOP_TYPING if im.offline == 1 => None,
                     IM_FROM_AVATAR | IM_FROM_OBJECT | IM_AUTOMATIC_REPLY => Some(Event::Message {
                         conversation,
                         from,

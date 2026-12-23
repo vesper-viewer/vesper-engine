@@ -152,6 +152,11 @@ pub enum Message {
         message: String,
     },
     ImprovedInstantMessage(InstantMessage),
+    RetrieveInstantMessages(AgentData),
+    UuidNameRequest(Vec<Uuid>),
+    UuidNameReply(Vec<(Uuid, String, String)>),
+    OnlineNotification(Vec<Uuid>),
+    OfflineNotification(Vec<Uuid>),
     AvatarPropertiesRequest {
         agent: AgentData,
         avatar_id: Uuid,
@@ -179,6 +184,11 @@ const MOVEMENT_COMPLETE: u32 = 0xffff_00fa;
 const LOGOUT: u32 = 0xffff_00fc;
 const LOGOUT_REPLY: u32 = 0xffff_00fd;
 const IM: u32 = 0xffff_00fe;
+const NAME_REQUEST: u32 = 0xffff_00eb;
+const NAME_REPLY: u32 = 0xffff_00ec;
+const RETRIEVE: u32 = 0xffff_00ff;
+const ONLINE: u32 = 0xffff_0142;
+const OFFLINE: u32 = 0xffff_0143;
 const ACK: u32 = 0xffff_fffb;
 const CLOSE: u32 = 0xffff_fffd;
 
@@ -284,6 +294,13 @@ impl Message {
                 charter_member: r.short()?.to_vec(),
                 flags: r.u32()?,
             }),
+            RETRIEVE => Self::RetrieveInstantMessages(AgentData::read(&mut r)?),
+            NAME_REQUEST => Self::UuidNameRequest(r.blocks(Reader::array)?),
+            NAME_REPLY => Self::UuidNameReply(
+                r.blocks(|r| Ok((r.array()?, text(r.short()?)?, text(r.short()?)?)))?,
+            ),
+            ONLINE => Self::OnlineNotification(r.blocks(Reader::array)?),
+            OFFLINE => Self::OfflineNotification(r.blocks(Reader::array)?),
             IM => Self::ImprovedInstantMessage(InstantMessage::read(&mut r)?),
             id => Self::Unknown {
                 id,
@@ -438,6 +455,35 @@ impl Message {
                 w.0.extend(&profile.charter_member);
                 w.0.extend(profile.flags.to_le_bytes());
             }
+            Self::RetrieveInstantMessages(agent) => {
+                start(w, RETRIEVE);
+                agent.write(w);
+            }
+            Self::UuidNameReply(names) => {
+                start(w, NAME_REPLY);
+                w.0.push(count(names.len())?);
+                for (id, first, last) in names {
+                    w.0.extend(id);
+                    w.text(first, false)?;
+                    w.text(last, false)?;
+                }
+            }
+            Self::UuidNameRequest(ids)
+            | Self::OnlineNotification(ids)
+            | Self::OfflineNotification(ids) => {
+                start(
+                    w,
+                    match self {
+                        Self::UuidNameRequest(_) => NAME_REQUEST,
+                        Self::OnlineNotification(_) => ONLINE,
+                        _ => OFFLINE,
+                    },
+                );
+                w.0.push(count(ids.len())?);
+                for id in ids {
+                    w.0.extend(id);
+                }
+            }
             Self::ImprovedInstantMessage(im) => {
                 start(w, IM);
                 im.write(w)?;
@@ -446,7 +492,8 @@ impl Message {
                 match *id {
                     USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
                     | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
-                    | PROFILE_REQUEST | PROFILE_REPLY | CLOSE => {
+                    | PROFILE_REQUEST | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE
+                    | ONLINE | OFFLINE | CLOSE => {
                         return Err(Error::InvalidMessageId);
                     }
                     3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),

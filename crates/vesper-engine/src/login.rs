@@ -62,6 +62,7 @@ pub(crate) struct Grant {
     pub pass: SessionPass,
     pub name: String,
     pub simulator: SocketAddrV4,
+    pub inbox: crate::inbox::Inbox,
 }
 
 pub(crate) fn request(
@@ -78,13 +79,19 @@ pub(crate) fn request(
         .ok_or(LoginError::LocalOnly)?;
     let endpoint = format!("{scheme}://{address}/");
     let agent = agent(scheme)?;
-    let grant = authenticate(scheme, prompt, |token| {
-        let body = request_body(credentials, token, VIEWER_CHANNEL, "");
+    let mut grant = authenticate(scheme, prompt, |token| {
+        let body = request_body(
+            credentials,
+            token,
+            VIEWER_CHANNEL,
+            "<member><name>options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>",
+        );
         post(&agent, &endpoint, body)
     })?;
     if !grant.simulator.ip().is_loopback() {
         return Err(LoginError::LocalOnly);
     }
+    grant.inbox.origin = Some(format!("{scheme}://{}", grant.simulator));
     Ok(grant)
 }
 
@@ -336,10 +343,16 @@ pub(crate) fn parse_response(body: &str) -> Result<Grant, LoginError> {
     let circuit_code: i32 = number(text("circuit_code")?, "circuit_code")?;
     // Second Life puts quotes around the first name.
     let first_name = text("first_name")?.trim_matches('"');
+    let agent_id = id("agent_id")?;
     Ok(Grant {
+        inbox: crate::inbox::Inbox::new(
+            Uuid::from_bytes(agent_id),
+            members.get("buddy-list").copied(),
+            text("seed_capability").ok(),
+        ),
         pass: SessionPass {
             agent: AgentData {
-                agent_id: id("agent_id")?,
+                agent_id,
                 session_id: id("session_id")?,
             },
             circuit_code: circuit_code.cast_unsigned(),

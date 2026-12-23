@@ -12,7 +12,7 @@ RUN --network=none tar -xzf source.tar.gz --strip-components=1 \
 # OpenSimulator disables its basic profile module when even an empty UserProfiles section exists.
 RUN --network=none sed -i '/^\[UserProfiles\]$/d' bin/OpenSim.ini bin/OpenSimDefaults.ini
 
-FROM mcr.microsoft.com/dotnet/runtime:8.0-bookworm-slim@sha256:21b0f8ba67bef2f121781d17a8e21956aeaa2d8da8e4b5db0da1ea8f91e2b6a1
+FROM mcr.microsoft.com/dotnet/runtime:8.0-bookworm-slim@sha256:21b0f8ba67bef2f121781d17a8e21956aeaa2d8da8e4b5db0da1ea8f91e2b6a1 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends curl libgdiplus libsqlite3-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build --chown=app:app /opensim/bin /opensim/bin
@@ -22,3 +22,13 @@ COPY Estate.ini Estates/
 COPY Region.ini Regions/
 USER app
 CMD ["dotnet", "OpenSim.dll", "-console=basic"]
+
+FROM runtime AS friends
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+USER app
+RUN sed -i '/^\[Messaging\]$/a OfflineMessageModule = OfflineMessageModule\nOfflineMessageURL = http://127.0.0.1:9010' OpenSim.ini
+COPY offline.py .
+
+FROM runtime AS default
