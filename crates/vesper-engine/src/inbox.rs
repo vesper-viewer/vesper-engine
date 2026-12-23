@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+mod picture;
+
 use crate::{Event, SendId, Uuid, login};
 use roxmltree::{Document, Node};
 use std::{collections::BTreeMap, sync::mpsc::Sender};
@@ -88,6 +90,16 @@ impl Inbox {
             request: None,
             display_only: false,
         }
+    }
+
+    pub fn contains(&self, id: Uuid) -> bool {
+        self.friends
+            .as_ref()
+            .is_some_and(|friends| friends.contains_key(&id))
+    }
+
+    pub fn picture_source(&self) -> Option<picture::Source> {
+        picture::Source::new(self.origin.as_deref()?, self.seed.as_deref()?)
     }
 
     pub fn snapshot(&self) -> Option<Vec<Friend>> {
@@ -253,6 +265,23 @@ pub(crate) fn fetch(query: Query<'_>) -> Option<String> {
         .ok()
 }
 
+fn validate_seed(origin: &str, seed: &str) -> Option<bool> {
+    endpoint(seed, origin)?;
+    let agni = agni_origin(seed) == Some(origin);
+    if !agni
+        && !origin
+            .split_once("://")?
+            .1
+            .parse::<std::net::SocketAddrV4>()
+            .ok()?
+            .ip()
+            .is_loopback()
+    {
+        return None;
+    }
+    Some(agni)
+}
+
 pub(crate) struct Directory(String);
 
 impl Directory {
@@ -261,19 +290,8 @@ impl Directory {
         seed: &str,
         fetch: &mut impl FnMut(Query<'_>) -> Option<String>,
     ) -> Option<Self> {
-        let agni = agni_origin(seed) == Some(origin);
-        if !agni
-            && !origin
-                .split_once("://")?
-                .1
-                .parse::<std::net::SocketAddrV4>()
-                .ok()?
-                .ip()
-                .is_loopback()
-        {
-            return None;
-        }
-        let body = fetch(Query::Seed(endpoint(seed, origin)?))?;
+        let agni = validate_seed(origin, seed)?;
+        let body = fetch(Query::Seed(seed))?;
         let root = Document::parse(&body).ok()?;
         let map = child(root.root_element(), "map")?;
         let cap = field(map, "GetDisplayNames")?;

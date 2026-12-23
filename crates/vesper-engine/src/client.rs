@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+mod picture;
+pub use picture::PictureError;
+
 use crate::{
     Friend, clock,
     inbox::{self, Inbox},
@@ -130,6 +133,13 @@ pub enum Event {
     Friends(Option<Vec<Friend>>),
     /// Replace the entry with this ID. Names need not be unique.
     FriendChanged(Friend),
+    /// On-demand JPEG 2000 codestream or JP2, at most 2 MiB. None means unavailable.
+    /// Discard on logout and match both IDs before displaying a result.
+    FriendPicture {
+        request: SendId,
+        avatar: Uuid,
+        image: Option<Vec<u8>>,
+    },
     /// A stored IM. The timestamp is Unix seconds, or zero if unspecified.
     OfflineMessage {
         from: Speaker,
@@ -206,6 +216,9 @@ struct State {
     inbox: Inbox,
     link: Option<Link>,
     internal: HashMap<SendId, InternalSend>,
+    pictures: HashMap<Uuid, picture::Pending>,
+    // Logout clears recipients, but an HTTP transfer may still be running.
+    picture_workers: usize,
     profile: Option<PendingProfile>,
     events: Sender<Event>,
 }
@@ -240,6 +253,8 @@ impl Client {
             inbox: Inbox::default(),
             link: None,
             internal: HashMap::new(),
+            pictures: HashMap::new(),
+            picture_workers: 0,
             profile: None,
             events,
         };
@@ -528,7 +543,7 @@ impl Client {
         state.flush_and_wake();
         if !ids.is_empty() {
             let shared = Arc::downgrade(&self.state);
-            let endpoint = state.inbox.origin.take().zip(state.inbox.seed.take());
+            let endpoint = state.inbox.origin.clone().zip(state.inbox.seed.clone());
             thread::spawn(move || resolve_names(&shared, request, endpoint, &ids, inbox::fetch));
         }
         Ok(())
@@ -581,6 +596,7 @@ impl Client {
     pub fn log_out(&self) {
         let mut state = lock(&self.state);
         state.finish_profile(Err(ProfileError::Closed));
+        state.pictures.clear();
         state.inbox = Inbox::default();
         state.session.log_out(clock::now());
         state.flush_and_wake();
@@ -964,6 +980,9 @@ impl State {
                 .is_none()
                 .then_some(Event::Acknowledged(id)),
             Proto::Unconfirmed(id) => {
+                if let Some(picture) = self.pictures.values_mut().find(|p| p.request == id) {
+                    picture.reply = None;
+                }
                 if self.profile.as_ref().is_some_and(|p| p.request == id) {
                     self.finish_profile(Err(ProfileError::Unavailable));
                 }
@@ -975,6 +994,7 @@ impl State {
             }
             Proto::Closed(reason) => {
                 self.finish_profile(Err(ProfileError::Closed));
+                self.pictures.clear();
                 self.inbox = Inbox::default();
                 self.link = None;
                 Some(Event::Closed(reason))
@@ -992,10 +1012,14 @@ impl State {
                 None
             }
             Proto::Message(Message::AvatarPropertiesReply(reply)) => {
-                let selected = self.profile.as_ref()?;
-                if reply.agent_id != self.link.as_ref()?.agent.agent_id
-                    || reply.avatar_id != selected.avatar.into_bytes()
-                {
+                if reply.agent_id != self.link.as_ref()?.agent.agent_id {
+                    return None;
+                }
+                let avatar = Uuid::from_bytes(reply.avatar_id);
+                if let Some(sender) = self.pictures.get_mut(&avatar).and_then(|p| p.reply.take()) {
+                    _ = sender.send(Uuid::from_bytes(reply.image_id));
+                }
+                if self.profile.as_ref()?.avatar != avatar {
                     return None;
                 }
                 self.finish_profile(Profile::from_reply(reply));

@@ -31,4 +31,17 @@ USER app
 RUN sed -i '/^\[Messaging\]$/a OfflineMessageModule = OfflineMessageModule\nOfflineMessageURL = http://127.0.0.1:9010' OpenSim.ini
 COPY offline.py .
 
+# Synthetic users have no uploaded pictures. Give known accounts a stable image
+# ID for the loopback image fixture without changing the normal region.
+FROM build AS picture-build
+RUN --network=none set -eu; \
+    profile=OpenSim/Region/CoreModules/Avatar/Profile/BasicProfileModule.cs; \
+    test "$(grep -c '^[[:space:]]*image = UUID\.Zero;' "$profile")" = 1; \
+    sed -i 's/^\([[:space:]]*image = \)UUID\.Zero;/\1account == null ? UUID.Zero : avatarID;/' "$profile"; \
+    grep -q 'image = account == null ? UUID.Zero : avatarID;' "$profile"; \
+    dotnet build --no-restore --configuration Release OpenSim.sln
+
+FROM friends AS pictures
+COPY --from=picture-build --chown=app:app /opensim/bin/OpenSim.Region.CoreModules.dll /opensim/bin/
+
 FROM runtime AS default

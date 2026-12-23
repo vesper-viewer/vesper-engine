@@ -790,3 +790,6 @@ fn logout_reports_an_unconfirmed_offline_request_before_the_reply() {
         Event::Closed(CloseReason::LoggedOut)
     );
 }
+
+#[path = "client/pictures.rs"]
+mod pictures;

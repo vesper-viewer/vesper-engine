@@ -135,6 +135,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
             Event::Friends(None) => show("Friend list unavailable"),
+            Event::FriendPicture { .. } => {}
             Event::FriendChanged(friend) => show(&friend_line(&friend)),
             Event::OfflineRequestUnconfirmed => show("Offline request not confirmed"),
             Event::OfflineMessage {
