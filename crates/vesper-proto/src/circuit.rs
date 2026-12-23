@@ -35,7 +35,7 @@ pub(crate) struct Receipt {
 struct Unacknowledged {
     sequence: u32,
     purpose: Purpose,
-    resend: Vec<u8>,
+    resend: Option<Vec<u8>>,
     resends: u8,
     due: Duration,
 }
@@ -99,6 +99,7 @@ impl Circuit {
         message: Message,
         purpose: Purpose,
         now: Duration,
+        no_retry_deadline: Option<Duration>,
     ) -> Result<(), Error> {
         let sequence = following(self.last_sequence);
         let mut packet = Packet::new(sequence, message);
@@ -108,9 +109,13 @@ impl Circuit {
         self.unacknowledged.push_back(Unacknowledged {
             sequence,
             purpose,
-            resend: packet.encode()?,
+            resend: if no_retry_deadline.is_some() {
+                None
+            } else {
+                Some(packet.encode()?)
+            },
             resends: 0,
-            due: now + self.resend_delay(),
+            due: no_retry_deadline.unwrap_or_else(|| now + self.resend_delay()),
         });
         self.last_sequence = sequence;
         Ok(())
@@ -190,13 +195,17 @@ impl Circuit {
             if sent.due > now {
                 return true;
             }
+            let Some(resend) = &sent.resend else {
+                abandoned.push(sent.purpose);
+                return false;
+            };
             if sent.resends == MAX_RESENDS {
                 abandoned.push(sent.purpose);
                 return false;
             }
             sent.resends += 1;
             sent.due = now + delay;
-            self.outbox.push_back(sent.resend.clone());
+            self.outbox.push_back(resend.clone());
             true
         });
         abandoned

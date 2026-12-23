@@ -22,7 +22,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib session::tests::model -- --nocapture
 ```
 
-Expect four passing tests. Each prints how many states it explored. The searches use the available cores.
+Expect five passing tests. Each prints how many states it explored. The searches use the available cores.
 
 [Stateright](https://github.com/stateright/stateright) explores every order of steps. It calls the real `Session` and the real packet codec, so there is no second description of the rules to keep in step. The simulator is [scripted](../../../crates/vesper-proto/src/session/tests/simulator.rs) to follow OpenSimulator.
 
@@ -33,6 +33,7 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 | Test | Steps in any order | Deliveries | Time limit |
 | --- | --- | --- | --- |
 | `sends_survive_loss_repeats_and_reordering` | Two identical chats from the viewer | 2 | 5 s |
+| `single_send_settles_without_retransmission` | One viewer chat with retries disabled, logout and circuit closure. Count actual transmissions before network duplication. | 2 | 10 s |
 | `incoming_chat_survives_loss_repeats_and_reordering` | Two identical chats from the region and two resends | 2 | 1 s |
 | `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
 | `logins_never_overlap` | Two logins that succeed or fail. The first can be cancelled or logged out at any step | 1 | 5 s |
@@ -47,7 +48,7 @@ The `sometimes` properties fail if the search never reaches a case it is meant t
 
 A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model checks one outcome per send ID, but compares only the total acknowledgements with the number of messages the region heard. It cannot detect a swap of two send IDs.
 
-The model drops the viewer's own pings, so the resend delay stays at one second. Retries alone can finish within four seconds. Use the slow-circuit scenario to verify the four-second cutoff independently of the retry schedule. The model ignores the resent flag and the sequence number of each acknowledgement packet. It keeps the list of acknowledged packets. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
+Single sends request an acknowledgement and wait up to four seconds without retransmission. Other sends retain their normal retry schedule. The model drops the viewer's own pings, so the resend delay stays at one second. Retries alone can finish within four seconds. Use the slow-circuit scenario to verify the four-second cutoff independently of the retry schedule. The model ignores the resent flag and the sequence number of each acknowledgement packet. It keeps the list of acknowledged packets. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
 
 ## Read a failure
 
@@ -80,4 +81,4 @@ After you change the model, break the code in a scratch copy and confirm that th
 
 ## Keep it current
 
-Last confirmed at `9ea128e6aa22`. The four searches cover circuit ownership, delivery and logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
+The five searches cover circuit ownership, delivery and logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Record the tested revision with the results.

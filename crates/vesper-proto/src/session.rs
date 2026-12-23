@@ -285,6 +285,21 @@ impl Session {
     /// Sends a message reliably. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`]
     /// follows. Sending the same message again is a new send.
     pub fn send(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
+        self.send_tracked(message, now, None)
+    }
+
+    /// Request an acknowledgement but never transmit this message twice.
+    /// An unanswered send becomes unconfirmed after the normal logout grace period.
+    pub fn send_once(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
+        self.send_tracked(message, now, Some(now + SEND_GRACE))
+    }
+
+    fn send_tracked(
+        &mut self,
+        message: Message,
+        now: Duration,
+        no_retry_deadline: Option<Duration>,
+    ) -> Result<SendId, SessionError> {
         let Phase::Online(connection) = &mut self.phase else {
             return Err(SessionError::NotActive);
         };
@@ -307,7 +322,7 @@ impl Session {
         let id = SendId(self.sends);
         connection
             .circuit
-            .send_reliable(message, Purpose::Send(id), now)
+            .send_reliable(message, Purpose::Send(id), now, no_retry_deadline)
             .map_err(SessionError::Packet)?;
         self.sends += 1;
         Ok(id)
@@ -422,7 +437,7 @@ impl Session {
 impl Connection {
     fn send_control(&mut self, message: Message, purpose: Purpose, now: Duration) {
         self.circuit
-            .send_reliable(message, purpose, now)
+            .send_reliable(message, purpose, now, None)
             .expect("control messages fit one datagram");
     }
 
