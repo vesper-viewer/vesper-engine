@@ -34,6 +34,10 @@ On Linux, the script also drives `vesper --rehearse-login <HTTPS port>` in a pri
 
 The local channel is `Vesper Offline Test`. Run `vesper --version` to see the channel and four-part version. These identify the fixture only. The default build has no remote login endpoint.
 
+## iPhone sign-in
+
+The optional [`ios-login` feature](.agents/skills/verify-engine/features/ios-login.md) adds `Client::log_in_ios` for a physical iPhone. It connects to Second Life using system certificate verification. The app supplies an app-specific digest of the current vendor identifier and handles at most one verification challenge. After region entry, use the same chat, inbox and logout API as the local client. The offline checks do not establish live iOS compatibility.
+
 ## Private Linux sign-in check
 
 The separate `vesper-sign-in` binary requires the nondefault `supervised-login` feature. It is intended for a single authorized, interactive sign-in and immediate sign-out. **This is a real service connection.** Use [offline verification](.agents/skills/verify-engine/features/login.md) for development. Never enter real credentials in a script, agent session, shared log or rehearsal.

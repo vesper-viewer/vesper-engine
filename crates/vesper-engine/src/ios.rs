@@ -38,7 +38,7 @@ pub(crate) fn authenticate(
             Err(LoginError::Cancelled)
         }
     };
-    let grant = login::authenticate(
+    let mut grant = login::authenticate(
         "https",
         || {
             check()?;
@@ -57,6 +57,8 @@ pub(crate) fn authenticate(
             "invalid simulator grant, logout unconfirmed",
         ));
     }
+    // The iOS client uses UDP for account names. Discard capability URLs at login.
+    grant.inbox.seed = None;
     Ok(grant)
 }
 

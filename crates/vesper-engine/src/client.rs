@@ -1126,3 +1126,7 @@ fn chat_reserves_no_udp_port_while_waiting_for_approval() {
     let transport = open_socket(Mode::Grid).unwrap();
     assert_eq!(transport.socket.local_addr().unwrap().port(), 0);
 }
+
+#[cfg(all(test, feature = "ios-login", unix))]
+#[path = "../tests/ios/client.rs"]
+mod ios_tests;

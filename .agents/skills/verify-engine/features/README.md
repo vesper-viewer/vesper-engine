@@ -10,6 +10,8 @@
 
 [Verify login](login.md) covers local HTTPS, the test viewer identity, one verification challenge and offline checks of the Linux sign-in prompts.
 
+[Verify iPhone sign-in offline](ios-login.md) covers the device-only route, identity, challenge and connected session.
+
 [Verify chat](chat.md) covers login, CLI commands, nearby and direct messages, typing, profile lookups, send outcomes and logout.
 
 [Verify friends and offline messages](friends.md) covers roster identity, name resolution, presence ordering and stored IMs across sign-ins.

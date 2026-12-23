@@ -1,0 +1,26 @@
+# Verify iPhone sign-in offline
+
+Run these commands on Linux with the [workspace prerequisites](../../../../README.md#development). The tests supply synthetic credentials and responses in memory. The session tests use a disposable UDP peer on loopback. No account, mobile device or service login is needed.
+
+```sh
+cargo check --locked -p vesper-engine --features ios-login
+cargo check --locked -p vesper-engine --features ios-login-proof
+cargo test --locked -p vesper-engine --features ios-login,ios-login-proof ios_tests
+scripts/test-login
+```
+
+Check the [iOS cases](../../../../crates/vesper-engine/tests/ios/client.rs) and the [shared HTTPS checks](login.md). Expect the following results.
+
+- The host refuses device login before calling the prompt. Only the arm64 iOS device build can submit a login. The separate Linux and macOS proof feature checks both serialized requests against an expected synthetic digest. It has no transport.
+- Both requests use the same fixed HTTPS URL and identity. The challenge preserves leading zeros. Missing identity, a repeated challenge, cancellation and a loopback simulator address stop the attempt. The HTTPS fixtures test untrusted certificates, unexpected names, redirects and login handoffs.
+- A late grant goes straight to logout. A normal session exchanges Nearby and direct messages, ignores misaddressed IMs and reports the pending send outcome before closing. Only a matching logout reply confirms sign-out.
+
+## App contract
+
+Call `Client::log_in_ios` off the UI thread. Supply first and last names separately, using `Resident` for a single username. Return one six-digit code or `LoginError::Cancelled` from the prompt. To cancel, call `log_out` and release any waiting prompt. Wait for `Event::Active` before sending or calling `start_inbox`. Keep reading events until `Closed` after a grant. Report unconfirmed logout separately from entry failure.
+
+Use the current [Apple vendor identifier](https://developer.apple.com/documentation/uikit/uidevice/identifierforvendor) on each attempt. If unavailable, wait until the device is unlocked and offer a retry. The app hashes the UTF-8 prefix `org.vesper-viewer.Vesper:id0:v1:` followed by the lowercase hyphenated UUID with SHA-256. Pass the first 16 bytes to Rust. Only their lowercase hexadecimal encoding goes into `id0`. Keep the raw UUID in the app. Never log or store either identifier, credentials, codes or request bodies. Do not substitute a MAC address or retry with another identity.
+
+The device channel is `Vesper Viewer iOS` version `0.1.0.1`. It reports `ios`, `iOS` and a 64-bit address size, omitting unavailable MAC data. Login and the challenge use only `https://login.agni.lindenlab.com/cgi-bin/login.cgi` with native trust, no proxy or redirects, and no automatic terms or notice acceptance. Only the authenticated grant selects a [permitted simulator](login.md#offline-verification-of-the-restricted-linux-binary). The client discards seed URLs and uses the assigned UDP circuit for chat and account name lookup. UDP does not authenticate the sender cryptographically.
+
+The [published protocol](https://wiki.secondlife.com/wiki/Current_login_protocols) does not establish which iOS fields the service accepts. Device trust, service acceptance of this identity, live verification and connected chat still require separate supervised checks. These tests establish no registration, distribution permission or user acceptance.
