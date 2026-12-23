@@ -781,7 +781,25 @@ fn delayed_names_do_not_cross_relogin_and_only_addressed_offline_ims_arrive() {
             }
         );
     }
-    reply(&region, 14, Message::CloseCircuit);
+    let mut own = message;
+    own.agent.agent_id = AGENT.agent_id;
+    send(14, own.clone());
+    own.dialog = 19;
+    own.from_agent_name = "Mailbox".into();
+    send(15, own);
+    reply(&region, 16, Message::CloseCircuit);
+    assert_eq!(
+        next(),
+        Event::OfflineMessage {
+            from: Speaker {
+                id: Uuid::from_bytes(AGENT.agent_id),
+                name: "Mailbox".into(),
+                kind: SpeakerKind::Object
+            },
+            timestamp: 123,
+            text: "Same".into(),
+        }
+    );
     assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
 }
 
@@ -841,4 +859,30 @@ fn absent_and_empty_rosters_differ_and_failed_retrieval_is_visible() {
     assert_eq!(next(), Event::Friends(Some(vec![])));
     reply(&region, 9, Message::CloseCircuit);
     assert_eq!(next(), Event::Closed(CloseReason::ClosedBySimulator));
+}
+
+#[test]
+fn logout_reports_an_unconfirmed_offline_request_before_the_reply() {
+    let (client, events, region) = enter();
+    client.start_inbox().unwrap();
+    assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::Friends(None));
+    let fetch = receive_reliable(&region);
+    assert_eq!(fetch.message, Message::RetrieveInstantMessages(AGENT));
+    client.log_out();
+    loop {
+        let packet = receive_reliable(&region);
+        if packet.sequence != fetch.sequence {
+            assert_eq!(packet.message, Message::LogoutRequest { agent: AGENT });
+            break;
+        }
+    }
+    logout_reply(&region);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::OfflineRequestUnconfirmed
+    );
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Closed(CloseReason::LoggedOut)
+    );
 }

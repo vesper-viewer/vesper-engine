@@ -21,8 +21,7 @@ class Store(BaseHTTPRequestHandler):
         elif self.path == "/RetrieveMessages/":
             recipient = UUID("".join(body.itertext()).strip())
             reply = ET.Element("ArrayOfGridInstantMessage")
-            reply.extend(pending.pop(recipient, []))
-            print(f"Retrieved {len(reply)} for {recipient}", flush=True)
+            reply.extend(pending.get(recipient, []))
         else:
             self.send_error(404)
             return
@@ -32,6 +31,9 @@ class Store(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+        if self.path == "/RetrieveMessages/":
+            pending.pop(recipient, None)
+            print(f"Retrieved {len(reply)} for {recipient}", flush=True)
 
 
 if __name__ == "__main__":

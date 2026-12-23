@@ -6,7 +6,7 @@ use crate::{
 };
 use mio::{Interest, Poll, Token, Waker, net::UdpSocket};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     io,
     net::{Ipv4Addr, SocketAddr},
     sync::{
@@ -196,11 +196,16 @@ pub struct Client {
     state: Arc<Mutex<State>>,
 }
 
+enum InternalSend {
+    Silent,
+    OfflineRequest,
+}
+
 struct State {
     session: Session,
     inbox: Inbox,
     link: Option<Link>,
-    internal: HashSet<SendId>,
+    internal: HashMap<SendId, InternalSend>,
     profile: Option<PendingProfile>,
     events: Sender<Event>,
 }
@@ -221,7 +226,7 @@ impl Client {
             session: Session::new(),
             inbox: Inbox::default(),
             link: None,
-            internal: HashSet::new(),
+            internal: HashMap::new(),
             profile: None,
             events,
         };
@@ -320,7 +325,7 @@ impl Client {
             return Ok(());
         }
         let request = state.send(Message::RetrieveInstantMessages(agent))?;
-        state.internal.insert(request);
+        state.internal.insert(request, InternalSend::OfflineRequest);
         state.inbox.request = Some(request);
         let friends = state.inbox.snapshot();
         let ids: Vec<_> = friends.iter().flatten().map(|friend| friend.id).collect();
@@ -345,7 +350,7 @@ impl Client {
             avatar_id: avatar.into_bytes(),
         })?;
         state.finish_profile(Err(ProfileError::Superseded));
-        state.internal.insert(request);
+        state.internal.insert(request, InternalSend::Silent);
         state.profile = Some(PendingProfile {
             request,
             avatar,
@@ -364,7 +369,7 @@ impl Client {
             (Conversation::Im(peer), true) => state.send_im(peer, IM_START_TYPING, "typing"),
             (Conversation::Im(peer), false) => state.send_im(peer, IM_STOP_TYPING, "typing"),
         }?;
-        state.internal.insert(id);
+        state.internal.insert(id, InternalSend::Silent);
         state.flush_and_wake();
         Ok(())
     }
@@ -434,7 +439,7 @@ fn resolve_names(
     }
     for ids in state.inbox.missing().chunks(NAME_BATCH) {
         if let Ok(id) = state.send(Message::UuidNameRequest(ids.to_vec())) {
-            state.internal.insert(id);
+            state.internal.insert(id, InternalSend::Silent);
         }
     }
     state.flush_and_wake();
@@ -644,18 +649,20 @@ impl State {
             Proto::Active => Some(Event::Active {
                 region: self.link.as_ref()?.region.clone(),
             }),
-            Proto::Acknowledged(id) => {
-                (!self.internal.remove(&id)).then_some(Event::Acknowledged(id))
-            }
+            Proto::Acknowledged(id) => self
+                .internal
+                .remove(&id)
+                .is_none()
+                .then_some(Event::Acknowledged(id)),
             Proto::Unconfirmed(id) => {
-                if self.inbox.request == Some(id) {
-                    self.internal.remove(&id);
-                    return Some(Event::OfflineRequestUnconfirmed);
-                }
                 if self.profile.as_ref().is_some_and(|p| p.request == id) {
                     self.finish_profile(Err(ProfileError::Unavailable));
                 }
-                (!self.internal.remove(&id)).then_some(Event::Unconfirmed(id))
+                match self.internal.remove(&id) {
+                    Some(InternalSend::OfflineRequest) => Some(Event::OfflineRequestUnconfirmed),
+                    Some(InternalSend::Silent) => None,
+                    None => Some(Event::Unconfirmed(id)),
+                }
             }
             Proto::Closed(reason) => {
                 self.finish_profile(Err(ProfileError::Closed));
@@ -729,10 +736,7 @@ impl State {
                 let me = self.link.as_ref()?.agent.agent_id;
                 let own = im.agent.agent_id == me;
                 if im.offline == 1
-                    && (im.to_agent_id != me
-                        || im.from_group
-                        || own
-                        || im.agent.agent_id == [0; 16])
+                    && (im.to_agent_id != me || im.from_group || im.agent.agent_id == [0; 16])
                 {
                     return None;
                 }

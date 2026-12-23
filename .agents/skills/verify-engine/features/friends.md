@@ -13,11 +13,11 @@ cargo test --locked -p vesper-engine --test client
 
 Compare the five new [wire samples](packets.md) for presence, account names and offline retrieval. Check the following behavior on the loopback server.
 
-- Calling `start_inbox` twice requests stored IMs once. An omitted list differs from an empty list. Closing before acknowledgement produces a separate offline request warning.
+- Calling `start_inbox` twice requests stored IMs once. An omitted list differs from an empty list. Closing before acknowledgement produces a separate offline request warning. Start logout with the request still pending. Withhold its acknowledgement and confirm logout. The warning must precede the confirmed logout event.
 - The roster excludes self, duplicate and nil IDs. Two friends with the same display name retain separate presence, even when an earlier notification arrives after a newer one. An unrelated ID in a name response or presence notification never creates a friend.
 - The engine requests only `GetDisplayNames` from the seed. A name service on another port receives no request. Only an account name reply for a listed ID supplies a fallback.
 - Hold the first name response across a disconnect. After signing back in, release it and answer the current request with a different label. Only the second label should appear.
-- Drop misaddressed, group and typing packets from the stored direct IM stream. Repeating a packet number must not show another line. Repeating the text with new packet numbers must preserve sender order and timestamps, even when two senders have the same name.
+- Drop misaddressed, group and typing packets from the stored direct IM stream. Repeating a packet number must not show another line. Repeating the text with new packet numbers must preserve sender order and timestamps, even when two senders have the same name. A stored message from an object owned by the recipient must arrive as an object message. An avatar echo with the same sender ID must stay hidden.
 
 ## Two local clients
 
