@@ -246,3 +246,57 @@ fn connected_chat_keeps_public_and_direct_sends_separate_through_logout() {
     logout_reply(&region);
     assert_eq!(next(), Event::Closed(CloseReason::LoggedOut));
 }
+
+#[test]
+fn resume_checks_queued_packets_before_declaring_the_region_silent() {
+    use std::time::Duration;
+    use vesper_proto::Packet;
+    let kick = Message::KickUser {
+        target_ip: [0; 4],
+        target_port: 0,
+        agent: AGENT,
+        reason: "Region restarting".into(),
+    };
+    for (message, expected) in [
+        (Some(kick), CloseReason::Kicked("Region restarting".into())),
+        (Some(Message::CloseCircuit), CloseReason::ClosedBySimulator),
+        (None, CloseReason::TimedOut),
+    ] {
+        let (client, events) = Client::new();
+        let _peer = activate(region(&client, false), &events);
+        let mut state = lock(&client.state);
+        let resumed = crate::clock::now() + Duration::from_secs(600);
+        let bytes = message.map(|m| Packet::new(6, m).encode().unwrap());
+        state.process(Some(&[0]), resumed);
+        state.process(bytes.as_deref(), resumed);
+        drop(state);
+        assert_eq!(events.try_recv().unwrap(), Event::Closed(expected));
+    }
+}
+
+#[test]
+fn queued_reply_keeps_chat_active_after_a_pause() {
+    use std::time::Duration;
+    use vesper_proto::Packet;
+    let (client, events) = Client::new();
+    let peer = activate(region(&client, false), &events);
+    let id = client.send(Conversation::Nearby, "before pause").unwrap();
+    let packet = receive_reliable(&peer);
+    let ack = Packet::new(6, Message::PacketAck(vec![packet.sequence]))
+        .encode()
+        .unwrap();
+    let mut state = lock(&client.state);
+    let resumed = crate::clock::now() + Duration::from_secs(600);
+    state.process(Some(&ack), resumed);
+    let active = state.process(None, resumed).is_some();
+    let after = state.send_chat(1, "still here");
+    state.process(None, resumed + Duration::from_secs(61));
+    drop(state);
+    assert_eq!(events.try_recv().unwrap(), Event::Acknowledged(id));
+    assert!(active && after.is_ok());
+    assert!(matches!(events.try_recv().unwrap(), Event::Unconfirmed(_)));
+    assert_eq!(
+        events.try_recv().unwrap(),
+        Event::Closed(CloseReason::TimedOut)
+    );
+}

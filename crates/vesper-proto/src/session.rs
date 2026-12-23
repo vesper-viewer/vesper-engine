@@ -94,7 +94,8 @@ impl std::error::Error for SessionError {}
 ///
 /// The caller does the I/O. After each call, send every datagram from [`poll_transmit`], then
 /// handle every event from [`poll_event`]. Call [`tick`] at [`deadline`]. If a datagram is ready
-/// when the deadline is due, tick first. Open a new socket for each login and read only
+/// when the deadline is due, tick first except when [silence alone would close active chat](Self::idle_timeout_due).
+/// In that case read queued simulator input before ticking. Open a new socket for each login and read only
 /// datagrams from the simulator's address.
 ///
 /// `now` is the time since any fixed moment, from a clock that never goes back and keeps counting
@@ -125,7 +126,7 @@ impl std::error::Error for SessionError {}
 ///         return Ok(());
 ///     };
 ///     let now = clock.elapsed();
-///     if now >= deadline {
+///     if now >= deadline && !(pending.is_some() && session.idle_timeout_due(now)) {
 ///         session.tick(now);
 ///     } else if let Some(length) = pending.take() {
 ///         if let Err(error) = session.receive(&buffer[..length], now) {
@@ -383,6 +384,12 @@ impl Session {
             connection.finish_if_settled(now);
         }
         Ok(())
+    }
+
+    /// A suspended reader may already have a reply or a kick waiting on the socket.
+    /// Entry, pending logout and sign-out deadlines still take precedence over input.
+    pub fn idle_timeout_due(&self, now: Duration) -> bool {
+        matches!(&self.phase, Phase::Online(c) if c.stage == Stage::Active && c.timeout() <= now)
     }
 
     /// Resends, pings and gives up as needed. Safe to call at any time.

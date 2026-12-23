@@ -24,3 +24,7 @@ Use the current [Apple vendor identifier](https://developer.apple.com/documentat
 The device channel is `Vesper Viewer iOS` version `0.1.0.1`. It reports `ios`, `iOS` and a 64-bit address size, omitting unavailable MAC data. Login and the challenge use only `https://login.agni.lindenlab.com/cgi-bin/login.cgi` with native trust, no proxy or redirects, and no automatic terms or notice acceptance. Only the authenticated grant selects a [permitted simulator](login.md#offline-verification-of-the-restricted-linux-binary). The client discards seed URLs and uses the assigned UDP circuit for chat and account name lookup. UDP does not authenticate the sender cryptographically.
 
 The [published protocol](https://wiki.secondlife.com/wiki/Current_login_protocols) does not establish which iOS fields the service accepts. Device trust, service acceptance of this identity, live verification and connected chat still require separate supervised checks. These tests establish no registration, distribution permission or user acceptance.
+
+## Resume after suspension
+
+The queued-packet tests advance time ten minutes with an active session. A queued acknowledgement keeps chat active. A queued kick or circuit close ends the session with the simulator's reason. An empty socket or only unreadable input still times out. The worker checks timers after at most 64 queued datagrams. This does not change entry or logout deadlines, add a background grace timer or guarantee iOS will keep the socket alive.

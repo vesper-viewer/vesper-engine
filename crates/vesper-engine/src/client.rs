@@ -735,9 +735,11 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
         {
             panic!("waiting for the network failed: {error}");
         }
+        let mut queued = 0;
         loop {
             let mut state = lock(state);
             let Some(link) = &state.link else { return };
+            let now = clock::now();
             let data = match link.socket.recv_from(&mut buffer) {
                 Ok((length, source)) if source == simulator => Some(&buffer[..length]),
                 Ok(_) => continue,
@@ -751,12 +753,20 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
                 }
                 Err(_) => None,
             };
-            let Some(next) = state.process(data, clock::now()) else {
+            let Some(next) = state.process(data, now) else {
                 return;
             };
             if data.is_none() {
                 deadline = next;
                 break;
+            }
+            // A stream of unreadable packets must not postpone a timeout indefinitely.
+            queued += 1;
+            if queued == 64 {
+                if state.process(None, now).is_none() {
+                    return;
+                }
+                queued = 0;
             }
         }
     }
@@ -764,7 +774,9 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
 
 impl State {
     fn process(&mut self, data: Option<&[u8]>, now: Duration) -> Option<Duration> {
-        if self.session.deadline()? <= now {
+        if self.session.deadline()? <= now
+            && !(data.is_some() && self.session.idle_timeout_due(now))
+        {
             self.session.tick(now);
             self.flush();
             self.session.deadline()?;
