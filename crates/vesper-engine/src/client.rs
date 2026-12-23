@@ -529,7 +529,7 @@ impl Client {
         if !ids.is_empty() {
             let shared = Arc::downgrade(&self.state);
             let endpoint = state.inbox.origin.take().zip(state.inbox.seed.take());
-            thread::spawn(move || resolve_names(&shared, request, endpoint, &ids));
+            thread::spawn(move || resolve_names(&shared, request, endpoint, &ids, inbox::fetch));
         }
         Ok(())
     }
@@ -598,6 +598,7 @@ fn resolve_names(
     request: SendId,
     endpoint: Option<(String, String)>,
     ids: &[Uuid],
+    mut fetch: impl FnMut(inbox::Query<'_>) -> Option<String>,
 ) {
     let current = || {
         shared
@@ -608,13 +609,13 @@ fn resolve_names(
         return;
     }
     if let Some((origin, seed)) = endpoint
-        && let Some(directory) = inbox::Directory::open(&origin, &seed)
+        && let Some(directory) = inbox::Directory::open(&origin, &seed, &mut fetch)
     {
         for batch in ids.chunks(NAME_BATCH) {
             if !current() {
                 return;
             }
-            let Some(names) = directory.lookup(batch) else {
+            let Some(names) = directory.lookup(batch, &mut fetch) else {
                 continue;
             };
             let Some(shared) = shared.upgrade() else {
@@ -635,7 +636,7 @@ fn resolve_names(
         return;
     };
     let mut state = lock(&shared);
-    if state.inbox.request != Some(request) {
+    if state.inbox.request != Some(request) || state.inbox.display_only {
         return;
     }
     for ids in state.inbox.missing().chunks(NAME_BATCH) {

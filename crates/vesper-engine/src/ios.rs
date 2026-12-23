@@ -120,7 +120,7 @@ pub(crate) fn authenticate(
                     "invalid simulator grant, logout unconfirmed",
                 ));
             }
-            grant.inbox.seed = None;
+            grant.inbox.use_agni_directory();
         }
         #[cfg(all(
             feature = "ios-login-fixture",
@@ -134,6 +134,7 @@ pub(crate) fn authenticate(
             if *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST {
                 return Err(LoginError::LocalOnly);
             }
+            grant.inbox.display_only = true;
             grant.inbox.origin = Some(endpoint.trim_end_matches('/').to_owned());
         }
     }

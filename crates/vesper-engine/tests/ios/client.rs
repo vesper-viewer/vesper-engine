@@ -430,3 +430,136 @@ fn fixture_is_loopback_only_and_never_uses_device_identity() {
         assert_eq!(result.is_ok(), address == "127.0.0.1");
     }
 }
+
+const SEED: &str = "https://simhost-test.agni.secondlife.io:12043/cap/seed";
+const NAMES: &str = "https://sim1234.agni.lindenlab.com:12043/cap/names";
+
+fn device_inbox(seed: &str, ids: &[Uuid]) -> crate::inbox::Inbox {
+    let buddies = ids.iter().map(|id|format!("<value><struct><member><name>buddy_id</name><value>{id}</value></member></struct></value>")).collect::<String>();
+    let xml = grant("8.8.8.8",13000).replace("</struct>",&format!(
+        "<member><name>seed_capability</name><value>{seed}</value></member><member><name>buddy-list</name><value><array><data>{buddies}</data></array></value></member></struct>"
+    ));
+    ios::authenticate(
+        credentials(),
+        ios::Route::Device(SYNTHETIC),
+        None,
+        || true,
+        || panic!(),
+        |_, _| login::parse_response(&xml, true),
+    )
+    .unwrap()
+    .inbox
+}
+
+fn caps(names: &str) -> String {
+    format!("<llsd><map><key>GetDisplayNames</key><string>{names}</string></map></llsd>")
+}
+
+#[test]
+fn only_authenticated_agni_capabilities_can_select_the_directory() {
+    use crate::inbox::{Directory, Query};
+    let inbox = device_inbox(SEED, &[]);
+    let origin = inbox.origin.unwrap();
+    for invalid in [
+        "",
+        "http://sim1234.agni.lindenlab.com/cap/names",
+        "https://127.0.0.1:12043/cap/names",
+        "https://sim1234.agni.lindenlab.com.invalid/cap/names",
+        "https://sim1234.agni.lindenlab.com@other.invalid/cap/names",
+        "https://other@sim1234.agni.lindenlab.com/cap/names",
+        "https://sim1234.aditi.lindenlab.com/cap/names",
+        "https://sim1234.agni.lindenlab.com:8000/cap/names",
+        "https://sim1234.agni.lindenlab.com/cap/names?ids=extra",
+        "https://sim1234.agni.lindenlab.com/cap/../names",
+    ] {
+        let denied = device_inbox(invalid, &[]);
+        assert!(denied.origin.is_none() && denied.seed.is_none());
+        assert!(Directory::open(&origin, invalid, &mut |_| panic!()).is_none());
+        assert!(
+            Directory::open(&origin, SEED, &mut |q| {
+                assert!(matches!(q, Query::Seed(SEED)));
+                Some(caps(invalid))
+            })
+            .is_none()
+        );
+    }
+    assert!(Directory::open("https://127.0.0.1:9443", SEED, &mut |_| panic!()).is_none());
+    assert!(Directory::open(&origin, SEED, &mut |_| None).is_none());
+}
+
+#[test]
+fn agni_names_are_batched_and_stale_or_ambiguous_rows_never_relabel_friends() {
+    use crate::inbox::Query;
+    let (client, events) = Client::new();
+    let _peer = activate(region(&client, false), &events);
+    let ids: Vec<_> = (1..=41).map(Uuid::from_u128).collect();
+    let mut inbox = device_inbox(SEED, &ids);
+    let endpoint = inbox.origin.take().zip(inbox.seed.take());
+    let shared = std::sync::Arc::downgrade(&client.state);
+    let request = client.send(Conversation::Nearby, "test").unwrap();
+    inbox.request = Some(request);
+    lock(&client.state).inbox = inbox;
+    let row = |id: Uuid, name: &str| {
+        format!(
+            "<map><key>id</key><uuid>{id}</uuid><key>username</key><string>ignored</string><key>display_name</key><string>{name}</string></map>"
+        )
+    };
+    let response =
+        |rows: String| format!("<llsd><map><key>agents</key><array>{rows}</array></map></llsd>");
+    let mut sizes = Vec::new();
+    super::resolve_names(
+        &shared,
+        request,
+        endpoint.clone(),
+        &ids,
+        |query| match query {
+            Query::Seed(url) => {
+                assert!(url == SEED);
+                Some(caps(NAMES))
+            }
+            Query::Names(url, batch) => {
+                assert!(url == format!("{NAMES}/"));
+                sizes.push(batch.len());
+                let mut rows = row(batch[0], "Mélodie 海");
+                if batch.len() > 1 {
+                    rows += &row(batch[1], "Mélodie 海");
+                    rows += &row(batch[1], "Mélodie 海");
+                    rows += &row(batch[2], "conflict");
+                    rows += &row(batch[2], "different");
+                    rows += &row(batch[3], " ");
+                    rows += &row(batch[4], &batch[4].to_string());
+                    rows += &row(ids[40], "unrequested");
+                }
+                Some(response(rows))
+            }
+        },
+    );
+    assert_eq!(sizes, [40, 1]);
+    for id in [ids[0], ids[1], ids[40]] {
+        assert!(
+            matches!(events.try_recv(),Ok(Event::FriendChanged(f)) if f.id==id && f.display_name.as_deref()==Some("Mélodie 海") && f.account_name.is_none())
+        );
+    }
+    assert!(events.try_recv().is_err());
+    assert!(
+        lock(&client.state)
+            .inbox
+            .account(ids[3], "Test".into(), "Resident".into())
+            .is_none()
+    );
+    super::resolve_names(&shared, request, endpoint.clone(), &ids[..1], |q| match q {
+        Query::Seed(_) => Some(caps(NAMES)),
+        Query::Names(_, _) => Some(response(row(ids[0], "New Label"))),
+    });
+    assert!(
+        matches!(events.try_recv(),Ok(Event::FriendChanged(f)) if f.id==ids[0] && f.display_name.as_deref()==Some("New Label"))
+    );
+    super::resolve_names(&shared, request, endpoint, &ids[..1], |q| match q {
+        Query::Seed(_) => Some(caps(NAMES)),
+        Query::Names(_, _) => {
+            client.log_out();
+            Some(response(row(ids[0], "late")))
+        }
+    });
+    assert!(events.try_recv().is_err());
+}

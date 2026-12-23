@@ -36,7 +36,7 @@ The local channel is `Vesper Offline Test`. Run `vesper --version` to see the ch
 
 ## iPhone sign-in
 
-The optional [`ios-login` feature](.agents/skills/verify-engine/features/ios-login.md) adds `Client::log_in_ios` for a physical iPhone. It connects to Second Life using system certificate verification. The app supplies an app-specific digest of the current vendor identifier and handles at most one verification challenge. After region entry, use the same chat, inbox and logout API as the local client. The offline checks do not establish live iOS compatibility.
+The optional [`ios-login` feature](.agents/skills/verify-engine/features/ios-login.md) adds `Client::log_in_ios` for a physical iPhone. It connects to Second Life using system certificate verification. The app supplies an app-specific digest of the current vendor identifier and handles at most one verification challenge. Use `log_in_ios_with_trust` for optional remembered verification. The app owns consent and device-only storage. After region entry, use the same chat, inbox and logout API as the local client. The offline checks do not establish live iOS compatibility.
 
 ## Private Linux sign-in check
 
@@ -61,7 +61,7 @@ Call `send` with `Conversation::Nearby` or `Conversation::Im(peer)` and up to 1,
 After each `Event::Active`, call `start_inbox()` to load friends and request stored IMs. Repeated calls have no effect during that login. The terminal client does this automatically.
 
 - Replace the roster on `Event::Friends`. An empty vector means no friends. `None` means no list was available. Apply each `Event::FriendChanged` by `Friend.id`, the same UUID used in `Conversation::Im`. Clear the roster on `Closed`. Membership is a login snapshot.
-- Show `display_name` when available, otherwise `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
+- On iOS show the full `display_name` or a neutral placeholder if unavailable. The ordinary local CLI can fall back to `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
 - Route `Event::OfflineMessage` by `from.id`, preserving the speaker kind, text and Unix timestamp (zero means unknown). Do not collapse identical lines. `OfflineRequestUnconfirmed` means the request lacked an acknowledgement. The protocol has no end-of-inbox marker.
 
 Call `request_profile(avatar)` only when the user chooses to view a profile. Use the same `SpeakerKind::Avatar` speaker ID as for an IM. Keep the returned request ID and compare it and the avatar ID with `Event::Profile` before displaying a result. The event replaces a chat acknowledgement for this request.
