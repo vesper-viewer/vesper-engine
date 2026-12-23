@@ -1,0 +1,30 @@
+# Verify the local OpenSimulator region
+
+Run this check when you change `tools/opensim`. Start Docker with the Compose plugin. Run the block in Bash from the repository root. The first build downloads OpenSimulator and its dependencies. The running region needs no account or external network.
+
+```bash
+(
+	set -eu
+	cd tools/opensim
+	export COMPOSE_PROJECT_NAME=vesper-sim-$$
+	export COMPOSE_FILE=compose.yaml
+	trap 'docker compose down -v --rmi local' EXIT
+	docker compose up --build --wait
+	region=$(docker compose ps -q region)
+	docker inspect --format '{{.State.Health.Status}} network={{.HostConfig.NetworkMode}} published={{json .NetworkSettings.Ports}} mounts={{json .Mounts}}' "$region"
+	docker exec "$region" sh -ec 'test -s OpenSim.db && grep " 00000000:2328 " /proc/net/udp'
+	docker run --rm --network "container:$region" "$(docker inspect --format '{{.Image}}' "$region")" curl -fsS http://127.0.0.1:9000/simstatus
+	printf '\n'
+	printf 'show regions\nshutdown\n' | docker attach "$region"
+	docker logs "$region" 2>&1 | grep -E 'RegionReady|^Welcome Area |Shutdown processing'
+	docker inspect --format 'Exit {{.State.ExitCode}}' "$region"
+)
+```
+
+Expect `healthy network=none published={} mounts=[]`. The region must report Welcome Area ready at 1000,1000 and bind UDP port 9000, shown as `2328` in hexadecimal. The second container shares the region's loopback interface and should print `OK`.
+
+Check for a completed shutdown and `Exit 0`. The exit trap removes this project's containers, volumes and local image. Run the block again to verify a fresh start. Restarting a stopped container retains its database and earlier startup messages. This checks region readiness only. It does not test chat delivery.
+
+## Check the optional Mac configuration
+
+From the repository root, run `docker compose -f tools/opensim/compose.yaml -f tools/opensim/compose.mac.yaml config`. This prints the configuration without starting a region. Check that both TCP and UDP publish only on `127.0.0.1:9000`. The Mac override uses a bridge so the iPhone simulator can connect. It does not guarantee outbound isolation.

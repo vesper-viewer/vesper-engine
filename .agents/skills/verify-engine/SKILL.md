@@ -1,13 +1,13 @@
 ---
 name: verify-engine
-description: Verifies the Vesper Engine Rust workspace after changes to the library, dependencies or build setup.
+description: Verifies the Vesper Engine Rust workspace and the disposable OpenSimulator region.
 ---
 
 # Verify Vesper Engine
 
 ## Launch
 
-Follow [Development](../../../README.md#development) from the repository root. Use a separate checkout for each run. The library needs no account or service.
+Follow [Development](../../../README.md#development) from the repository root. Use a separate checkout for each run. The library checks need no account or service. Changes to `tools/opensim` also require Docker and Compose.
 
 ## Doctor
 
@@ -23,4 +23,4 @@ Save the revision, working tree status, commands, exit codes and observed artifa
 
 ## Cleanup
 
-No processes need teardown. Keep the evidence until handoff. Do not clean a shared target directory.
+For region checks, confirm that the [OpenSimulator walkthrough](features/opensim.md) removed its Compose project. Keep the evidence until handoff. Do not clean a shared target directory.
