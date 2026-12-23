@@ -11,6 +11,9 @@ mod client;
 mod clock;
 mod login;
 
+#[cfg(all(feature = "supervised-login", target_os = "linux"))]
+pub mod supervised;
+
 pub use client::{
     Client, Conversation, Event, Person, Profile, ProfileError, SendError, Speaker, SpeakerKind,
 };

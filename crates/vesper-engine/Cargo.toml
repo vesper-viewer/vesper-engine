@@ -10,6 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+supervised-login = []
+
 [dependencies]
 md5 = "0.8"
 mio = { version = "1", features = ["net", "os-poll"] }

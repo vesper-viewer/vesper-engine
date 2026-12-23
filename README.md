@@ -4,7 +4,7 @@ Vesper Engine is the Rust core for [Vesper Viewer](https://github.com/vesper-vie
 
 ## Status
 
-Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. Real Second Life login, friends, group chat and offline storage are outside this version.
+Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. Live Second Life compatibility is unverified. Friends, group chat and offline storage are outside this version.
 
 - `vesper-proto` encodes and decodes UDP packets. Its `Session` handles region entry, acknowledgements, retransmission, duplicate packets and logout without network I/O.
 - `vesper-engine` runs login and the UDP connection. It delivers events in arrival order and requests no textures.
@@ -28,7 +28,13 @@ Run `scripts/test-login` on Linux with Python 3.10 or later and the OpenSSL comm
 
 On Linux, the script also drives `vesper --rehearse-login <HTTPS port>` in a private terminal. This command is for the synthetic server only. It asks for confirmation and hides the test username, password and code. A grant triggers immediate logout without chat. Only a matching logout reply gives a successful exit. A terms prompt, required notice or handoff stops the attempt. Never enter real credentials in the rehearsal.
 
-The local channel is `Vesper Offline Test`. Run `vesper --version` to see the channel and four-part version. These identify the fixture only. The engine has no live viewer identity or remote login endpoint.
+The local channel is `Vesper Offline Test`. Run `vesper --version` to see the channel and four-part version. These identify the fixture only. The default build has no remote login endpoint.
+
+## Private Linux sign-in check
+
+The separate `vesper-sign-in` binary requires the nondefault `supervised-login` feature. It is intended for a single authorized, interactive sign-in and immediate sign-out. **This is a real service connection.** Use [offline verification](.agents/skills/verify-engine/features/login.md) for development. Never enter real credentials in a script, agent session, shared log or rehearsal.
+
+Before it reads device identifiers or asks for credentials, the terminal displays the destination and data and asks for explicit confirmation. It accepts no arguments. It sends no chat, follows no redirects, saves no login and accepts no terms on the user's behalf. A challenge allows one code submission. Only a matching simulator reply confirms logout. An uncertain result requires checking account status before any further attempt.
 
 ## Use the engine
 

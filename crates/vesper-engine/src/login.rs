@@ -4,7 +4,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use uuid::Uuid;
 use vesper_proto::{AgentData, SessionPass};
 
-/// Identity for local test logins only. No live viewer channel is configured.
+/// Identity for local test logins only. The supervised binary uses a separate channel.
 pub const VIEWER_CHANNEL: &str = "Vesper Offline Test";
 pub const VIEWER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".1");
 
@@ -91,6 +91,26 @@ pub(crate) fn request(
             format!("https://127.0.0.1:{port}/cgi-bin/login.cgi"),
         ),
     };
+    let agent = agent(scheme)?;
+    let extra = if matches!(target, Target::Rehearsal(_)) {
+        linux_fixture()
+    } else {
+        String::new()
+    };
+    let grant = authenticate(scheme, prompt, |token| {
+        let body = request_body(credentials, token, VIEWER_CHANNEL, &extra);
+        post(&agent, &endpoint, body)
+    })?;
+    if !grant.simulator.ip().is_loopback()
+        || (matches!(target, Target::Rehearsal(_))
+            && *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST)
+    {
+        return Err(LoginError::LocalOnly);
+    }
+    Ok(grant)
+}
+
+pub(crate) fn agent(scheme: &str) -> Result<ureq::Agent, LoginError> {
     let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(crate::REQUEST_TIMEOUT))
         .max_redirects(0)
@@ -106,23 +126,35 @@ pub(crate) fn request(
         }
         _ => return Err(LoginError::LocalOnly),
     }
-    let agent = config.build().new_agent();
-    let submit = |token: &str| {
-        let mut response = agent
-            .post(&endpoint)
-            .content_type("text/xml")
-            .send(request_body(target, credentials, token))
-            .map_err(|_| LoginError::Request("check the server and its certificate".into()))?;
-        if response.status() != 200 {
-            return Err(LoginError::Request("unexpected HTTP status".into()));
-        }
-        let body = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|_| LoginError::Request("could not read the response".into()))?;
-        parse_response(&body)
-    };
-    let grant = match submit("") {
+    Ok(config.build().new_agent())
+}
+
+pub(crate) fn post(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    request: String,
+) -> Result<Grant, LoginError> {
+    let mut response = agent
+        .post(endpoint)
+        .content_type("text/xml")
+        .send(request)
+        .map_err(|_| LoginError::Request("check the server and its certificate".into()))?;
+    if response.status() != 200 {
+        return Err(LoginError::Request("unexpected HTTP status".into()));
+    }
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| LoginError::Request("could not read the response".into()))?;
+    parse_response(&body)
+}
+
+pub(crate) fn authenticate(
+    scheme: &str,
+    prompt: impl FnOnce() -> Result<String, LoginError>,
+    mut submit: impl FnMut(&str) -> Result<Grant, LoginError>,
+) -> Result<Grant, LoginError> {
+    match submit("") {
         Err(LoginError::MfaRequired) => {
             if scheme != "https" {
                 return Err(LoginError::MfaRequiresHttps);
@@ -131,27 +163,25 @@ pub(crate) fn request(
             if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(LoginError::InvalidCode);
             }
-            submit(&code)?
+            submit(&code)
         }
-        result => result?,
-    };
-    if !grant.simulator.ip().is_loopback()
-        || (matches!(target, Target::Rehearsal(_))
-            && *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST)
-    {
-        return Err(LoginError::LocalOnly);
+        result => result,
     }
-    Ok(grant)
 }
 
-fn request_body(target: Target<'_>, credentials: &Credentials, token: &str) -> String {
+pub(crate) fn request_body(
+    credentials: &Credentials,
+    token: &str,
+    channel: &str,
+    extra: &str,
+) -> String {
     let password = format!("$1${:x}", md5::compute(&credentials.password));
-    let mut members: String = [
+    let members: String = [
         ("first", credentials.first_name.as_str()),
         ("last", &credentials.last_name),
         ("passwd", &password),
         ("start", "last"),
-        ("channel", VIEWER_CHANNEL),
+        ("channel", channel),
         ("version", VIEWER_VERSION),
         ("token", token),
         ("mfa_hash", ""),
@@ -165,24 +195,37 @@ fn request_body(target: Target<'_>, credentials: &Credentials, token: &str) -> S
         format!("<member><name>{name}</name><value><string>{value}</string></value></member>")
     })
     .collect();
-    if matches!(target, Target::Rehearsal(_)) {
-        members.push_str(&linux_fixture());
-    }
     format!(
         "<?xml version=\"1.0\"?><methodCall><methodName>login_to_simulator</methodName>\
-         <params><param><value><struct>{members}</struct></value></param></params></methodCall>"
+         <params><param><value><struct>{members}{extra}</struct></value></param></params></methodCall>"
     )
 }
 
 // Synthetic inputs for the loopback fixture. Never inspect the host's network or disks.
 fn linux_fixture() -> String {
-    let mac = md5::compute([0x02, 0, 0, 0, 0, 1]);
-    let id0 = md5::compute("57f0033c-a110-48cd-813c-9bd6916f7551");
+    linux_fields(
+        "6.8",
+        "2.39.0",
+        64,
+        [0x02, 0, 0, 0, 0, 1],
+        "57f0033c-a110-48cd-813c-9bd6916f7551",
+    )
+}
+
+pub(crate) fn linux_fields(
+    kernel: &str,
+    libc: &str,
+    bits: u32,
+    address: [u8; 6],
+    disk: &str,
+) -> String {
+    let mac = md5::compute(address);
+    let id0 = md5::compute(disk);
     format!(
         "<member><name>platform</name><value><string>lnx</string></value></member>\
-         <member><name>platform_string</name><value><string>Linux 6.8</string></value></member>\
-         <member><name>platform_version</name><value><string>2.39.0</string></value></member>\
-         <member><name>address_size</name><value><int>64</int></value></member>\
+         <member><name>platform_string</name><value><string>Linux {kernel}</string></value></member>\
+         <member><name>platform_version</name><value><string>{libc}</string></value></member>\
+         <member><name>address_size</name><value><int>{bits}</int></value></member>\
          <member><name>mac</name><value><string>{mac:x}</string></value></member>\
          <member><name>id0</name><value><string>{id0:x}</string></value></member>\
          <member><name>host_id</name><value><string></string></value></member>\
@@ -191,7 +234,7 @@ fn linux_fixture() -> String {
     )
 }
 
-fn parse_response(body: &str) -> Result<Grant, LoginError> {
+pub(crate) fn parse_response(body: &str) -> Result<Grant, LoginError> {
     let document =
         roxmltree::Document::parse(body).map_err(|_| LoginError::InvalidResponse("not XML"))?;
     let mut result = document.root_element();
@@ -225,6 +268,9 @@ fn parse_response(body: &str) -> Result<Grant, LoginError> {
         if members.insert(name, value).is_some() {
             return Err(LoginError::InvalidResponse("duplicate member"));
         }
+    }
+    if members.contains_key("next_url") || members.contains_key("next_method") {
+        return Err(LoginError::InvalidResponse("login handoff blocked"));
     }
     let text = |name: &'static str| {
         let value = members.get(name).ok_or(LoginError::InvalidResponse(name))?;

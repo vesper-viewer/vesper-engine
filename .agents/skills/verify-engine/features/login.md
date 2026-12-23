@@ -29,6 +29,20 @@ The same script checks the arguments and eleven scenarios for `vesper --rehearse
 - Verify that both requests carry the test identity, the synthetic Linux fields and integer zero for both consent flags. Terms, a required notice after the code, HTTP redirects, a protocol handoff and a remote simulator all stop the attempt.
 - For a grant with or without a code, expect circuit setup, movement completion and a logout request immediately. Verify there is no chat. The only further packet in the success case acknowledges the logout reply. A different session's reply followed by circuit closure must report an unconfirmed logout and exit with failure.
 
+## Offline verification of the restricted Linux binary
+
+This target is distinct from the rehearsal. Run the following commands on Linux. Never approve a sign-in in an automated check.
+
+```sh
+cargo test --locked --workspace --all-features
+cargo build --locked -p vesper-cli --features supervised-login --bin vesper-sign-in
+scripts/test-sign-in "${CARGO_TARGET_DIR:-target}/debug/vesper-sign-in"
+```
+
+The script checks argument rejection, piped input, TLS configuration overrides and the disclosure. It only declines the confirmation. The [engine tests](../../../../crates/vesper-engine/src/supervised/tests.rs) inject fake Linux inputs and login responses. They verify the fixed endpoint, protocol fields, single challenge, cancellation, consent handling and simulator address checks before redirecting a validated synthetic grant to a disposable local UDP peer. Verify that a wrong peer or session cannot confirm logout and that silence closes the socket. The ordinary `scripts/test-login` checks the shared HTTPS transport against disposable certificates.
+
+The private channel is provisionally `Vesper Linux Terminal` with version `0.1.0.1`. The client requires a unique lowest-metric active IPv4 default route, a unicast MAC address, at least one disk UUID, the kernel release and glibc version. The terminal must show what is sent before it asks for confirmation. An unavailable identifier stops the attempt before credentials. The only trusted source for the simulator IP and port is the authenticated login response. The client refuses [special-use IPv4 destinations](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml), multicast and ports outside the [documented UDP range](https://wiki.secondlife.com/wiki/How_do_I_configure_my_software_firewall_%28such_as_Norton_Internet_Security%2C_McAfee_Personal_Firewall%2C_or_ZoneAlarm%29%3F) of 12000 through 29999. This is a routing precaution. UDP itself provides no cryptographic proof of the sender.
+
 ## Protocol evidence and limits
 
 The following references describe behavior. The fixture makes no request to the main grid and never reads a host interface or disk identifier.

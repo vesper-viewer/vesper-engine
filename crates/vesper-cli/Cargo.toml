@@ -1,5 +1,6 @@
 [package]
 name = "vesper-cli"
+default-run = "vesper"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +11,14 @@ publish.workspace = true
 [[bin]]
 name = "vesper"
 path = "src/main.rs"
+
+[[bin]]
+name = "vesper-sign-in"
+path = "src/bin/sign_in.rs"
+required-features = ["supervised-login"]
+
+[features]
+supervised-login = ["vesper-engine/supervised-login"]
 
 [lints]
 workspace = true
