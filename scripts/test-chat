@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Exercise the terminal clients inside one disposable OpenSimulator region."""
+
+import json
+import re
+import secrets
+import subprocess
+import threading
+import time
+from queue import Empty, Queue
+
+PROJECT = "vesper-chat-" + secrets.token_hex(6)
+COMPOSE = ["docker", "compose", "-p", PROJECT, "-f", "tools/opensim/compose.yaml"]
+LOGIN = "http://127.0.0.1:9000/"
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def wait_for_log(region, pattern, start=0):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        log = output("docker", "exec", region, "cat", "OpenSim.log")
+        if match := re.search(pattern, log[start:]):
+            print(f"Region: {match[0]}", flush=True)
+            return
+        time.sleep(0.1)
+    raise TimeoutError(pattern)
+
+
+class Client:
+    def __init__(self, region, name, password):
+        self.name = name
+        self.lines = []
+        self.pending = Queue()
+        self.process = subprocess.Popen(
+            ["docker", "exec", "-i", region, "/tmp/vesper", LOGIN, name, "Resident"],
+            text=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        threading.Thread(target=self.read, daemon=True).start()
+        self.send(password)
+
+    def read(self):
+        for line in self.process.stdout:
+            self.lines.append(line.rstrip())
+            print(f"{self.name} {self.lines[-1][:160]}", flush=True)
+            self.pending.put(self.lines[-1])
+        self.pending.put(None)
+
+    def send(self, command):
+        print(command, file=self.process.stdin, flush=True)
+
+    def expect(self, pattern):
+        while True:
+            try:
+                line = self.pending.get(timeout=20)
+            except Empty:
+                raise TimeoutError(f"{self.name} did not see {pattern}") from None
+            if line is None:
+                raise RuntimeError(f"{self.name} exited before {pattern}")
+            match = re.fullmatch(pattern, line)
+            if match:
+                return match
+
+    def enter(self):
+        self.id = self.expect(rf"You are {self.name} Resident \(([0-9a-f-]+)\)")[1]
+        self.expect("In Welcome Area")
+
+    def quit(self, region):
+        start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
+        self.send("/quit")
+        status = self.expect(r"Logged out|The region did not confirm logout\.")[0]
+        expected = 0 if status == "Logged out" else 1
+        assert self.process.wait(timeout=10) == expected
+        self.check_removal(region, start)
+        assert not any("Not confirmed" in line for line in self.lines)
+
+    def check_removal(self, region, start):
+        wait_for_log(region, f"Got a logout request for {self.name} Resident", start)
+        wait_for_log(region, f"User {self.id} is offline", start)
+        wait_for_log(
+            region, f"Removing root agent {self.name} Resident {self.id}", start
+        )
+        wait_for_log(region, f"Remove caps for agent {self.id}", start)
+        print(f"Region removed {self.name} Resident ({self.id})", flush=True)
+
+
+def exchange(sender, other):
+    for place in ("nearby", "IM"):
+        prefix = "" if place == "nearby" else f"/im {other.id} "
+        target = "" if place == "nearby" else f" {other.id}"
+        label = f"[{place}] {sender.name} Resident ({sender.id})"
+        for status, verb in [("on", "is"), ("off", "stopped")]:
+            sender.send(f"/typing {status}{target}")
+            other.expect(re.escape(f"{label} {verb} typing"))
+        text = f"{place} from {sender.name} 🌊"
+        for _ in range(2):
+            sender.send(prefix + text)
+            other.expect(re.escape(f"{label}: {text}"))
+
+
+def test(region, binary, probe):
+    subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
+    password = secrets.token_hex(16)
+    names = ("Ada", "Ben")
+    for name in (*names, "Cal"):
+        subprocess.run(
+            ["docker", "exec", "-i", region, "sh", "-c", "cat > /proc/1/fd/0"],
+            input=f"create user {name} Resident {password} {name}@example.invalid\n\n\n",
+            text=True,
+            check=True,
+        )
+        wait_for_log(
+            region, rf"Account {name} Resident [0-9a-f-]+ created successfully"
+        )
+    a = Client(region, names[0], password)
+    a.enter()
+    b = Client(region, names[1], password)
+    b.enter()
+    assert a.id != b.id
+    exchange(a, b)
+    exchange(b, a)
+    for client, peer in [(a, b), (b, a)]:
+        client.send(f"/profile {peer.id}")
+        client.expect(
+            rf"\[profile {peer.id}\] About: Not supplied \| Born On: \d+/\d+/\d{{4}}"
+        )
+    missing = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    a.send(f"/profile {missing}")
+    assert a.expect(rf"\[profile {missing}\] (.*)")[1] == "The profile is unavailable."
+    b.quit(region)
+    a.send("/im invalid private")
+    a.expect("Usage: /im <avatar ID> <text>")
+    a.send("🌊" * 256)
+    a.expect("Not sent, the text is longer than 1023 bytes: .*")
+    a.send(f"/im {b.id} offline")
+    a.expect(
+        rf"\[IM\] system System \({b.id}\): Unable to send instant message\. User is not logged in\."
+    )
+    a.quit(region)
+    for client in (a, b):
+        for name in names:
+            for place in ("nearby", "IM"):
+                text = f"{place} from {name} 🌊"
+                assert sum(line.endswith(text) for line in client.lines) == 2
+    refused = Client(region, names[0], "wrong")
+    refused.expect("login refused.*")
+    assert refused.process.wait(timeout=10) != 0
+    cal = Client(region, "Cal", password)
+    cal.enter()
+    cal.quit(region)
+    start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
+    subprocess.run(["docker", "cp", probe, region + ":/tmp/client-test"], check=True)
+    subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            region,
+            "/tmp/client-test",
+            "--ignored",
+            "--exact",
+            "cancel_in_region",
+            "--nocapture",
+        ],
+        input=password + "\n",
+        text=True,
+        check=True,
+        timeout=80,
+    )
+    cal.check_removal(region, start)
+    again = Client(region, "Cal", password)
+    again.enter()
+    assert again.id == cal.id
+    print("The cancelled account signed back in on its first attempt")
+    again.quit(region)
+
+
+def executable(*args):
+    messages = output("cargo", *args, "--locked", "--message-format=json")
+    return next(
+        m["executable"]
+        for m in map(json.loads, messages.splitlines())
+        if m.get("executable")
+    )
+
+
+def main():
+    binary = executable("build", "--bin", "vesper")
+    probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
+    try:
+        subprocess.run(
+            COMPOSE + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],
+            check=True,
+        )
+        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe)
+    finally:
+        subprocess.run(COMPOSE + ["down", "--volumes", "--rmi", "local"], check=True)
+
+
+if __name__ == "__main__":
+    main()

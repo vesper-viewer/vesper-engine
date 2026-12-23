@@ -37,7 +37,9 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 | `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
 | `logins_never_overlap` | Two logins that succeed or fail. The first can be cancelled or logged out at any step | 1 | 5 s |
 
-The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must produce a logout request in the same step. No time passes while the model waits for the login result.
+The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
+
+The model checks that a confirmed logout follows a matching logout reply. It can deliver a circuit close first. The scenario tests also cover `DisableSimulator` during logout.
 
 The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
 
@@ -64,7 +66,9 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Drop packets older than the newest one | Each chat that arrives is shown once |
 | Omit `Event::Unconfirmed` when a session closes | Each send gets one outcome |
 | Send the logout request without waiting for pending sends | Logout is sent only after every send settles |
+| Omit movement completion when cancelling an opening circuit | Cancelled sessions send movement for presence cleanup |
 | Wait for the circuit acknowledgement on a cancelled login | A late success requests logout immediately |
+| Treat a circuit close as a successful logout | Only a matching reply confirms logout |
 | Increase the reply wait to six seconds | The reply wait lasts at most five seconds |
 | Go offline at once when a login is cancelled | One login or circuit at a time |
 | Accept `start_login` during an open session | One login or circuit at a time |
@@ -73,4 +77,4 @@ After you change the model, break the code in a scratch copy and confirm that th
 
 ## Keep it current
 
-Last confirmed at `417741bebecb`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
+Last confirmed at `80ae81f21cb8`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.

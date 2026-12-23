@@ -1,0 +1,25 @@
+[package]
+name = "vesper-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+md5 = "0.8"
+mio = { version = "1", features = ["net", "os-poll"] }
+roxmltree = "0.21"
+ureq = { version = "3", default-features = false }
+uuid = "1"
+vesper-proto = { path = "../vesper-proto" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+tiny_http = "0.12"

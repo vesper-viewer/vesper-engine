@@ -45,6 +45,7 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloseReason {
+    /// The simulator replied to the logout request for this agent and session.
     LoggedOut,
     /// No answer to the logout arrived. The grid may keep the avatar online for a while.
     LogoutUnconfirmed,
@@ -185,6 +186,7 @@ enum Stage {
     },
     LoggingOut {
         deadline: Duration,
+        cancelled: bool,
     },
 }
 
@@ -213,8 +215,8 @@ impl Session {
         Ok(())
     }
 
-    /// Opens the circuit. If the login was cancelled, the session logs out again without entering
-    /// the region, so the avatar is not left online.
+    /// Opens the circuit. A cancelled login completes movement for server cleanup and requests
+    /// logout in the same batch, without becoming active.
     pub fn login_succeeded(
         &mut self,
         pass: SessionPass,
@@ -249,24 +251,23 @@ impl Session {
     }
 
     /// Waits up to four seconds for pending sends, then up to five for the logout reply.
-    /// A cancelled login that succeeds queues logout immediately after the circuit code.
+    /// A cancelled login that succeeds queues circuit setup, movement and logout together.
     /// [`Event::Closed`] follows, unless a cancelled login fails.
     pub fn log_out(&mut self, now: Duration) {
         match &mut self.phase {
             Phase::Offline => {}
             Phase::LoggingIn { cancelled } => *cancelled = true,
-            Phase::Online(connection) => {
-                if !matches!(
-                    connection.stage,
-                    Stage::Finishing { .. } | Stage::LoggingOut { .. }
-                ) {
+            Phase::Online(connection) => match connection.stage {
+                Stage::Opening { .. } | Stage::Entering { .. } => connection.request_logout(now),
+                Stage::Active => {
                     connection.circuit.stop_region_entry();
                     connection.stage = Stage::Finishing {
                         deadline: now + SEND_GRACE,
                     };
                     connection.finish_if_settled(now);
                 }
-            }
+                Stage::Finishing { .. } | Stage::LoggingOut { .. } => {}
+            },
         }
     }
 
@@ -335,7 +336,7 @@ impl Session {
         };
         let expire_sends = match connection.stage {
             Stage::Finishing { deadline } => deadline <= now,
-            Stage::LoggingOut { deadline } if deadline <= now => {
+            Stage::LoggingOut { deadline, .. } if deadline <= now => {
                 return self.close(CloseReason::LogoutUnconfirmed, true);
             }
             _ if connection.timeout() <= now => return self.close(CloseReason::TimedOut, true),
@@ -424,6 +425,11 @@ impl Connection {
             greeted,
             deadline: now + CIRCUIT_TIMEOUT,
         };
+        self.complete_movement(now);
+        self.circuit.start_pings(now);
+    }
+
+    fn complete_movement(&mut self, now: Duration) {
         self.send_control(
             Message::CompleteAgentMovement {
                 agent: self.agent,
@@ -432,13 +438,12 @@ impl Connection {
             Purpose::EnterRegion,
             now,
         );
-        self.circuit.start_pings(now);
     }
 
     fn timeout(&self) -> Duration {
         let silence = self.circuit.last_heard() + CIRCUIT_TIMEOUT;
         match self.stage {
-            Stage::Finishing { deadline } | Stage::LoggingOut { deadline } => deadline,
+            Stage::Finishing { deadline } | Stage::LoggingOut { deadline, .. } => deadline,
             Stage::Entering { deadline, .. } => deadline.min(silence),
             Stage::Opening { .. } | Stage::Active => silence,
         }
@@ -451,8 +456,13 @@ impl Connection {
     }
 
     fn request_logout(&mut self, now: Duration) {
+        // OpenSimulator only clears grid presence when a root agent logs out.
+        if matches!(self.stage, Stage::Opening { .. }) {
+            self.complete_movement(now);
+        }
         self.stage = Stage::LoggingOut {
             deadline: now + LOGOUT_TIMEOUT,
+            cancelled: matches!(self.stage, Stage::Opening { .. } | Stage::Entering { .. }),
         };
         self.send_control(
             Message::LogoutRequest { agent: self.agent },
@@ -479,12 +489,18 @@ impl Connection {
                 ..
             } => {
                 return Some(if logging_out {
-                    CloseReason::LoggedOut
+                    CloseReason::LogoutUnconfirmed
                 } else {
                     CloseReason::ClosedBySimulator
                 });
             }
             _ => {}
+        }
+        if let Stage::LoggingOut {
+            cancelled: true, ..
+        } = self.stage
+        {
+            return None;
         }
         let entered = matches!(&message, Message::AgentMovementComplete { agent, .. } if *agent == self.agent);
         let greeting = matches!(message, Message::RegionHandshake(_));

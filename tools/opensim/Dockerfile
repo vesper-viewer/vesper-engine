@@ -9,6 +9,8 @@ RUN --network=none tar -xzf source.tar.gz --strip-components=1 \
     && cp bin/OpenSim.ini.example bin/OpenSim.ini \
     && cp bin/config-include/StandaloneCommon.ini.example bin/config-include/StandaloneCommon.ini \
     && cp LICENSE.txt CONTRIBUTORS.txt bin/
+# OpenSimulator disables its basic profile module when even an empty UserProfiles section exists.
+RUN --network=none sed -i '/^\[UserProfiles\]$/d' bin/OpenSim.ini bin/OpenSimDefaults.ini
 
 FROM mcr.microsoft.com/dotnet/runtime:8.0-bookworm-slim@sha256:21b0f8ba67bef2f121781d17a8e21956aeaa2d8da8e4b5db0da1ea8f91e2b6a1
 RUN apt-get update && apt-get install -y --no-install-recommends curl libgdiplus libsqlite3-dev \

@@ -1,6 +1,6 @@
 # Verify the local OpenSimulator region
 
-Run this check when you change `tools/opensim`. Start Docker with the Compose plugin. Run the block in Bash from the repository root. The first build downloads OpenSimulator and its dependencies. The running region needs no account or external network.
+Run this check when you change `tools/opensim`. Start Docker with the Compose plugin. Run the block in Bash from the repository root. The first build downloads OpenSimulator and its dependencies. The running region needs no account or external network. The image removes the empty `UserProfiles` sections in the two simulator configuration files so the built-in basic profile module can answer requests without a separate profile service.
 
 ```bash
 (
@@ -12,7 +12,7 @@ Run this check when you change `tools/opensim`. Start Docker with the Compose pl
 	docker compose up --build --wait
 	region=$(docker compose ps -q region)
 	docker inspect --format '{{.State.Health.Status}} network={{.HostConfig.NetworkMode}} published={{json .NetworkSettings.Ports}} mounts={{json .Mounts}}' "$region"
-	docker exec "$region" sh -ec 'test -s OpenSim.db && grep " 00000000:2328 " /proc/net/udp'
+	docker exec "$region" sh -ec 'test -s OpenSim.db && grep -F "Basic Profile Module enabled" OpenSim.log && grep " 00000000:2328 " /proc/net/udp'
 	docker run --rm --network "container:$region" "$(docker inspect --format '{{.Image}}' "$region")" curl -fsS http://127.0.0.1:9000/simstatus
 	printf '\n'
 	printf 'show regions\nshutdown\n' | docker attach "$region"

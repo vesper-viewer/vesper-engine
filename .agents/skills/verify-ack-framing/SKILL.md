@@ -27,4 +27,4 @@ This covers every count and truncation length for that packet family. It does no
 
 For a failure, compare the count and prefix length with the [packet layout](https://wiki.secondlife.com/wiki/Packet_Layout#Appended_Acks). Each ACK takes four bytes. A split inside the zero run leaves a partial ping. A complete ping with the wrong ACKs points to the order or boundaries of the trailer.
 
-The check covers `Packet::decode` and `expand` in `crates/vesper-proto/src/lib.rs`, plus ping decoding in `src/message.rs` in that crate. The test is in `crates/vesper-proto/tests/framing.rs`. Last checked at `a94df0c`. After changing these paths, compare the bounds with the wire format and rerun the command. Update the revision only after confirming the check still matches the code.
+The check covers `Packet::decode` and `expand` in `crates/vesper-proto/src/lib.rs`, plus ping decoding in `src/message.rs` in that crate. The test is in `crates/vesper-proto/tests/framing.rs`. Last checked at `7ef99b59b5a5`. After changing these paths, compare the bounds with the wire format and rerun the command. Update the revision only after confirming the check still matches the code.
