@@ -5,7 +5,7 @@ use crate::{
 };
 use mio::{Interest, Poll, Token, Waker, net::UdpSocket};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io,
     net::{Ipv4Addr, SocketAddr},
     sync::{
@@ -198,7 +198,7 @@ struct Link {
 }
 
 impl Client {
-    /// Events wait in the receiver until they are read. None are skipped.
+    /// Read events continuously until closure. The queue has no size limit and skips no events.
     pub fn new() -> (Self, Receiver<Event>) {
         let (events, receiver) = channel();
         let state = State {
@@ -322,8 +322,8 @@ impl Drop for Client {
     }
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().expect("no thread panics with the session")
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().expect("client lock poisoned")
 }
 
 fn connect(
@@ -338,9 +338,40 @@ fn connect(
     Ok((grant, socket, poll, waker))
 }
 
+// Profile replies identify the two avatars but carry no session ID. Keep a retired
+// port out of circulation for the reply window, even if the viewer replaces Client.
+static RETIRED_PORTS: Mutex<BTreeMap<u16, Duration>> = Mutex::new(BTreeMap::new());
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Ok(address) = self.socket.local_addr() {
+            let now = clock::now();
+            let mut ports = lock(&RETIRED_PORTS);
+            ports.retain(|_, expires| *expires > now);
+            ports.insert(address.port(), now + crate::REQUEST_TIMEOUT);
+        }
+    }
+}
+
+fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<UdpSocket> {
+    let mut skipped = Vec::new();
+    loop {
+        let socket = bind()?;
+        let port = socket.local_addr()?.port();
+        if lock(&RETIRED_PORTS)
+            .get(&port)
+            .is_none_or(|expires| *expires <= clock::now())
+        {
+            return Ok(socket);
+        }
+        // Keep rejected candidates bound so the OS cannot offer the same port twice.
+        skipped.push(socket);
+    }
+}
+
 fn open_socket() -> io::Result<(UdpSocket, Poll, Waker)> {
     let poll = Poll::new()?;
-    let mut socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into())?;
+    let mut socket = fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?;
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Waker::new(poll.registry(), Token(1))?;
@@ -645,4 +676,29 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         events.try_recv().unwrap(),
         Event::Closed(CloseReason::LogoutUnconfirmed)
     );
+}
+
+#[test]
+fn a_new_login_skips_a_recently_retired_port() {
+    let retired = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    retired.set_nonblocking(true).unwrap();
+    let old = retired.local_addr().unwrap();
+    let poll = Poll::new().unwrap();
+    drop(Link {
+        socket: UdpSocket::from_std(retired.try_clone().unwrap()),
+        waker: Waker::new(poll.registry(), Token(1)).unwrap(),
+        agent: AgentData {
+            agent_id: [1; 16],
+            session_id: [2; 16],
+        },
+        name: String::new(),
+        region: String::new(),
+    });
+    let mut first = Some(UdpSocket::from_std(retired));
+    let socket = fresh_socket(|| match first.take() {
+        Some(socket) => Ok(socket),
+        None => UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()),
+    })
+    .unwrap();
+    assert_ne!(socket.local_addr().unwrap(), old);
 }

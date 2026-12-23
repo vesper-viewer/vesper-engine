@@ -76,4 +76,4 @@ After you change the model, break the code in a scratch copy and confirm that th
 
 ## Keep it current
 
-Last confirmed at `417741bebecb`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
+Last confirmed at `738172775da4`. After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Then move this commit forward.
