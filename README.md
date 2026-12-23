@@ -20,7 +20,7 @@ For an interactive session with your own disposable loopback region, run the fol
 cargo run --locked --bin vesper -- http://127.0.0.1:9000/ Ada Resident
 ```
 
-Enter the password at the prompt. Piped input uses the first line for the password. Wait for the region name. Type a line for nearby chat or use `/im <avatar ID> <text>` with the UUID shown beside a speaker. The CLI prints usage for `/IM`, `/msg` or `/im` joined to the UUID. Other unrecognized commands can appear in nearby chat. Use `/profile <avatar ID>` to read the avatar’s About and Born On fields. Send `/typing on` and `/typing off` nearby or append the peer UUID to either command for an IM. Use `/quit`, Ctrl-D or Ctrl-C to log out.
+Enter the password at the prompt. Piped input uses the first line for the password. Wait for the region name. Type a line for nearby chat or use `/im <avatar ID> <text>` with the UUID shown beside a speaker. The CLI prints usage for `/IM` and `/msg`. It also rejects `/im` or `/msg` joined directly to a UUID, regardless of case. Other unrecognized commands can appear in nearby chat. Use `/profile <avatar ID>` to read the avatar’s About and Born On fields. Send `/typing on` and `/typing off` nearby or append the peer UUID to either command for an IM. Use `/quit`, Ctrl-D or Ctrl-C to log out.
 
 ## Use the engine
 

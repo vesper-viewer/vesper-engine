@@ -213,11 +213,13 @@ fn command(line: &str) -> Result<Command<'_>, &'static str> {
 }
 
 fn resembles_im(name: &str) -> bool {
-    name.eq_ignore_ascii_case("/im")
-        || name.eq_ignore_ascii_case("/msg")
-        || name.split_at_checked(3).is_some_and(|(prefix, id)| {
-            prefix.eq_ignore_ascii_case("/im") && id.parse::<Uuid>().is_ok()
-        })
+    ["/im", "/msg"].into_iter().any(|command| {
+        name.split_at_checked(command.len())
+            .is_some_and(|(prefix, id)| {
+                prefix.eq_ignore_ascii_case(command)
+                    && (id.is_empty() || id.parse::<Uuid>().is_ok())
+            })
+    })
 }
 
 fn label(conversation: Conversation, from: &Speaker) -> String {
@@ -246,13 +248,18 @@ fn malformed_private_commands_never_fall_back_to_nearby_chat() {
         "  /im bad private",
         "/im\tbad private",
         "/IM 11111111-1111-1111-1111-111111111111 private",
-        "/im11111111-1111-1111-1111-111111111111 private",
         "/msg 11111111-1111-1111-1111-111111111111 private",
         "/typing on bad",
     ] {
         assert!(command(input).is_err());
     }
     let id = "11111111-1111-1111-1111-111111111111";
+    for prefix in ["/im", "/IM", "/msg", "/MSG"] {
+        assert!(
+            command(&format!("{prefix}{id} private")).is_err(),
+            "{prefix}"
+        );
+    }
     assert_eq!(
         command(&format!(" /im\t{id} hello world")),
         Ok(Command::Send(
