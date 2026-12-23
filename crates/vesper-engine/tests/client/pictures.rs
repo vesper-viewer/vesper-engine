@@ -266,3 +266,63 @@ fn oversized_redirected_and_non_image_responses_leave_the_placeholder() {
         Event::Closed(CloseReason::ClosedBySimulator)
     );
 }
+
+fn profile_request(server: &Server, avatar: Uuid) -> tiny_http::Request {
+    let mut seed = server
+        .recv_timeout(WAIT)
+        .unwrap()
+        .expect("missing profile capability request");
+    assert_eq!(seed.url(), "/CAPS/seed/");
+    let mut body = String::new();
+    seed.as_reader().read_to_string(&mut body).unwrap();
+    assert!(body.contains("<string>AgentProfile</string>"));
+    seed.respond(Response::from_string(format!(
+        "<llsd><map><key>AgentProfile</key><uri>http://{}/cap/profile/</uri>\
+         <key>ViewerAsset</key><string>http://{}/unused</string></map></llsd>",
+        server.server_addr(),
+        server.server_addr()
+    )))
+    .unwrap();
+    let request = server.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(request.url(), format!("/cap/profile/{avatar}"));
+    assert!(
+        request
+            .headers()
+            .iter()
+            .any(|h| h.field.equiv("Accept") && h.value == "application/llsd+xml")
+    );
+    request
+}
+
+fn profile(avatar: Uuid, image: Uuid) -> String {
+    format!(
+        "<llsd><map><key>id</key><uuid>{avatar}</uuid>\
+    <key>fl_image_id</key><uuid>{}</uuid><key>sl_image_id</key><uuid>{image}</uuid></map></llsd>",
+        Uuid::from_u128(55)
+    )
+}
+
+#[test]
+fn picture_uses_agent_profile_without_waiting_for_legacy_metadata() {
+    let (client, events) = Client::new();
+    let friend = Uuid::from_u128(3);
+    let image = Uuid::from_u128(7);
+    let (region, server) = online(&client, &events, &[friend]);
+    let request = client.request_friend_picture(friend).unwrap();
+    profile_request(&server, friend)
+        .respond(Response::from_string(profile(friend, image)))
+        .unwrap();
+    let thumbnail = server.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(thumbnail.url(), format!("/{image}/100x100.jpg"));
+    let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9];
+    thumbnail.respond(Response::from_data(jpeg)).unwrap();
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::FriendPicture {
+            request,
+            avatar: friend,
+            image: Some(jpeg.to_vec())
+        }
+    );
+    logout(&client, &events, &region);
+}
