@@ -28,6 +28,19 @@ fn online(client: &Client, events: &Receiver<Event>, ids: &[Uuid]) -> (UdpSocket
     (region, server)
 }
 
+fn logout(client: &Client, events: &Receiver<Event>, region: &UdpSocket) {
+    client.log_out();
+    assert_eq!(
+        receive_reliable(region).message,
+        Message::LogoutRequest { agent: AGENT }
+    );
+    logout_reply(region);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Closed(CloseReason::LoggedOut)
+    );
+}
+
 fn ask(client: &Client, region: &UdpSocket, avatar: Uuid) -> SendId {
     let request = client.request_friend_picture(avatar).unwrap();
     let packet = receive_reliable(region);
@@ -152,16 +165,7 @@ fn pictures_are_bounded_and_cancelled_on_session_change() {
         matches!(events.recv_timeout(WAIT),Ok(Event::FriendPicture{avatar,image:None,..}) if avatar==ids[1])
     );
     ask(&client, &old, ids[4]);
-    client.log_out();
-    assert_eq!(
-        receive_reliable(&old).message,
-        Message::LogoutRequest { agent: AGENT }
-    );
-    logout_reply(&old);
-    assert_eq!(
-        events.recv_timeout(WAIT).unwrap(),
-        Event::Closed(CloseReason::LoggedOut)
-    );
+    logout(&client, &events, &old);
     let (current, _server) = online(&client, &events, &ids);
     let request = ask(&client, &current, ids[0]);
     delayed.respond(Response::from_data(SAMPLE)).unwrap();
@@ -174,6 +178,43 @@ fn pictures_are_bounded_and_cancelled_on_session_change() {
             image: None
         }
     );
+    reply(&current, 11, Message::CloseCircuit);
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Closed(CloseReason::ClosedBySimulator)
+    );
+}
+
+#[test]
+fn downloads_still_in_progress_count_toward_the_client_limit_after_relogin() {
+    let (client, events) = Client::new();
+    let ids: Vec<_> = (1..=4).map(Uuid::from_u128).collect();
+    let (old, server) = online(&client, &events, &ids);
+    ask(&client, &old, ids[0]);
+    answer(&old, ids[0], ids[1], 7);
+    let delayed = texture(&server, ids[1]);
+    logout(&client, &events, &old);
+
+    let (current, _server) = online(&client, &events, &ids);
+    for &avatar in &ids[..3] {
+        ask(&client, &current, avatar);
+    }
+    assert_eq!(
+        client.request_friend_picture(ids[3]),
+        Err(PictureError::Busy)
+    );
+    delayed.respond(Response::from_data(SAMPLE)).unwrap();
+    // An old worker frees capacity without publishing into the new session.
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        match client.request_friend_picture(ids[3]) {
+            Ok(_) => break,
+            Err(PictureError::Busy) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            result => panic!("expected a free picture slot, got {result:?}"),
+        }
+    }
     reply(&current, 11, Message::CloseCircuit);
     assert_eq!(
         events.recv_timeout(WAIT).unwrap(),

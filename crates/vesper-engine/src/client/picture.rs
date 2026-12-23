@@ -40,7 +40,8 @@ pub(super) struct Pending {
 
 impl Client {
     /// Request a picture only while this friend is visible. Keep the placeholder until
-    /// the matching event. At most four requests can be outstanding. Logout cancels them.
+    /// the matching event. Each client has four slots. Logout discards results,
+    /// but transfers in progress keep their slots until they finish or time out.
     pub fn request_friend_picture(&self, avatar: Uuid) -> Result<SendId, PictureError> {
         let mut state = lock(&self.state);
         let agent = state.link.as_ref().ok_or(PictureError::NotActive)?.agent;
@@ -50,7 +51,7 @@ impl Client {
         if !state.inbox.contains(avatar) {
             return Err(PictureError::NotFriend);
         }
-        if state.pictures.len() >= MAX_PENDING || state.pictures.contains_key(&avatar) {
+        if state.picture_workers >= MAX_PENDING || state.pictures.contains_key(&avatar) {
             return Err(PictureError::Busy);
         }
         let source = state
@@ -73,6 +74,7 @@ impl Client {
             },
         );
         let shared = Arc::downgrade(&self.state);
+        state.picture_workers += 1;
         let worker = thread::Builder::new().spawn(move || {
             let current = || {
                 shared.upgrade().is_some_and(|s| {
@@ -90,6 +92,7 @@ impl Client {
                 return;
             };
             let mut state = lock(&shared);
+            state.picture_workers -= 1;
             if state
                 .pictures
                 .get(&avatar)
@@ -105,6 +108,7 @@ impl Client {
         });
         state.flush_and_wake();
         if worker.is_err() {
+            state.picture_workers -= 1;
             state.pictures.remove(&avatar);
             return Err(PictureError::Unavailable);
         }

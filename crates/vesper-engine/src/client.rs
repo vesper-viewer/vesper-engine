@@ -217,6 +217,8 @@ struct State {
     link: Option<Link>,
     internal: HashMap<SendId, InternalSend>,
     pictures: HashMap<Uuid, picture::Pending>,
+    // Logout clears recipients, but an HTTP transfer may still be running.
+    picture_workers: usize,
     profile: Option<PendingProfile>,
     events: Sender<Event>,
 }
@@ -252,6 +254,7 @@ impl Client {
             link: None,
             internal: HashMap::new(),
             pictures: HashMap::new(),
+            picture_workers: 0,
             profile: None,
             events,
         };
