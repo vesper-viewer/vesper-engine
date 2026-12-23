@@ -28,3 +28,9 @@ Check for a completed shutdown and `Exit 0`. The exit trap removes this project'
 ## Check the optional Mac configuration
 
 From the repository root, run `docker compose -f tools/opensim/compose.yaml -f tools/opensim/compose.mac.yaml config`. This prints the configuration without starting a region. Check that both TCP and UDP publish only on `127.0.0.1:9000`. The Mac override uses a bridge so the iPhone simulator can connect. It does not guarantee outbound isolation.
+
+## Optional picture fixture
+
+Add `-f tools/opensim/compose.pictures.yaml` after the base Compose file when testing visible friend pictures. The `pictures` target extends `friends`. It replaces only the fixture's core modules assembly with a synthetic Second Life image ID for known accounts, equal to that account's UUID. An unknown account and the first life image keep a nil ID. The default and friends targets use the original module.
+
+Create two disposable accounts in the isolated region. Request the second avatar's properties as the first. Check the returned `image_id` against the second avatar, then repeat for a missing avatar and expect a nil ID. No image is uploaded. A separate loopback fixture can respond to `GetTexture` and serve synthetic JPEG 2000 data for that ID. Follow the [picture checks](friends.md#visible-friend-pictures) for the asset transfer and use the same project cleanup as above.
