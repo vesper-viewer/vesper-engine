@@ -25,11 +25,15 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: scripts/check
       - run: cargo test --workspace --all-features --locked
-      - name: Check login on loopback and decline the supervised prompt
+      - name: Check login, consent and chat on local fixtures
         run: |
           scripts/test-login
           cargo build --locked -p vesper-cli --features supervised-login --bin vesper-sign-in
-          scripts/test-sign-in "${CARGO_TARGET_DIR:-target}/debug/vesper-sign-in"
+          cargo build --locked -p vesper-cli --features supervised-chat --bin vesper-chat
+          scripts/test-sign-in
+          scripts/test-chat-rehearsal
+      - name: Rehearse confirmed sends on a disposable OpenSimulator
+        run: scripts/test-chat-rehearsal --opensim
       - name: Exchange nearby chat and IMs on OpenSimulator
         run: scripts/test-chat
       - name: Check friends and stored IMs on a fresh OpenSimulator

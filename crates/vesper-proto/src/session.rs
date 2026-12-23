@@ -151,6 +151,7 @@ impl std::error::Error for SessionError {}
 #[cfg_attr(test, derive(Clone, PartialEq))]
 pub struct Session {
     phase: Phase,
+    entry_failed: bool,
     farewell: VecDeque<Vec<u8>>,
     events: VecDeque<Event>,
     sends: u64,
@@ -172,6 +173,7 @@ struct Connection {
     circuit_code: u32,
     circuit: Circuit,
     stage: Stage,
+    cleanup_on_entry_failure: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,8 +211,15 @@ impl Session {
             return Err(SessionError::Busy);
         }
         self.farewell.clear();
+        self.entry_failed = false;
         self.phase = Phase::LoggingIn { cancelled: false };
         Ok(())
+    }
+
+    /// True if region entry failed and started automatic logout. A later
+    /// cancellation or logout reply cannot erase this result. Reset by the next login.
+    pub fn entry_failed(&self) -> bool {
+        self.entry_failed
     }
 
     /// A challenge may continue only the pending login, before cancellation.
@@ -233,6 +242,25 @@ impl Session {
         pass: SessionPass,
         now: Duration,
     ) -> Result<(), SessionError> {
+        self.open(pass, now, false)
+    }
+
+    /// Like [`Self::login_succeeded`], but request bounded logout if the region
+    /// never acknowledges the circuit or finishes admitting this avatar.
+    pub fn login_succeeded_with_cleanup(
+        &mut self,
+        pass: SessionPass,
+        now: Duration,
+    ) -> Result<(), SessionError> {
+        self.open(pass, now, true)
+    }
+
+    fn open(
+        &mut self,
+        pass: SessionPass,
+        now: Duration,
+        cleanup_on_entry_failure: bool,
+    ) -> Result<(), SessionError> {
         let Phase::LoggingIn { cancelled } = self.phase else {
             return Err(SessionError::NoLogin);
         };
@@ -245,6 +273,7 @@ impl Session {
             circuit_code,
             circuit: Circuit::new(now),
             stage: Stage::Opening { greeted: false },
+            cleanup_on_entry_failure,
         };
         connection.send_control(
             Message::UseCircuitCode {
@@ -285,6 +314,21 @@ impl Session {
     /// Sends a message reliably. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`]
     /// follows. Sending the same message again is a new send.
     pub fn send(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
+        self.send_tracked(message, now, None)
+    }
+
+    /// Request an acknowledgement but never transmit this message twice.
+    /// An unanswered send becomes unconfirmed after the normal logout grace period.
+    pub fn send_once(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
+        self.send_tracked(message, now, Some(now + SEND_GRACE))
+    }
+
+    fn send_tracked(
+        &mut self,
+        message: Message,
+        now: Duration,
+        no_retry_deadline: Option<Duration>,
+    ) -> Result<SendId, SessionError> {
         let Phase::Online(connection) = &mut self.phase else {
             return Err(SessionError::NotActive);
         };
@@ -307,7 +351,7 @@ impl Session {
         let id = SendId(self.sends);
         connection
             .circuit
-            .send_reliable(message, Purpose::Send(id), now)
+            .send_reliable(message, Purpose::Send(id), now, no_retry_deadline)
             .map_err(SessionError::Packet)?;
         self.sends += 1;
         Ok(id)
@@ -351,6 +395,13 @@ impl Session {
             Stage::LoggingOut { deadline, .. } if deadline <= now => {
                 return self.close(CloseReason::LogoutUnconfirmed, true);
             }
+            Stage::Opening { .. } | Stage::Entering { .. }
+                if connection.cleanup_on_entry_failure && connection.timeout() <= now =>
+            {
+                self.entry_failed = true;
+                connection.request_logout(now);
+                false
+            }
             _ if connection.timeout() <= now => return self.close(CloseReason::TimedOut, true),
             _ => false,
         };
@@ -368,7 +419,10 @@ impl Session {
             }
         }
         connection.circuit.ping_if_due(now);
-        if unreachable {
+        if unreachable && connection.cleanup_on_entry_failure {
+            self.entry_failed = true;
+            connection.request_logout(now);
+        } else if unreachable {
             self.close(CloseReason::Unreachable, true);
         } else {
             connection.finish_if_settled(now);
@@ -422,7 +476,7 @@ impl Session {
 impl Connection {
     fn send_control(&mut self, message: Message, purpose: Purpose, now: Duration) {
         self.circuit
-            .send_reliable(message, purpose, now)
+            .send_reliable(message, purpose, now, None)
             .expect("control messages fit one datagram");
     }
 

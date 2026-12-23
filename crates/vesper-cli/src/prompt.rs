@@ -19,14 +19,14 @@ pub enum Field {
 }
 
 impl Field {
-    pub fn read(self, cancelled: impl Fn() -> bool) -> Result<String, LoginError> {
+    pub fn read(self, cancelled: impl FnMut() -> bool) -> Result<String, LoginError> {
         self.input(cancelled)
             .ok()
             .flatten()
             .ok_or(LoginError::Cancelled)
     }
 
-    fn input(self, cancelled: impl Fn() -> bool) -> io::Result<Option<String>> {
+    fn input(self, mut cancelled: impl FnMut() -> bool) -> io::Result<Option<String>> {
         let mut tty = OpenOptions::new()
             .read(true)
             .write(true)

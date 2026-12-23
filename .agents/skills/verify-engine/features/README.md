@@ -13,3 +13,7 @@
 [Verify chat](chat.md) covers login, CLI commands, nearby and direct messages, typing, profile lookups, send outcomes and logout.
 
 [Verify friends and offline messages](friends.md) covers roster identity, name resolution, presence ordering and stored IMs across sign-ins.
+
+[Rehearse terminal chat](chat-rehearsal.md) covers the opt-in Linux client, one test peer and explicit sends with local fixtures.
+
+[Verify the private Linux chat candidate](supervised-chat.md) covers the separate build, offline checks and the approval required before a human session.

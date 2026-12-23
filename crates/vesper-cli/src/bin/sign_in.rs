@@ -3,6 +3,12 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
+#[path = "../consent.rs"]
+mod consent;
+#[cfg(target_os = "linux")]
+#[path = "../credentials.rs"]
+mod credentials;
+#[cfg(target_os = "linux")]
 #[path = "../prompt.rs"]
 mod prompt;
 
@@ -16,8 +22,8 @@ fn main() -> ExitCode {
 fn main() -> ExitCode {
     use std::sync::atomic::{AtomicBool, Ordering};
     static CANCELLED: AtomicBool = AtomicBool::new(false);
-    if std::env::args_os().len() != 1 {
-        eprintln!("No arguments accepted.");
+    if let Err(error) = consent::no_arguments(std::env::args_os().skip(1)) {
+        eprintln!("{error}");
         return ExitCode::FAILURE;
     }
     if ctrlc::set_handler(|| CANCELLED.store(true, Ordering::SeqCst)).is_err() {
@@ -46,8 +52,8 @@ fn main() -> ExitCode {
 mod terminal {
     use crate::prompt::Field;
     use vesper_engine::{
-        Credentials, LoginError, VIEWER_VERSION,
-        supervised::{CHANNEL, ENDPOINT, Outcome, Prompts},
+        Credentials, LoginError,
+        supervised::{Outcome, Prompts},
     };
 
     pub(super) struct Terminal<R, C> {
@@ -72,38 +78,11 @@ mod terminal {
         }
 
         fn confirm(&self) -> bool {
-            self.input(Field::Confirmation(format!(
-                "{CHANNEL} {VIEWER_VERSION} (private test)\n\
-                 One real Second Life sign-in at {ENDPOINT}\n\
-                 Sends your account name, password digest, a code if requested, viewer and Linux versions,\n\
-                 address width, and hashes of the default network interface MAC and a disk UUID to Linden Lab.\n\
-                 Your IP is visible. The assigned simulator receives your avatar, session and circuit IDs\n\
-                 over UDP for entry and immediate logout. No chat, saved login or automatic terms acceptance.\n\
-                 Continue only if you have approval and agree to the applicable terms.\n\
-                 https://lindenlab.com/tos\nhttps://lindenlab.com/legal/second-life-terms-and-conditions\n\
-                 https://go.secondlife.com/corporate/third-party-viewers\n\
-                 Only the password is hidden. Empty input cancels. Do not retry an uncertain result.\n\
-                 Type SIGN IN ONCE to continue: "
-            )))
-                .as_deref()
-                .is_ok_and(|s| s == "SIGN IN ONCE")
+            crate::consent::confirm(None, |field| self.input(field))
         }
 
         fn credentials(&self) -> Result<Credentials, LoginError> {
-            let name = self.input(Field::Username("Username (single name or first.last): "))?;
-            let (first, last) = name.split_once(['.', ' ']).unwrap_or((&name, "Resident"));
-            if first.is_empty()
-                || last.is_empty()
-                || last.contains(['.', ' '])
-                || name.chars().any(char::is_control)
-            {
-                return Err(LoginError::Cancelled);
-            }
-            Ok(Credentials {
-                first_name: first.into(),
-                last_name: last.into(),
-                password: self.input(Field::Password("Password: "))?,
-            })
+            crate::credentials::credentials(|field| self.input(field))
         }
 
         fn code(&self) -> Result<String, LoginError> {

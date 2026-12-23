@@ -210,12 +210,22 @@ struct State {
     events: Sender<Event>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Local,
+    #[cfg(feature = "chat-rehearsal")]
+    Rehearsal,
+    #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+    Supervised,
+}
+
 struct Link {
     socket: UdpSocket,
     waker: Waker,
     agent: AgentData,
     name: String,
     region: String,
+    mode: Mode,
 }
 
 impl Client {
@@ -255,29 +265,103 @@ impl Client {
         credentials: Credentials,
         prompt: impl FnOnce() -> Result<String, LoginError>,
     ) -> Result<Person, LoginError> {
+        self.enter(
+            Mode::Local,
+            || false,
+            || {
+                let grant = login::request(url, &credentials, || {
+                    if !lock(&self.state).session.can_answer_challenge() {
+                        return Err(LoginError::Cancelled);
+                    }
+                    let code = prompt();
+                    if !lock(&self.state).session.can_answer_challenge() {
+                        return Err(LoginError::Cancelled);
+                    }
+                    code
+                });
+                drop(credentials);
+                grant
+            },
+        )
+    }
+
+    /// Enter a disposable loopback region for the interactive chat rehearsal.
+    /// Cancellation during login closes a late grant without enabling chat.
+    #[cfg(feature = "chat-rehearsal")]
+    pub fn rehearse_chat(
+        &self,
+        fixture: login::Fixture,
+        credentials: Credentials,
+        cancelled: impl Fn() -> bool,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<Person, LoginError> {
+        self.enter(Mode::Rehearsal, &cancelled, || {
+            login::fixture_login(
+                fixture,
+                credentials,
+                || cancelled() || !lock(&self.state).session.can_answer_challenge(),
+                prompt,
+            )
+        })
+    }
+
+    #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+    pub(crate) fn enter_supervised(
+        &self,
+        peer: Uuid,
+        cancelled: impl Fn() -> bool,
+        authorize: impl FnOnce() -> Result<Grant, &'static str>,
+    ) -> Result<Person, &'static str> {
+        let mode = Mode::Supervised;
+        let transport = open_socket(mode)
+            .map_err(|_| "Could not prepare the simulator connection. Nothing sent.")?;
+        let grant = authorize()?;
+        let Ok(transport) = transport.connect_supervised(grant.simulator.into()) else {
+            return Err(if crate::logout::immediate_logout(grant).unwrap_or(false) {
+                "Could not enter the region. Logout confirmed."
+            } else {
+                "Login accepted. Logout unconfirmed. Check account status before any further attempt."
+            });
+        };
+        let cancelled = cancelled() || peer.as_bytes() == &grant.pass.agent.agent_id;
+        lock(&self.state).session.start_login().expect("new client");
+        Ok(self.activate(mode, grant, transport, cancelled))
+    }
+
+    fn enter(
+        &self,
+        mode: Mode,
+        cancelled: impl Fn() -> bool,
+        request: impl FnOnce() -> Result<Grant, LoginError>,
+    ) -> Result<Person, LoginError> {
         lock(&self.state)
             .session
             .start_login()
             .map_err(|_| LoginError::Busy)?;
-        let connected = connect(url, &credentials, || {
-            if !lock(&self.state).session.can_answer_challenge() {
-                return Err(LoginError::Cancelled);
-            }
-            let code = prompt();
-            if !lock(&self.state).session.can_answer_challenge() {
-                return Err(LoginError::Cancelled);
-            }
-            code
-        });
-        drop(credentials);
-        let mut state = lock(&self.state);
-        let (grant, socket, poll, waker) = match connected {
-            Ok(connected) => connected,
+        match connect(mode, request) {
+            Ok((grant, transport)) => Ok(self.activate(mode, grant, transport, cancelled())),
             Err(error) => {
-                state.session.login_failed().expect("login was started");
-                return Err(error);
+                lock(&self.state)
+                    .session
+                    .login_failed()
+                    .expect("login was started");
+                Err(error)
             }
-        };
+        }
+    }
+
+    fn activate(
+        &self,
+        mode: Mode,
+        grant: Grant,
+        Transport {
+            socket,
+            start,
+            waker,
+        }: Transport,
+        cancelled: bool,
+    ) -> Person {
+        let mut state = lock(&self.state);
         let person = Person {
             id: Uuid::from_bytes(grant.pass.agent.agent_id),
             name: grant.name,
@@ -289,15 +373,23 @@ impl Client {
             agent: grant.pass.agent,
             name: person.name.clone(),
             region: String::new(),
+            mode,
         });
-        state
-            .session
-            .login_succeeded(grant.pass, clock::now())
-            .expect("login was started");
+        if cancelled {
+            state.session.log_out(clock::now());
+        }
+        let now = clock::now();
+        if mode == Mode::Local {
+            state.session.login_succeeded(grant.pass, now)
+        } else {
+            state.session.login_succeeded_with_cleanup(grant.pass, now)
+        }
+        .expect("login was started");
         state.flush();
-        let shared = Arc::clone(&self.state);
-        thread::spawn(move || run(&shared, poll));
-        Ok(person)
+        start
+            .send((Arc::clone(&self.state), grant.simulator.into()))
+            .expect("network worker waiting");
+        person
     }
 
     /// Sends text once. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`] with this ID
@@ -372,6 +464,12 @@ impl Client {
         state.internal.insert(id, InternalSend::Silent);
         state.flush_and_wake();
         Ok(())
+    }
+
+    /// Whether the current or most recent login reached automatic cleanup
+    /// because region entry failed. Independent of logout confirmation.
+    pub fn entry_failed(&self) -> bool {
+        lock(&self.state).session.entry_failed()
     }
 
     /// Logs out, or cancels a login under way. The session allows up to four seconds
@@ -449,17 +547,23 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().expect("client lock poisoned")
 }
 
+struct Transport {
+    socket: UdpSocket,
+    start: Sender<(Arc<Mutex<State>>, SocketAddr)>,
+    waker: Waker,
+}
+
 fn connect(
-    url: &str,
-    credentials: &Credentials,
-    prompt: impl FnOnce() -> Result<String, LoginError>,
-) -> Result<(Grant, UdpSocket, Poll, Waker), LoginError> {
-    let (socket, poll, waker) = open_socket().map_err(LoginError::Socket)?;
-    let grant = login::request(url, credentials, prompt)?;
-    socket
+    mode: Mode,
+    request: impl FnOnce() -> Result<Grant, LoginError>,
+) -> Result<(Grant, Transport), LoginError> {
+    let transport = open_socket(mode).map_err(LoginError::Socket)?;
+    let grant = request()?;
+    transport
+        .socket
         .connect(SocketAddr::V4(grant.simulator))
         .map_err(LoginError::Socket)?;
-    Ok((grant, socket, poll, waker))
+    Ok((grant, transport))
 }
 
 // Profile replies identify the two avatars but carry no session ID. Keep a retired
@@ -482,10 +586,7 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
     loop {
         let socket = bind()?;
         let port = socket.local_addr()?.port();
-        if lock(&RETIRED_PORTS)
-            .get(&port)
-            .is_none_or(|expires| *expires <= clock::now())
-        {
+        if !retired(port) {
             return Ok(socket);
         }
         // Keep rejected candidates bound so the OS cannot offer the same port twice.
@@ -493,16 +594,60 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
     }
 }
 
-fn open_socket() -> io::Result<(UdpSocket, Poll, Waker)> {
+fn retired(port: u16) -> bool {
+    lock(&RETIRED_PORTS)
+        .get(&port)
+        .is_some_and(|expires| *expires > clock::now())
+}
+
+#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+impl Transport {
+    fn connect_supervised(mut self, simulator: SocketAddr) -> io::Result<Self> {
+        let mut skipped = Vec::new();
+        loop {
+            self.socket.connect(simulator)?;
+            if !retired(self.socket.local_addr()?.port()) {
+                return Ok(self);
+            }
+            skipped.push(self.socket);
+            self = open_socket(Mode::Supervised)?;
+        }
+    }
+}
+
+fn open_socket(mode: Mode) -> io::Result<Transport> {
     let poll = Poll::new()?;
-    let mut socket = fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?;
+    let mut socket = match mode {
+        #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+        Mode::Supervised => {
+            use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
+            let fd = socket_with(
+                AddressFamily::INET,
+                SocketType::DGRAM,
+                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                Some(ipproto::UDP),
+            )?;
+            UdpSocket::from_std(fd.into())
+        }
+        _ => fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?,
+    };
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Waker::new(poll.registry(), Token(1))?;
-    Ok((socket, poll, waker))
+    let (start, ready) = channel::<(Arc<Mutex<State>>, SocketAddr)>();
+    thread::Builder::new().spawn(move || {
+        if let Ok((state, simulator)) = ready.recv() {
+            run(&state, poll, simulator);
+        }
+    })?;
+    Ok(Transport {
+        socket,
+        waker,
+        start,
+    })
 }
 
-fn run(state: &Mutex<State>, mut poll: Poll) {
+fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
     let mut ready = mio::Events::with_capacity(2);
     let mut buffer = vec![0; MAX_DATAGRAM];
     let mut deadline = clock::now();
@@ -515,8 +660,9 @@ fn run(state: &Mutex<State>, mut poll: Poll) {
         loop {
             let mut state = lock(state);
             let Some(link) = &state.link else { return };
-            let data = match link.socket.recv(&mut buffer) {
-                Ok(length) => Some(&buffer[..length]),
+            let data = match link.socket.recv_from(&mut buffer) {
+                Ok((length, source)) if source == simulator => Some(&buffer[..length]),
+                Ok(_) => continue,
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -608,12 +754,18 @@ impl State {
     }
 
     fn send(&mut self, message: Message) -> Result<SendId, SendError> {
-        self.session
-            .send(message, clock::now())
-            .map_err(|error| match error {
-                SessionError::Packet(_) => SendError::InvalidText,
-                _ => SendError::NotActive,
-            })
+        let now = clock::now();
+        let result = match self.link.as_ref().ok_or(SendError::NotActive)?.mode {
+            Mode::Local => self.session.send(message, now),
+            #[cfg(feature = "chat-rehearsal")]
+            Mode::Rehearsal => self.session.send_once(message, now),
+            #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+            Mode::Supervised => self.session.send_once(message, now),
+        };
+        result.map_err(|error| match error {
+            SessionError::Packet(_) => SendError::InvalidText,
+            _ => SendError::NotActive,
+        })
     }
 
     fn flush_and_wake(&mut self) {
@@ -733,8 +885,15 @@ impl State {
                 })
             }
             Message::ImprovedInstantMessage(im) => {
-                let me = self.link.as_ref()?.agent.agent_id;
+                let link = self.link.as_ref()?;
+                let me = link.agent.agent_id;
                 let own = im.agent.agent_id == me;
+                if link.mode != Mode::Local
+                    && (im.from_group
+                        || (im.to_agent_id != me && !(own && im.dialog == IM_AUTOMATIC_REPLY)))
+                {
+                    return None;
+                }
                 if im.offline == 1
                     && (im.to_agent_id != me || im.from_group || im.agent.agent_id == [0; 16])
                 {
@@ -803,7 +962,11 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         session_id: [2; 16],
     };
     let region = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let (socket, _poll, waker) = open_socket().unwrap();
+    let Transport {
+        socket,
+        start: _start,
+        waker,
+    } = open_socket(Mode::Local).unwrap();
     socket.connect(region.local_addr().unwrap()).unwrap();
     let mut state = lock(&client.state);
     state.link = Some(Link {
@@ -812,6 +975,7 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         agent,
         name: "Ada Resident".into(),
         region: String::new(),
+        mode: Mode::Local,
     });
     state.session.start_login().unwrap();
     state.session.log_out(Duration::ZERO);
@@ -861,6 +1025,7 @@ fn a_new_login_skips_a_recently_retired_port() {
         },
         name: String::new(),
         region: String::new(),
+        mode: Mode::Local,
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {
@@ -869,4 +1034,11 @@ fn a_new_login_skips_a_recently_retired_port() {
     })
     .unwrap();
     assert_ne!(socket.local_addr().unwrap(), old);
+}
+
+#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+#[test]
+fn chat_reserves_no_udp_port_while_waiting_for_approval() {
+    let transport = open_socket(Mode::Supervised).unwrap();
+    assert_eq!(transport.socket.local_addr().unwrap().port(), 0);
 }

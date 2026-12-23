@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Check the opt-in Linux client using only disposable local fixtures."""
+
+import errno
+import os
+import pty
+import re
+import runpy
+import secrets
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tty
+from contextlib import contextmanager
+from pathlib import Path
+
+login = runpy.run_path("scripts/test-login")
+chat = runpy.run_path("scripts/test-chat")
+HOST = login["HOST"]
+PEER = "33333333-3333-3333-3333-333333333333"
+
+
+class Terminal:
+    def __init__(self, master, process):
+        self.master = master
+        self.process = process
+        self.buffer = b""
+        self.hidden = []
+
+    def expect(self, value=None):
+        deadline = time.monotonic() + 20
+        while value is None or value.encode() not in self.buffer:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.master], [], [], remaining)[0]:
+                raise TimeoutError("Missing terminal response")
+            try:
+                data = os.read(self.master, 4096)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+            if not data:
+                break
+            self.buffer += data
+        if value is not None:
+            before, found, self.buffer = self.buffer.partition(value.encode())
+            assert found, "Unexpected exit"
+        else:
+            before = self.buffer
+        assert all(item.encode() not in before for item in self.hidden)
+        return before
+
+    def line(self, value):
+        os.write(self.master, (value + "\n").encode())
+
+    def start(self, peer, user, password):
+        self.line("REHEARSE CHAT")
+        self.expect("Test peer UUID: ")
+        self.line(peer)
+        self.expect("Test username: ")
+        self.line(user)
+        self.expect("Test password: ")
+        self.hidden.append(password)
+        self.line(password)
+
+    def draft(self, command, text, peer):
+        self.line(f"/{command} {text}")
+        target = f"Direct IM to {peer}" if command == "im" else "PUBLIC Nearby"
+        self.expect(f'{target} "{text}"')
+        preview = self.expect(" to send or cancel to discard: ")
+        return re.search(
+            rb"Type (SEND " + command.upper().encode() + rb" [0-9]{6})$", preview
+        )[1].decode()
+
+    def finish(self):
+        output = self.expect()
+        rc = self.process.wait(10)
+        assert (rc == 0 and b"Logout confirmed." in output) or (
+            rc == 1 and b"Logout unconfirmed." in output
+        )
+        return rc
+
+
+@contextmanager
+def terminal(args, **kwargs):
+    master, slave = pty.openpty()
+    if args[0] == "docker":
+        tty.setraw(slave)
+    process = subprocess.Popen(
+        args,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        preexec_fn=login["terminal"],
+        **kwargs,
+    )
+    os.close(slave)
+    try:
+        yield Terminal(master, process)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        os.close(master)
+
+
+def region_test(region, binary):
+    subprocess.run(["docker", "cp", binary, region + ":/tmp/rehearse"], check=True)
+    password = secrets.token_hex(16)
+    ada, ben = chat["accounts"](region, ("Ada", "Ben"), password)
+    args = ["docker", "exec", "-it", region, "/tmp/rehearse", "--opensim"]
+    with terminal(args) as a, terminal(args) as b:
+        for app, user, me, peer in ((a, "Ada", ada, ben), (b, "Ben", ben, ada)):
+            app.expect("http://127.0.0.1:9000/")
+            app.expect("Type REHEARSE CHAT to continue: ")
+            app.start(peer, user, password)
+            app.expect(f"Your ID {me}")
+            app.expect("Draft> ")
+        for invalid in (
+            "private draft",
+            "/IM secret",
+            "/im",
+            f"/im {ada} wrong",
+            "/nearby ",
+        ):
+            a.line(invalid)
+            a.expect("Not sent.")
+            a.expect("Draft> ")
+        a.draft("im", "discard this", ben)
+        a.line("SEND NEARBY")
+        a.expect("Draft discarded.")
+        a.expect("Draft> ")
+        for sender, recipient, me, peer in ((a, b, ada, ben), (b, a, ben, ada)):
+            for n, (command, label) in enumerate(
+                (("nearby", "Nearby"), ("im", "IM")), 1
+            ):
+                text = f"synthetic {command} 🌊"
+                sender.line(sender.draft(command, text, peer))
+                sender.expect(f"#{n} queued")
+                sender.expect(f"#{n} Region acknowledged. Recipient delivery unknown.")
+                before = recipient.expect(f'[{label} {me}] "{text}"')
+                assert b"discard this" not in before and b"private draft" not in before
+        b.draft("nearby", "unfinished", ada)
+        os.write(b.master, b"\x03")
+        b.finish()
+        removed(region, "Ben", ben)
+        a.line(a.draft("im", "absent", ben))
+        before = a.expect(f"[System {ben}]")
+        assert b"unfinished" not in before
+        a.expect("Unable to send instant message")
+        a.line("/quit")
+        a.finish()
+        removed(region, "Ada", ada)
+    print(
+        "Passed two-way nearby and direct IMs, drafts, offline notice and two removals"
+    )
+
+
+def removed(region, name, uid):
+    for marker in (
+        f"Got a logout request for {name} Resident",
+        f"User {uid} is offline",
+        f"Removing root agent {name} Resident {uid}",
+        f"Remove caps for agent {uid}",
+    ):
+        chat["wait_for_log"](region, marker)
+
+
+def opensim(binary):
+    compose = chat["COMPOSE"]
+    try:
+        subprocess.run(
+            compose + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],
+            check=True,
+        )
+        region = chat["output"](*compose, "ps", "-q", "region")
+        assert (
+            chat["output"](
+                "docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", region
+            )
+            == "none"
+        )
+        region_test(region, binary)
+    finally:
+        subprocess.run(compose + ["down", "--volumes", "--rmi", "local"], check=True)
+
+
+def packet(udp):
+    while True:
+        data, addr = udp.recvfrom(4096)
+        if data[0] & 0x40:
+            return data, addr
+        assert data[6] == 1 or data[6:10] == bytes.fromhex("fffffffb")
+
+
+def activate(udp):
+    for seq, message in enumerate(("ffff0003", "ffff00f9"), 1):
+        data, addr = packet(udp)
+        assert data[6:10] == bytes.fromhex(message)
+        udp.sendto(
+            bytes(4) + bytes([seq]) + bytes.fromhex("00fffffffb01") + data[1:5][::-1],
+            addr,
+        )
+    # AgentMovementComplete and RegionHandshake from the codec samples.
+    udp.sendto(
+        bytes.fromhex(
+            "000000000300ffff00fa"
+            + "11" * 16
+            + "22" * 16
+            + "00" * 36
+            + "05005465737400"
+        ),
+        addr,
+    )
+    udp.sendto(
+        bytes.fromhex(
+            "800000000400ffff000194674523811505c38e6c650001333333333333333333"
+            "33333333333333010002a4410002a03f55555555555555555555555555555555"
+            "0010010101010101010101010101010101010202020202020202020202020202"
+            "0202030303030303030303030303030303030404040404040404040404040404"
+            "0404050505050505050505050505050505050606060606060606060606060606"
+            "0606070707070707070707070707070707070002803f00034000024040000280"
+            "400002a0400002c0400002e04000034144444444444444444444444444444444"
+            "7b0003c801000205456173740001034131000105546573740001016745238102"
+            "0003030003010003"
+        ),
+        addr,
+    )
+    data, source = packet(udp)
+    assert source == addr and data[6:11] == bytes.fromhex("ffff000195")
+    udp.sendto(bytes.fromhex("000000000500fffffffb01") + data[1:5][::-1], addr)
+    return addr
+
+
+def incoming(udp, addr, app):
+    def im(seq, text, sender=0x33, to=0x11, group=False, dialog=0):
+        body = text + b"\0"
+        udp.sendto(
+            bytes(4)
+            + bytes([seq])
+            + bytes.fromhex("00ffff00fe")
+            + bytes([sender]) * 16
+            + bytes(16)
+            + bytes([group])
+            + bytes([to]) * 16
+            + bytes(33)
+            + bytes([dialog])
+            + bytes(20)
+            + b"\x04Ben\0"
+            + len(body).to_bytes(2, "little")
+            + body
+            + bytes(2),
+            addr,
+        )
+
+    im(11, b"unexpected stranger", sender=0x44)
+    im(12, b"unexpected group", group=True)
+    im(13, b"unexpected address", to=0x44)
+    im(14, b"unexpected object", dialog=19)
+    im(15, b"peer\n\x1b[2J")
+    before = app.expect(f'[IM {PEER}] "peer\\n\\u{{1b}}[2J"')
+    assert b"unexpected" not in before
+
+
+def active_session(app, udp, case):
+    addr = activate(udp)
+    app.expect("Draft> ")
+    assert not select.select([udp], [], [], 0.15)[0]
+    incoming(udp, addr, app)
+    app.line("/im discard\nSEND IM")
+    app.expect(" to send or cancel to discard: ")
+    assert not select.select([udp], [], [], 0.15)[0]
+    app.line("SEND IM")
+    app.expect("Draft discarded.")
+    app.expect("Draft> ")
+    phrase = app.draft("im", "pasted", PEER)
+    app.line("\x1b[200~" + phrase + "\x1b[201~")
+    app.expect("Draft discarded.")
+    app.expect("Draft> ")
+    phrase = app.draft("nearby", "public", PEER)
+    if case == "cancel draft":
+        os.write(app.master, b"\x03")
+    else:
+        app.line(phrase)
+        data, source = packet(udp)
+        assert source == addr and b"public" in data
+        if case == "uncertain":
+            udp.sendto(bytes.fromhex("000000000600fffffffd"), addr)
+            app.expect("#1 Unconfirmed. It may have arrived. No automatic resend.")
+            assert app.finish() == 1
+            return
+        app.expect("#1 queued")
+        app.expect("Draft> ")
+        app.line("/quit")
+        if case == "delayed ack":
+            time.sleep(1.3)
+            udp.sendto(bytes.fromhex("000000001600fffffffb01") + data[1:5][::-1], addr)
+            app.expect("#1 Region acknowledged. Recipient delivery unknown.")
+        else:
+            app.expect("#1 Unconfirmed. It may have arrived. No automatic resend.")
+    data, source = packet(udp)
+    agent = bytes([0x11]) * 16 + bytes([0x22]) * 16
+    assert source == addr and data[6:] == bytes.fromhex("ffff00fc") + agent
+    if case == "missing ack":
+        udp.sendto(bytes.fromhex("000000001700ffff00fd") + agent[:16] + bytes(17), addr)
+        udp.sendto(bytes.fromhex("000000001800fffffffd"), addr)
+        assert app.finish() == 1
+    else:
+        udp.sendto(bytes.fromhex("000000001700ffff00fd") + agent + b"\x00", addr)
+        assert app.finish() == 0
+
+
+def challenge(app, server, tls, udp, case):
+    app.start(
+        "11111111-1111-1111-1111-111111111111" if case == "self" else PEER,
+        "Ada",
+        secrets.token_hex(16),
+    )
+    code = "0" + str(secrets.randbelow(100000)).zfill(5)
+    marker = secrets.token_hex(12)
+    app.hidden.append(marker)
+
+    def exchange(response, token):
+        return login["exchange"](
+            server,
+            tls,
+            response,
+            token,
+            redirect=case == "redirect",
+            rehearsal=("Ada", "Resident"),
+        )
+
+    first = dict(login["CHALLENGE"], message=marker)
+    if case == "terms":
+        first["reason"] = "tos"
+    if case == "handoff":
+        first.update(
+            login="indeterminate",
+            next_url=f"https://127.0.0.1:{server.getsockname()[1]}/",
+        )
+    digest = exchange(first, "")
+    app.hidden.append(digest)
+    if case in ("terms", "redirect", "handoff"):
+        return
+    app.expect("Verification code (six digits): ")
+    assert termios.tcgetattr(app.master)[3] & termios.ECHO
+    if case == "cancel code":
+        os.write(app.master, b"\x03")
+        return
+    if case == "bad code":
+        app.line("12345x")
+        return
+    app.line(code)
+    app.expect(code + "\r\n")
+    app.hidden.append(code)
+    response = login["answer"](case, udp, marker, code)
+    if case == "remote":
+        response["sim_ip"] = "192.0.2.1"
+    if case == "late":
+        assert select.select([server], [], [], 10)[0]
+        os.write(app.master, b"\x03")
+    assert exchange(response, code) == digest
+
+
+def attempt(binary, root, tls, server, udp, case):
+    port = str(server.getsockname()[1])
+    with terminal(
+        [binary, "--https", port], env=dict(os.environ, SSL_CERT_FILE=str(root))
+    ) as app:
+        app.expect(f"https://127.0.0.1:{port}/cgi-bin/login.cgi")
+        app.expect("Type REHEARSE CHAT to continue: ")
+        assert not select.select([server], [], [], 0)[0]
+        if case == "decline":
+            app.line("SIGN IN ONCE")
+        elif case == "invalid peer":
+            app.line("REHEARSE CHAT")
+            app.expect("Test peer UUID: ")
+            app.line("00000000-0000-0000-0000-000000000000")
+        else:
+            challenge(app, server, tls, udp, case)
+            if case in ("stalled entry", "interrupt cleanup"):
+                data, addr = packet(udp)
+                assert data[6:10] == bytes.fromhex("ffff0003")
+                while data[6:10] == bytes.fromhex("ffff0003"):
+                    data, source = packet(udp)
+                    assert source == addr
+                assert data[6:10] == bytes.fromhex("ffff00f9")
+                request, source = packet(udp)
+                agent = bytes([0x11]) * 16 + bytes([0x22]) * 16
+                assert (
+                    source == addr and request[6:] == bytes.fromhex("ffff00fc") + agent
+                )
+                if case == "interrupt cleanup":
+                    os.write(app.master, b"\x03")
+                udp.sendto(
+                    bytes.fromhex("000000001700ffff00fd") + agent + bytes(1), addr
+                )
+                out = app.expect()
+                assert b"Draft>" not in out and b"Chat never became active." in out
+                assert b"Logout confirmed." in out and app.process.wait(5) == 1
+                return
+            if case in ("late", "self"):
+                login["immediate_logout"](udp, True)
+                if case == "late":
+                    assert app.finish() == 0
+                else:
+                    app.expect("Logout confirmed.")
+                    app.expect("your own avatar")
+                    assert app.process.wait(5) == 1
+                return
+            if case in ("uncertain", "cancel draft", "delayed ack", "missing ack"):
+                active_session(app, udp, case)
+                return
+        out = app.expect()
+        assert b"Draft>" not in out and b"Verification code" not in out
+        assert app.process.wait(5) == 1
+        assert termios.tcgetattr(app.master)[3] & termios.ECHO
+
+
+def synthetic(binary):
+    for args in (
+        [],
+        ["--https", "0"],
+        ["--https", "example.invalid"],
+        ["--opensim", "extra"],
+        ["--opensim"],
+    ):
+        assert (
+            subprocess.run(
+                [binary, *args], input=b"", capture_output=True, timeout=5
+            ).returncode
+            == 1
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        root, tls = login["certificate"](Path(tmp), HOST)
+        for case in (
+            "decline",
+            "invalid peer",
+            "redirect",
+            "terms",
+            "handoff",
+            "repeat",
+            "remote",
+            "bad code",
+            "cancel code",
+            "late",
+            "stalled entry",
+            "interrupt cleanup",
+            "self",
+            "delayed ack",
+            "missing ack",
+            "cancel draft",
+            "uncertain",
+        ):
+            with (
+                socket.create_server((HOST, 0)) as server,
+                socket.socket(type=socket.SOCK_DGRAM) as udp,
+            ):
+                server.settimeout(10)
+                udp.bind((HOST, 0))
+                udp.settimeout(10)
+                attempt(binary, root, tls, server, udp, case)
+                assert not select.select([server, udp], [], [], 0)[0]
+                print("Passed", case, flush=True)
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
+    binary = chat["executable"](
+        "build", "--bin", "vesper-chat-rehearsal", "--features", "chat-rehearsal"
+    )
+    if sys.argv[1:] == ["--opensim"]:
+        opensim(binary)
+    else:
+        assert not sys.argv[1:]
+        synthetic(binary)
+
+
+if __name__ == "__main__":
+    main()

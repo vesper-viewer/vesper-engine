@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! One supervised Linux sign-in with immediate logout. No chat client is exposed.
+//! Private Linux sign-in. Immediate logout and interactive chat have separate entry points.
 
 mod device;
 
@@ -33,6 +33,14 @@ pub trait Prompts {
 /// No Linux fields or credentials are read before approval. A grant arriving
 /// after cancellation still goes through immediate logout.
 pub fn sign_in_and_out(prompts: &impl Prompts) -> Result<Outcome, &'static str> {
+    check_terminal()?;
+    attempt(&device::Linux, prompts, submit, |grant| {
+        immediate_logout(grant).unwrap_or(false)
+    })
+}
+
+/// Check the terminal and TLS environment without reading device or account data.
+pub fn check_terminal() -> Result<(), &'static str> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()) {
         return Err("An interactive terminal is required.");
     }
@@ -48,23 +56,32 @@ pub fn sign_in_and_out(prompts: &impl Prompts) -> Result<Outcome, &'static str> 
     {
         return Err("Custom TLS settings are unsupported.");
     }
-    attempt(
-        &device::Linux,
-        prompts,
-        |url, body| {
-            // A fresh agent per submission prevents reuse of a stale connection.
-            login::post(&login::agent("https")?, url, body)
-        },
-        |grant| immediate_logout(grant).unwrap_or(false),
-    )
+    Ok(())
+}
+
+fn submit(url: &str, body: String) -> Result<Grant, LoginError> {
+    login::post(&login::agent("https")?, url, body)
 }
 
 fn attempt(
     source: &impl device::Source,
     prompts: &impl Prompts,
-    mut post: impl FnMut(&str, String) -> Result<Grant, LoginError>,
+    post: impl FnMut(&str, String) -> Result<Grant, LoginError>,
     logout: impl FnOnce(Grant) -> bool,
 ) -> Result<Outcome, &'static str> {
+    let (grant, challenged) = authorize(source, prompts, post)?;
+    Ok(if logout(grant) {
+        Outcome::Confirmed { challenged }
+    } else {
+        Outcome::Unconfirmed
+    })
+}
+
+fn authorize(
+    source: &impl device::Source,
+    prompts: &impl Prompts,
+    mut post: impl FnMut(&str, String) -> Result<Grant, LoginError>,
+) -> Result<(Grant, bool), &'static str> {
     if !prompts.confirm() || prompts.cancelled() {
         return Err("Cancelled before sign-in.");
     }
@@ -119,12 +136,13 @@ fn attempt(
             "Login accepted. Unsafe or incomplete simulator grant. No logout sent. Check account status before any further attempt.",
         );
     }
-    Ok(if logout(grant) {
-        Outcome::Confirmed { challenged }
-    } else {
-        Outcome::Unconfirmed
-    })
+    Ok((grant, challenged))
 }
+
+#[cfg(feature = "supervised-chat")]
+mod chat;
+#[cfg(feature = "supervised-chat")]
+pub use chat::{Chat, ChatPrompts};
 
 // Only the authenticated login response may select a simulator. Exclude IANA
 // special-purpose IPv4 networks, multicast and ports outside the simulator range.

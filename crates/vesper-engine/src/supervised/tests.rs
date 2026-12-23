@@ -425,3 +425,113 @@ fn no_logout_reply_never_reports_success_and_the_socket_closes() {
     assert!(!client.join().unwrap().unwrap());
     UdpSocket::bind(from).unwrap();
 }
+
+#[cfg(feature = "supervised-chat")]
+#[test]
+fn a_cancelled_chat_grant_never_opens_a_chat_window() {
+    use crate::{CloseReason, Event, SendError, Uuid};
+    for own_peer in [false, true] {
+        let fixture = Fixture::default();
+        let (mut grant, _) = authorize(&fixture, &fixture, |url, body| {
+            assert_eq!(url, ENDPOINT);
+            assert!(!body.contains("buddy-list"));
+            assert!(body.contains(CHANNEL));
+            fixture.cancelled.set(!own_peer);
+            Ok(accepted())
+        })
+        .unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let std::net::SocketAddr::V4(local) = socket.local_addr().unwrap() else {
+            unreachable!()
+        };
+        grant.simulator = local;
+        let peer = Uuid::from_bytes([if own_peer { 0x11 } else { 0x33 }; 16]);
+        let (chat, events) = Chat::enter(|| Ok(grant), peer, || fixture.cancelled()).unwrap();
+        assert_eq!(chat.send_im("direct"), Err(SendError::NotActive));
+        assert_eq!(chat.send_nearby("public"), Err(SendError::NotActive));
+        let mut buf = [0; 4096];
+        let mut next = || {
+            let (size, src) = socket.recv_from(&mut buf).unwrap();
+            (Packet::decode(&buf[..size]).unwrap().message, src)
+        };
+        assert!(matches!(next().0, Message::UseCircuitCode { .. }));
+        assert!(matches!(next().0, Message::CompleteAgentMovement { .. }));
+        let (Message::LogoutRequest { agent }, src) = next() else {
+            panic!("missing logout")
+        };
+        socket
+            .send_to(
+                &Packet::new(
+                    1,
+                    Message::LogoutReply {
+                        agent,
+                        inventory: vec![],
+                    },
+                )
+                .encode()
+                .unwrap(),
+                src,
+            )
+            .unwrap();
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Event::Closed(CloseReason::LoggedOut)
+        );
+    }
+}
+
+#[cfg(feature = "supervised-chat")]
+#[test]
+fn transport_failure_precedes_the_authorization_request() {
+    use rustix::process::{Resource, getrlimit, getuid, setrlimit};
+    if std::env::var_os("VESPER_TEST_LOW_FDS").is_none() {
+        let child = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 24 && exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env("VESPER_TEST_LOW_FDS", "1")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
+        return;
+    }
+    let files: Vec<_> = (0..24)
+        .map_while(|_| std::fs::File::open("/dev/null").ok())
+        .collect();
+    assert!(files.len() < 24);
+    assert_no_authorization();
+    drop(files);
+
+    // Linux exempts root from RLIMIT_NPROC.
+    if !getuid().is_root() {
+        let mut limit = getrlimit(Resource::Nproc);
+        limit.current = Some(0);
+        setrlimit(Resource::Nproc, limit).unwrap();
+        assert_no_authorization();
+    }
+}
+
+#[cfg(feature = "supervised-chat")]
+fn assert_no_authorization() {
+    let fixture = Fixture::default();
+    let peer = crate::Uuid::from_bytes([0x33; 16]);
+    let authorize_chat = || {
+        let (mut grant, _) = authorize(&fixture, &fixture, |_, _| Ok(accepted()))?;
+        grant.simulator = "127.0.0.1:9000".parse().unwrap();
+        Ok::<_, &'static str>(grant)
+    };
+    let result = Chat::enter(authorize_chat, peer, || false);
+    assert!(result.is_err());
+    assert_eq!(
+        fixture.names.get(),
+        0,
+        "should not ask for credentials if transport preparation fails"
+    );
+}

@@ -17,6 +17,7 @@ struct Limits {
     start_active: bool,
     logins: u8,
     viewer_chats: usize,
+    chat_check: bool,
     region_chats: usize,
     region_resends: usize,
     log_out_of_first_login: bool,
@@ -96,6 +97,7 @@ struct CurrentLogin {
     acknowledged: BTreeMap<SendId, u8>,
     unconfirmed: BTreeMap<SendId, u8>,
     sends: BTreeSet<SendId>,
+    chat_packets: usize,
     region_chats: BTreeSet<u32>,
     chats_arrived: BTreeSet<u32>,
     chats_shown: usize,
@@ -118,6 +120,7 @@ impl World {
             self.seen.sent_while_offline |= !was_online;
             match Packet::decode(&datagram).unwrap().message {
                 Message::StartPingCheck { .. } => continue,
+                Message::ChatFromViewer { .. } => self.seen.chat_packets += 1,
                 Message::CompleteAgentMovement { .. } => self.seen.movement_sent = true,
                 Message::LogoutRequest { .. } => {
                     self.seen.logout_sent_at.get_or_insert(self.now);
@@ -286,8 +289,12 @@ impl Model for Limits {
             Action::LoginSucceeds => {
                 world.seen.login = Login::Online;
                 let pass = pass(world.logins);
-                world.seen.login_result_refused =
-                    world.viewer.login_succeeded(pass, world.now).is_err();
+                world.seen.login_result_refused = if self.chat_check {
+                    world.viewer.login_succeeded_with_cleanup(pass, world.now)
+                } else {
+                    world.viewer.login_succeeded(pass, world.now)
+                }
+                .is_err();
             }
             Action::LoginFails => {
                 world.seen.login_result_refused = world.viewer.login_failed().is_err();
@@ -300,10 +307,12 @@ impl Model for Limits {
             }
             Action::ViewerChats => {
                 let chat = chat_out(world.logins, "ha");
-                world
-                    .seen
-                    .sends
-                    .insert(world.viewer.send(chat, world.now).ok()?);
+                let id = if self.chat_check {
+                    world.viewer.send_once(chat, world.now)
+                } else {
+                    world.viewer.send(chat, world.now)
+                };
+                world.seen.sends.insert(id.ok()?);
             }
             Action::RegionChats => {
                 let datagram = world.region.send(chat_in("ha"));
@@ -393,6 +402,7 @@ impl Model for Limits {
                 w.seen.active
                     || !(w.seen.greeted && w.seen.moved)
                     || w.seen.log_out_at.is_some()
+                    || w.seen.logout_sent_at.is_some()
                     || w.seen.login != Login::Online
             }),
             Property::always(
@@ -461,6 +471,41 @@ impl Model for Limits {
                 },
             ),
         ];
+        if self.chat_check {
+            properties.push(Property::always(
+                "one datagram per accepted single send",
+                |_, w: &World| w.seen.chat_packets == w.seen.sends.len(),
+            ));
+        }
+        if self.chat_check && !self.start_active {
+            properties.extend([
+                Property::always(
+                    "a failed chat entry requests logout before closing",
+                    |_, w: &World| {
+                        w.seen.active || w.seen.closed.is_none() || w.seen.logout_sent_at.is_some()
+                    },
+                ),
+                Property::always(
+                    "automatic logout preserves the entry failure",
+                    |_, w: &World| w.viewer.entry_failed() == w.seen.logout_sent_at.is_some(),
+                ),
+                Property::always(
+                    "late entry replies cannot activate chat after automatic logout",
+                    |_, w: &World| w.seen.logout_sent_at.is_none() || !w.seen.active,
+                ),
+                Property::sometimes(
+                    "a region can confirm cleanup without chat becoming active",
+                    |_, w: &World| !w.seen.active && w.seen.closed == Some(CloseReason::LoggedOut),
+                ),
+                Property::sometimes(
+                    "an unanswered entry and logout finish within nine seconds",
+                    |_, w: &World| {
+                        w.region.agent.is_none()
+                            && w.seen.closed == Some(CloseReason::LogoutUnconfirmed)
+                    },
+                ),
+            ]);
+        }
         if self.viewer_chats > 0 {
             properties.extend([
                 Property::sometimes(
@@ -529,6 +574,7 @@ fn sends_survive_loss_repeats_and_reordering() {
         Limits {
             start_active: true,
             logins: 1,
+            chat_check: false,
             viewer_chats: 2,
             region_chats: 0,
             region_resends: 0,
@@ -547,6 +593,7 @@ fn incoming_chat_survives_loss_repeats_and_reordering() {
         Limits {
             start_active: true,
             logins: 1,
+            chat_check: false,
             viewer_chats: 0,
             region_chats: 2,
             region_resends: 2,
@@ -565,6 +612,7 @@ fn logout_settles_sends_first() {
         Limits {
             start_active: true,
             logins: 1,
+            chat_check: false,
             viewer_chats: 1,
             region_chats: 1,
             region_resends: 0,
@@ -583,6 +631,7 @@ fn logins_never_overlap() {
         Limits {
             start_active: false,
             logins: 2,
+            chat_check: false,
             viewer_chats: 0,
             region_chats: 0,
             region_resends: 0,
@@ -590,6 +639,44 @@ fn logins_never_overlap() {
             region_closes: false,
             max_deliveries: 1,
             until: Duration::from_secs(5),
+        },
+    );
+}
+
+#[test]
+fn single_send_settles_without_retransmission() {
+    check(
+        "single send",
+        Limits {
+            start_active: true,
+            logins: 1,
+            viewer_chats: 1,
+            chat_check: true,
+            region_chats: 0,
+            region_resends: 0,
+            log_out_of_first_login: true,
+            region_closes: true,
+            max_deliveries: 2,
+            until: Duration::from_secs(10),
+        },
+    );
+}
+
+#[test]
+fn failed_chat_entry_keeps_the_grant_until_logout() {
+    check(
+        "chat entry",
+        Limits {
+            start_active: false,
+            logins: 1,
+            viewer_chats: 0,
+            chat_check: true,
+            region_chats: 0,
+            region_resends: 0,
+            log_out_of_first_login: false,
+            region_closes: false,
+            max_deliveries: 1,
+            until: Duration::from_secs(9),
         },
     );
 }
