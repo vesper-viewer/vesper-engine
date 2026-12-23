@@ -22,7 +22,7 @@ cargo build --locked
 scripts/check
 ```
 
-The check runs rustfmt, Clippy and dependency license checks. GitHub Actions also runs `cargo test --workspace --all-features --locked` on Linux and macOS. See [CONTRIBUTING.md](CONTRIBUTING.md) for sign-off instructions.
+The check runs rustfmt, Clippy and dependency license checks. GitHub Actions runs the same check and `cargo test --workspace --all-features --locked` on Linux. See [CONTRIBUTING.md](CONTRIBUTING.md) for sign-off instructions.
 
 ## License
 

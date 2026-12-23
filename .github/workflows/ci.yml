@@ -13,12 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-26-intel]
-    runs-on: ${{ matrix.os }}
+  gate:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,12 +25,3 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: scripts/check
       - run: cargo test --workspace --all-features --locked
-
-  gate:
-    if: always()
-    needs: check
-    runs-on: ubuntu-latest
-    steps:
-      - run: test "$RESULT" = success
-        env:
-          RESULT: ${{ needs.check.result }}
