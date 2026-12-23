@@ -27,3 +27,6 @@ workspace = true
 ctrlc = { version = "3", features = ["termination"] }
 rpassword = "7"
 vesper-engine = { path = "../vesper-engine" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", features = ["term", "poll"] }

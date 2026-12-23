@@ -65,7 +65,7 @@ def terminal():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def receive(master, until=None):
+def receive(master, until=None, *, visible=False):
     deadline = time.monotonic() + WAIT
     data = b""
     while until is None or until not in data:
@@ -82,9 +82,9 @@ def receive(master, until=None):
         data += chunk
     if until is not None:
         assert until in data
-        while termios.tcgetattr(master)[3] & termios.ECHO:
+        while bool(termios.tcgetattr(master)[3] & termios.ECHO) != visible:
             if time.monotonic() >= deadline:
-                raise TimeoutError("terminal echo still enabled at prompt")
+                raise TimeoutError("wrong terminal echo at prompt")
             time.sleep(0.001)
     return data
 
@@ -281,11 +281,20 @@ def rehearse_login(master, server, tls, udp, case, hidden):
     password = secrets.token_hex(16)
     code = "0" + str(secrets.randbelow(100000)).zfill(5)
     marker = secrets.token_hex(12)
-    hidden.extend([first, password, code, marker])
-    output = receive(master, b"Test username: ")
+    hidden.extend([password, marker])
+    output = receive(master, b"Test username: ", visible=True)
+    assert output.count(b"REHEARSE\r\n") == 1
+    if case == "cancel name":
+        os.write(master, b"\x03")
+        return output
     name = first + ".Example" if last == "Example" else first
     os.write(master, name.encode() + b"\n")
     output += receive(master, b"Test password: ")
+    assert output.count(name.encode() + b"\r\n") == 1
+    if case == "cancel password":
+        os.write(master, password.encode())
+        os.write(master, b"\x03")
+        return output
     os.write(master, password.encode() + b"\n")
     response = dict(CHALLENGE, message=marker)
     if case == "unchallenged":
@@ -308,11 +317,12 @@ def rehearse_login(master, server, tls, udp, case, hidden):
         return output
     if case in ("terms", "handoff", "redirect"):
         return output
-    output += receive(master, b"Verification code (six digits): ")
-    if case == "cancel":
-        os.write(master, b"\x03")
+    output += receive(master, b"Verification code (six digits): ", visible=True)
+    if case in ("cancel", "empty code"):
+        os.write(master, b"\x03" if case == "cancel" else b"\n")
         return output
     os.write(master, code.encode() + b"\n")
+    output += receive(master, code.encode() + b"\r\n", visible=True)
     response = answer(case, udp, marker, code)
     response["first_name"] = marker
     if case == "notice":
@@ -322,6 +332,8 @@ def rehearse_login(master, server, tls, udp, case, hidden):
     assert exchange(server, tls, response, code, rehearsal=(first, last)) == digest
     if case in ("success", "closed"):
         immediate_logout(udp, case == "success")
+    output += receive(master)
+    assert output.count(code.encode() + b"\r\n") == 1
     return output
 
 
@@ -353,7 +365,7 @@ def rehearse(binary, root, tls, case, expected):
         )
         os.close(slave)
         try:
-            output = receive(master, b"Type REHEARSE to continue: ")
+            output = receive(master, b"Type REHEARSE to continue: ", visible=True)
             assert IDENTITY.encode() in output
             assert not select.select([server], [], [], 0)[0]
             os.write(master, b"no\n" if case == "decline" else b"REHEARSE\n")
@@ -362,6 +374,7 @@ def rehearse(binary, root, tls, case, expected):
             output += receive(master)
             assert proc.wait(WAIT) == (0 if case in ("success", "unchallenged") else 1)
             assert expected in output, case
+            assert termios.tcgetattr(master)[3] & termios.ECHO
             assert not any(value.encode() in output for value in hidden)
             assert b"You are" not in output and b"/im" not in output
             assert not select.select([server, udp], [], [], 0)[0]
@@ -413,6 +426,9 @@ def main():
         for case, expected in {
             "pipe": b"interactive terminal",
             "decline": b"login canceled",
+            "cancel name": b"login canceled",
+            "cancel password": b"login canceled",
+            "empty code": b"login canceled",
             "terms": b"review the terms",
             "notice": b"review the required notice",
             "handoff": b"login handoff blocked",

@@ -2,6 +2,10 @@
 //! One interactive Linux login followed immediately by logout.
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
+#[path = "../prompt.rs"]
+mod prompt;
+
 #[cfg(not(target_os = "linux"))]
 fn main() -> ExitCode {
     eprintln!("This private sign-in check requires Linux.");
@@ -20,9 +24,10 @@ fn main() -> ExitCode {
         eprintln!("Cannot handle cancellation. Nothing sent.");
         return ExitCode::FAILURE;
     }
+    let cancelled = || CANCELLED.load(Ordering::SeqCst);
     let tty = terminal::Terminal {
-        cancelled: || CANCELLED.load(Ordering::SeqCst),
-        read: |label: &str| rpassword::prompt_password(label).ok(),
+        cancelled,
+        read: |field: prompt::Field| field.read(cancelled).ok(),
     };
     let result = vesper_engine::supervised::sign_in_and_out(&tty).and_then(terminal::report);
     match result {
@@ -39,6 +44,7 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 mod terminal {
+    use crate::prompt::Field;
     use std::io::{self, Write};
     use vesper_engine::{
         Credentials, LoginError, VIEWER_VERSION,
@@ -50,18 +56,18 @@ mod terminal {
         pub cancelled: C,
     }
 
-    impl<R: Fn(&str) -> Option<String>, C: Fn() -> bool> Terminal<R, C> {
-        fn hidden(&self, label: &str) -> Result<String, LoginError> {
+    impl<R: Fn(Field) -> Option<String>, C: Fn() -> bool> Terminal<R, C> {
+        fn input(&self, field: Field) -> Result<String, LoginError> {
             if self.cancelled() {
                 return Err(LoginError::Cancelled);
             }
-            (self.read)(label)
+            (self.read)(field)
                 .filter(|s| !s.is_empty())
                 .ok_or(LoginError::Cancelled)
         }
     }
 
-    impl<R: Fn(&str) -> Option<String>, C: Fn() -> bool> Prompts for Terminal<R, C> {
+    impl<R: Fn(Field) -> Option<String>, C: Fn() -> bool> Prompts for Terminal<R, C> {
         fn cancelled(&self) -> bool {
             (self.cancelled)()
         }
@@ -77,15 +83,15 @@ mod terminal {
                  Continue only if you have approval and agree to the applicable terms.\n\
                  https://lindenlab.com/tos\nhttps://lindenlab.com/legal/second-life-terms-and-conditions\n\
                  https://go.secondlife.com/corporate/third-party-viewers\n\
-                 All inputs hidden. Empty input cancels. Do not retry an uncertain result."
+                 Only the password is hidden. Empty input cancels. Do not retry an uncertain result."
             ).is_err() { return false; }
-            self.hidden("Type SIGN IN ONCE to continue: ")
+            self.input(Field::Confirmation("Type SIGN IN ONCE to continue: "))
                 .as_deref()
                 .is_ok_and(|s| s == "SIGN IN ONCE")
         }
 
         fn credentials(&self) -> Result<Credentials, LoginError> {
-            let name = self.hidden("Username (single name or first.last): ")?;
+            let name = self.input(Field::Username("Username (single name or first.last): "))?;
             let (first, last) = name.split_once(['.', ' ']).unwrap_or((&name, "Resident"));
             if first.is_empty()
                 || last.is_empty()
@@ -97,12 +103,12 @@ mod terminal {
             Ok(Credentials {
                 first_name: first.into(),
                 last_name: last.into(),
-                password: self.hidden("Password: ")?,
+                password: self.input(Field::Password("Password: "))?,
             })
         }
 
         fn code(&self) -> Result<String, LoginError> {
-            self.hidden("Verification code (six digits): ")
+            self.input(Field::Code)
         }
     }
 
@@ -124,15 +130,20 @@ mod terminal {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::terminal::{Terminal, report};
+    use crate::prompt::Field;
     use std::cell::RefCell;
     use vesper_engine::supervised::{Outcome, Prompts};
 
     #[test]
-    fn explicit_confirmation_then_hidden_name_password_and_optional_code() {
+    fn only_the_password_uses_the_hidden_field() {
         let answers =
             RefCell::new(["SIGN IN ONCE", "Test.Example", "synthetic", "012345"].into_iter());
         let terminal = Terminal {
-            read: |_: &str| answers.borrow_mut().next().map(String::from),
+            read: |field: Field| {
+                let answer = answers.borrow_mut().next()?;
+                assert_eq!(matches!(field, Field::Password(_)), answer == "synthetic");
+                Some(answer.to_owned())
+            },
             cancelled: || false,
         };
         assert!(terminal.confirm());
@@ -160,17 +171,17 @@ mod tests {
     #[test]
     fn decline_empty_input_and_cancellation_stop_the_prompts() {
         let declined = Terminal {
-            read: |_: &str| Some("yes".into()),
+            read: |_: Field| Some("yes".into()),
             cancelled: || false,
         };
         assert!(!declined.confirm());
         let empty = Terminal {
-            read: |_: &str| Some(String::new()),
+            read: |_: Field| Some(String::new()),
             cancelled: || false,
         };
         assert!(empty.credentials().is_err() && empty.code().is_err());
         let cancelled = Terminal {
-            read: |_: &str| -> Option<String> { panic!("unexpected read") },
+            read: |_: Field| -> Option<String> { panic!("unexpected read") },
             cancelled: || true,
         };
         assert!(cancelled.credentials().is_err() && cancelled.code().is_err());

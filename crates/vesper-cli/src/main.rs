@@ -2,6 +2,8 @@
 //! A terminal chat client for one avatar.
 
 #[cfg(target_os = "linux")]
+mod prompt;
+#[cfg(target_os = "linux")]
 mod rehearsal;
 
 use std::{

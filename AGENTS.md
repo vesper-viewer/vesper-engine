@@ -18,6 +18,12 @@ A change is done when the [verification steps](.agents/skills/verify-engine/SKIL
 
 Add agreed terms to [GLOSSARY.md](GLOSSARY.md).
 
+## Terminal input checks
+
+| Behavior | Enforced by |
+| --- | --- |
+| In the Linux sign-in check and rehearsal, hide only the password. Restore terminal settings on cancellation. | Shared `Field` reader, `scripts/test-login` and `scripts/test-sign-in` |
+
 ## Rules that no lint, type or test can hold
 
 Keep message formats and connection rules in `vesper-proto`, independent of network and rendering code.

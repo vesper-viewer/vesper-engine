@@ -17,7 +17,7 @@ def controlling_terminal():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def decline(binary, custom_tls):
+def decline(binary, custom_tls=False, cancel=False):
     env = {"PATH": "/usr/bin:/bin"}
     if custom_tls:
         env["SSL_CERT_FILE"] = "/nonexistent"
@@ -53,12 +53,11 @@ def decline(binary, custom_tls):
                 b"disk UUID",
                 b"immediate logout",
                 b"terms",
+                b"Only the password is hidden",
             ):
                 assert notice in data
-            while termios.tcgetattr(master)[3] & termios.ECHO:
-                assert time.monotonic() < deadline
-                time.sleep(0.001)
-            os.write(master, b"decline\n")
+            assert termios.tcgetattr(master)[3] & termios.ECHO
+            os.write(master, b"\x03" if cancel else b"decline\n")
         assert proc.wait(timeout=5) == 1
         while select.select([master], [], [], 0)[0]:
             try:
@@ -69,7 +68,10 @@ def decline(binary, custom_tls):
                 break
             data += chunk
         if not custom_tls:
-            assert b"Cancelled before sign-in." in data and b"decline" not in data
+            assert b"Cancelled before sign-in." in data
+            assert termios.tcgetattr(master)[3] & termios.ECHO
+            if not cancel:
+                assert data.count(b"decline\r\n") == 1
         assert b"Username (" not in data and b"Password: " not in data
     finally:
         if proc.poll() is None:
@@ -89,10 +91,11 @@ def main(binary):
             [binary, *extra], input=b"", capture_output=True, timeout=5
         )
         assert proc.returncode == 1 and expected in proc.stderr
-    decline(binary, True)
-    decline(binary, False)
+    decline(binary, custom_tls=True)
+    decline(binary)
+    decline(binary, cancel=True)
     print(
-        "PASS arguments, pipes, TLS overrides, disclosure, hidden confirmation and decline"
+        "PASS arguments, pipes, TLS overrides, disclosure, visible confirmation, decline and Ctrl-C"
     )
 
 
