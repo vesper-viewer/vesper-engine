@@ -1,0 +1,22 @@
+FROM mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5 AS build
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
+
+WORKDIR /opensim
+ADD --checksum=sha256:ff6262cbdb9defaac2946645c6573a3f0ccbae20b5de52ddcf21c2b00d7982f7 \
+    https://codeload.github.com/opensim/opensim/tar.gz/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d source.tar.gz
+RUN --network=none tar -xzf source.tar.gz --strip-components=1 \
+    && sh runprebuild.sh && dotnet build -c Release OpenSim.sln \
+    && cp bin/OpenSim.ini.example bin/OpenSim.ini \
+    && cp bin/config-include/StandaloneCommon.ini.example bin/config-include/StandaloneCommon.ini \
+    && cp LICENSE.txt CONTRIBUTORS.txt bin/
+
+FROM mcr.microsoft.com/dotnet/runtime:8.0-bookworm-slim@sha256:21b0f8ba67bef2f121781d17a8e21956aeaa2d8da8e4b5db0da1ea8f91e2b6a1
+RUN apt-get update && apt-get install -y --no-install-recommends curl libgdiplus libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build --chown=app:app /opensim/bin /opensim/bin
+
+WORKDIR /opensim/bin
+COPY Estate.ini Estates/
+COPY Region.ini Regions/
+USER app
+CMD ["dotnet", "OpenSim.dll", "-console=basic"]
