@@ -1,0 +1,12 @@
+services:
+  region:
+    build: .
+    network_mode: none
+    stdin_open: true
+    healthcheck:
+      test: >-
+        grep -Fq 'Region "Welcome Area" is ready: "server_startup,0,' OpenSim.log &&
+        grep -q " 00000000:2328 " /proc/net/udp &&
+        [ "$$(curl -fsS http://127.0.0.1:9000/simstatus)" = OK ]
+      interval: 2s
+      start_period: 30s

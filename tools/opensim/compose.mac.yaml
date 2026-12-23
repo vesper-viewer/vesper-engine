@@ -1,0 +1,13 @@
+services:
+  region:
+    network_mode: !reset null
+    ports:
+      - "127.0.0.1:9000:9000/tcp"
+      - "127.0.0.1:9000:9000/udp"
+    dns: 127.0.0.1
+
+networks:
+  default:
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
