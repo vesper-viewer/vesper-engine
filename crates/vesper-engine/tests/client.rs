@@ -549,3 +549,20 @@ fn http_never_prompts_or_follows_a_challenge() {
         }
     });
 }
+
+#[test]
+fn cancellation_after_password_stops_rehearsal_before_connecting() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let result = vesper_engine::rehearse_login(
+        server.local_addr().unwrap().port().try_into().unwrap(),
+        credentials(),
+        || true,
+        || panic!("unexpected prompt"),
+    );
+    assert!(matches!(result, Err(LoginError::Cancelled)));
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

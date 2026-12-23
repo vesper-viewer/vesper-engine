@@ -2,7 +2,7 @@
 use std::{collections::HashMap, net::SocketAddrV4};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use uuid::Uuid;
-use vesper_proto::{AgentData, SessionPass};
+use vesper_proto::{AgentData, CloseReason, SessionPass};
 
 /// Identity for local test logins only. The supervised binary uses a separate channel.
 pub const VIEWER_CHANNEL: &str = "Vesper Offline Test";
@@ -64,50 +64,70 @@ pub(crate) struct Grant {
     pub simulator: SocketAddrV4,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Target<'a> {
-    Chat(&'a str),
-    Rehearsal(std::num::NonZeroU16),
-}
-
 pub(crate) fn request(
-    target: Target<'_>,
+    url: &str,
     credentials: &Credentials,
     prompt: impl FnOnce() -> Result<String, LoginError>,
 ) -> Result<Grant, LoginError> {
-    let (scheme, endpoint) = match target {
-        Target::Chat(url) => {
-            let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
-            let address = host
-                .trim_end_matches('/')
-                .parse::<SocketAddrV4>()
-                .ok()
-                .filter(|address| address.ip().is_loopback())
-                .ok_or(LoginError::LocalOnly)?;
-            (scheme, format!("{scheme}://{address}/"))
-        }
-        Target::Rehearsal(port) => (
-            "https",
-            format!("https://127.0.0.1:{port}/cgi-bin/login.cgi"),
-        ),
-    };
+    let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
+    let address = host
+        .trim_end_matches('/')
+        .parse::<SocketAddrV4>()
+        .ok()
+        .filter(|address| address.ip().is_loopback())
+        .ok_or(LoginError::LocalOnly)?;
+    let endpoint = format!("{scheme}://{address}/");
     let agent = agent(scheme)?;
-    let extra = if matches!(target, Target::Rehearsal(_)) {
-        linux_fixture()
-    } else {
-        String::new()
-    };
     let grant = authenticate(scheme, prompt, |token| {
-        let body = request_body(credentials, token, VIEWER_CHANNEL, &extra);
+        let body = request_body(credentials, token, VIEWER_CHANNEL, "");
         post(&agent, &endpoint, body)
     })?;
-    if !grant.simulator.ip().is_loopback()
-        || (matches!(target, Target::Rehearsal(_))
-            && *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST)
-    {
+    if !grant.simulator.ip().is_loopback() {
         return Err(LoginError::LocalOnly);
     }
     Ok(grant)
+}
+
+/// Rehearse one login on a disposable HTTPS server at 127.0.0.1 using
+/// synthetic credentials and device fields. Each invocation owns its session
+/// and returns its own logout result. A late grant still triggers logout.
+pub fn rehearse_login(
+    port: std::num::NonZeroU16,
+    credentials: Credentials,
+    cancelled: impl Fn() -> bool,
+    prompt: impl FnOnce() -> Result<String, LoginError>,
+) -> Result<CloseReason, LoginError> {
+    let agent = agent("https")?;
+    let endpoint = format!("https://127.0.0.1:{port}/cgi-bin/login.cgi");
+    let extra = linux_fixture();
+    let check = || {
+        if cancelled() {
+            Err(LoginError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    let grant = authenticate(
+        "https",
+        || {
+            check()?;
+            prompt()
+        },
+        |token| {
+            let body = request_body(&credentials, token, VIEWER_CHANNEL, &extra);
+            check()?;
+            post(&agent, &endpoint, body)
+        },
+    )?;
+    drop(credentials);
+    if *grant.simulator.ip() != std::net::Ipv4Addr::LOCALHOST {
+        return Err(LoginError::LocalOnly);
+    }
+    Ok(if crate::logout::immediate_logout(grant).unwrap_or(false) {
+        CloseReason::LoggedOut
+    } else {
+        CloseReason::LogoutUnconfirmed
+    })
 }
 
 pub(crate) fn agent(scheme: &str) -> Result<ureq::Agent, LoginError> {

@@ -10,6 +10,7 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 mod client;
 mod clock;
 mod login;
+mod logout;
 
 #[cfg(all(feature = "supervised-login", target_os = "linux"))]
 pub mod supervised;
@@ -17,6 +18,6 @@ pub mod supervised;
 pub use client::{
     Client, Conversation, Event, Person, Profile, ProfileError, SendError, Speaker, SpeakerKind,
 };
-pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION};
+pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehearse_login};
 pub use uuid::Uuid;
 pub use vesper_proto::{CloseReason, SendId};

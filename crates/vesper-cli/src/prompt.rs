@@ -11,9 +11,8 @@ use std::{
 };
 use vesper_engine::LoginError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
-    Confirmation(&'static str),
+    Confirmation(String),
     Username(&'static str),
     Password(&'static str),
     Code,
@@ -43,8 +42,9 @@ impl Field {
         // Set echo before showing the label. Discard typeahead across fields.
         tcsetattr(&tty, TCSAFLUSH, &mode)?;
         let result = (|| {
-            let label = match self {
-                Self::Confirmation(s) | Self::Username(s) | Self::Password(s) => s,
+            let label = match &self {
+                Self::Confirmation(s) => s.as_str(),
+                Self::Username(s) | Self::Password(s) => *s,
                 Self::Code => "Verification code (six digits): ",
             };
             tty.write_all(label.as_bytes())?;

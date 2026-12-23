@@ -26,7 +26,7 @@ Enter the password at the prompt. Piped input uses the first line for the passwo
 
 Run `scripts/test-login` on Linux with Python 3.10 or later and the OpenSSL command line. It generates a disposable HTTPS server, test inputs and a certificate trusted only by the test client. No account or grid is needed. See [login verification](.agents/skills/verify-engine/features/login.md) for the checks and protocol references.
 
-On Linux, the script also drives `vesper --rehearse-login <HTTPS port>` in a private terminal. This command is for the synthetic server only. The terminal shows confirmation, test username and code as you type. Only the password is hidden. A grant triggers immediate logout without chat. Only a matching logout reply gives a successful exit. A terms prompt, required notice or handoff stops the attempt. Never enter real credentials in the rehearsal.
+On Linux, the script also drives `vesper --rehearse-login <HTTPS port>` in a private terminal. This command is for the synthetic server only. The terminal shows confirmation, test username and code as you type. The engine’s `rehearse_login` function returns a separate logout result for each call. Only the password is hidden. A grant triggers immediate logout without chat. Only a matching logout reply gives a successful exit. A terms prompt, required notice or handoff stops the attempt. Never enter real credentials in the rehearsal.
 
 The local channel is `Vesper Offline Test`. Run `vesper --version` to see the channel and four-part version. These identify the fixture only. The default build has no remote login endpoint.
 
@@ -34,7 +34,7 @@ The local channel is `Vesper Offline Test`. Run `vesper --version` to see the ch
 
 The separate `vesper-sign-in` binary requires the nondefault `supervised-login` feature. It is intended for a single authorized, interactive sign-in and immediate sign-out. **This is a real service connection.** Use [offline verification](.agents/skills/verify-engine/features/login.md) for development. Never enter real credentials in a script, agent session, shared log or rehearsal.
 
-Before it reads device identifiers or asks for credentials, the terminal displays the destination and data and asks for explicit confirmation. Use a private, unrecorded terminal. Confirmation, username and verification code are visible as you type. Only the password is hidden. Empty input or Ctrl-C cancels the prompt. The client accepts no arguments. It sends no chat, follows no redirects, saves no login and accepts no terms on the user's behalf. A challenge allows one code submission. Only a matching simulator reply confirms logout. An uncertain result requires checking account status before any further attempt.
+Before it reads device identifiers or asks for credentials, the client shows the destination and data on the same terminal that reads the confirmation. Use a private, unrecorded terminal. Confirmation, username and verification code are visible as you type. Only the password is hidden. Empty input or Ctrl-C cancels the prompt. The client accepts no arguments. It sends no chat, follows no redirects, saves no login and accepts no terms on the user's behalf. A challenge allows one code submission. Only a matching simulator reply confirms logout. An uncertain result requires checking account status before any further attempt.
 
 ## Use the engine
 

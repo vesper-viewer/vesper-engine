@@ -45,7 +45,6 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 mod terminal {
     use crate::prompt::Field;
-    use std::io::{self, Write};
     use vesper_engine::{
         Credentials, LoginError, VIEWER_VERSION,
         supervised::{CHANNEL, ENDPOINT, Outcome, Prompts},
@@ -73,7 +72,7 @@ mod terminal {
         }
 
         fn confirm(&self) -> bool {
-            if writeln!(io::stderr(),
+            self.input(Field::Confirmation(format!(
                 "{CHANNEL} {VIEWER_VERSION} (private test)\n\
                  One real Second Life sign-in at {ENDPOINT}\n\
                  Sends your account name, password digest, a code if requested, viewer and Linux versions,\n\
@@ -83,9 +82,9 @@ mod terminal {
                  Continue only if you have approval and agree to the applicable terms.\n\
                  https://lindenlab.com/tos\nhttps://lindenlab.com/legal/second-life-terms-and-conditions\n\
                  https://go.secondlife.com/corporate/third-party-viewers\n\
-                 Only the password is hidden. Empty input cancels. Do not retry an uncertain result."
-            ).is_err() { return false; }
-            self.input(Field::Confirmation("Type SIGN IN ONCE to continue: "))
+                 Only the password is hidden. Empty input cancels. Do not retry an uncertain result.\n\
+                 Type SIGN IN ONCE to continue: "
+            )))
                 .as_deref()
                 .is_ok_and(|s| s == "SIGN IN ONCE")
         }

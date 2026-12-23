@@ -4,13 +4,10 @@ use std::{
     io::{self, IsTerminal, Write},
     num::NonZeroU16,
     process::ExitCode,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
 };
 use vesper_engine::{
-    Client, CloseReason, Credentials, Event, LoginError, VIEWER_CHANNEL, VIEWER_VERSION,
+    CloseReason, Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehearse_login,
 };
 
 pub(super) fn run(port: NonZeroU16) -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -19,22 +16,16 @@ pub(super) fn run(port: NonZeroU16) -> Result<ExitCode, Box<dyn std::error::Erro
     }
     static CANCELLED: AtomicBool = AtomicBool::new(false);
     let cancelled = || CANCELLED.load(Ordering::SeqCst);
-    let (client, events) = Client::new();
-    let client = Arc::new(client);
-    let on_signal = Arc::clone(&client);
-    ctrlc::set_handler(move || {
-        CANCELLED.store(true, Ordering::SeqCst);
-        on_signal.log_out();
-    })?;
-    writeln!(
-        io::stderr(),
+    ctrlc::set_handler(|| CANCELLED.store(true, Ordering::SeqCst))?;
+    let confirmation = Field::Confirmation(format!(
         "{VIEWER_CHANNEL} {VIEWER_VERSION}\n\
          Offline rehearsal at https://127.0.0.1:{port}/cgi-bin/login.cgi\n\
          Use disposable test data only. Never enter a real account or code.\n\
          Only the password is hidden. Empty input cancels.\n\
-         This signs out immediately. No chat or terms acceptance."
-    )?;
-    if Field::Confirmation("Type REHEARSE to continue: ").read(cancelled)? != "REHEARSE" {
+         This signs out immediately. No chat or terms acceptance.\n\
+         Type REHEARSE to continue: "
+    ));
+    if confirmation.read(cancelled)? != "REHEARSE" {
         return Err(LoginError::Cancelled.into());
     }
     let name = Field::Username("Test username: ").read(cancelled)?;
@@ -54,7 +45,7 @@ pub(super) fn run(port: NonZeroU16) -> Result<ExitCode, Box<dyn std::error::Erro
 
     drop(name);
     let mut prompted = false;
-    client.rehearse_login(port, credentials, || {
+    let reason = rehearse_login(port, credentials, cancelled, || {
         prompted = true;
         Field::Code.read(cancelled)
     })?;
@@ -63,15 +54,9 @@ pub(super) fn run(port: NonZeroU16) -> Result<ExitCode, Box<dyn std::error::Erro
     } else {
         "Login accepted without a code."
     };
-    // Consume no chat input and never display anything returned by the server.
-    for event in events {
-        if let Event::Closed(reason) = event {
-            if reason == CloseReason::LoggedOut {
-                writeln!(io::stdout(), "{status} Logout confirmed.")?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            break;
-        }
+    if reason == CloseReason::LoggedOut {
+        writeln!(io::stdout(), "{status} Logout confirmed.")?;
+        return Ok(ExitCode::SUCCESS);
     }
     Err(format!("{status} Logout was not confirmed.").into())
 }

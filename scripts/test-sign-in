@@ -17,16 +17,17 @@ def controlling_terminal():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def decline(binary, custom_tls=False, cancel=False):
+def decline(binary, custom_tls=False, cancel=False, split=False):
     env = {"PATH": "/usr/bin:/bin"}
     if custom_tls:
         env["SSL_CERT_FILE"] = "/nonexistent"
     master, slave = pty.openpty()
+    extra = pty.openpty() if split else None
     proc = subprocess.Popen(
         [binary],
         stdin=slave,
         stdout=slave,
-        stderr=slave,
+        stderr=extra[1] if extra else slave,
         preexec_fn=controlling_terminal,
         env=env,
     )
@@ -68,7 +69,13 @@ def decline(binary, custom_tls=False, cancel=False):
                 break
             data += chunk
         if not custom_tls:
-            assert b"Cancelled before sign-in." in data
+            if extra:
+                assert select.select([extra[0]], [], [], 1)[0]
+                status = os.read(extra[0], 4096)
+                assert b"password digest" not in status
+            else:
+                status = data
+            assert b"Cancelled before sign-in." in status
             assert termios.tcgetattr(master)[3] & termios.ECHO
             if not cancel:
                 assert data.count(b"decline\r\n") == 1
@@ -78,6 +85,9 @@ def decline(binary, custom_tls=False, cancel=False):
             proc.kill()
         proc.wait()
         os.close(master)
+        if extra:
+            os.close(extra[0])
+            os.close(extra[1])
 
 
 def main(binary):
@@ -94,8 +104,9 @@ def main(binary):
     decline(binary, custom_tls=True)
     decline(binary)
     decline(binary, cancel=True)
+    decline(binary, split=True)
     print(
-        "PASS arguments, pipes, TLS overrides, disclosure, visible confirmation, decline and Ctrl-C"
+        "PASS arguments, pipes, TLS overrides, same-terminal disclosure, visible confirmation, decline and Ctrl-C"
     )
 
 
