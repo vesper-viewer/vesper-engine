@@ -215,8 +215,11 @@ enum Mode {
     Local,
     #[cfg(feature = "chat-rehearsal")]
     Rehearsal,
-    #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-    Supervised,
+    #[cfg(any(
+        all(feature = "supervised-chat", target_os = "linux"),
+        all(feature = "ios-login", unix)
+    ))]
+    Grid,
 }
 
 struct Link {
@@ -283,6 +286,100 @@ impl Client {
                 grant
             },
         )
+        .map(|(person, _)| person)
+    }
+
+    /// Sign in from a physical iPhone to the fixed Second Life service.
+    /// Pass the app-specific 16-byte digest, never the vendor UUID. Use
+    /// Resident as the last name for a single username. Call off the UI
+    /// thread. The prompt can supply one six-digit code or return Cancelled.
+    /// Use [`Self::log_out`] to cancel even while the prompt is open.
+    #[cfg(all(feature = "ios-login", unix))]
+    pub fn log_in_ios(
+        &self,
+        credentials: Credentials,
+        id0: [u8; 16],
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<Person, LoginError> {
+        self.log_in_ios_with_trust(credentials, id0, None, prompt)
+            .map(|login| login.person)
+    }
+
+    /// Submit only a grant saved for this account, grid and device. A challenge always
+    /// requires a fresh code. Discard new trust unless opted in and still active.
+    #[cfg(all(feature = "ios-login", unix))]
+    pub fn log_in_ios_with_trust(
+        &self,
+        credentials: Credentials,
+        id0: [u8; 16],
+        remembered: Option<&str>,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<crate::IosLogin, LoginError> {
+        if !cfg!(all(
+            target_os = "ios",
+            target_arch = "aarch64",
+            target_abi = ""
+        )) {
+            return Err(LoginError::Request(
+                "iPhone sign-in requires a physical device".into(),
+            ));
+        }
+        self.ios_login(
+            credentials,
+            crate::ios::Route::Device(id0),
+            remembered,
+            prompt,
+        )
+    }
+
+    /// Synthetic inputs only. Uses the host's HTTPS trust on IPv4 loopback.
+    #[cfg(all(
+        feature = "ios-login-fixture",
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "ios", target_abi = "sim")
+        )
+    ))]
+    pub fn log_in_ios_fixture(
+        &self,
+        port: u16,
+        credentials: Credentials,
+        remembered: Option<&str>,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<crate::IosLogin, LoginError> {
+        self.ios_login(
+            credentials,
+            crate::ios::Route::Fixture(port),
+            remembered,
+            prompt,
+        )
+    }
+
+    #[cfg(all(feature = "ios-login", unix))]
+    fn ios_login(
+        &self,
+        credentials: Credentials,
+        route: crate::ios::Route,
+        remembered: Option<&str>,
+        prompt: impl FnOnce() -> Result<String, LoginError>,
+    ) -> Result<crate::IosLogin, LoginError> {
+        let (person, new_trust) = self.enter(
+            Mode::Grid,
+            || false,
+            || {
+                let agent = login::agent("https")?;
+                crate::ios::authenticate(
+                    credentials,
+                    route,
+                    remembered,
+                    || lock(&self.state).session.can_answer_challenge(),
+                    prompt,
+                    |endpoint, request| login::submit(&agent, endpoint, request, true),
+                )
+            },
+        )?;
+        Ok(crate::IosLogin { person, new_trust })
     }
 
     /// Enter a disposable loopback region for the interactive chat rehearsal.
@@ -303,6 +400,7 @@ impl Client {
                 prompt,
             )
         })
+        .map(|(person, _)| person)
     }
 
     #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
@@ -312,11 +410,11 @@ impl Client {
         cancelled: impl Fn() -> bool,
         authorize: impl FnOnce() -> Result<Grant, &'static str>,
     ) -> Result<Person, &'static str> {
-        let mode = Mode::Supervised;
+        let mode = Mode::Grid;
         let transport = open_socket(mode)
             .map_err(|_| "Could not prepare the simulator connection. Nothing sent.")?;
         let grant = authorize()?;
-        let Ok(transport) = transport.connect_supervised(grant.simulator.into()) else {
+        let Ok(transport) = transport.connect_grid(grant.simulator.into()) else {
             return Err(if crate::logout::immediate_logout(grant).unwrap_or(false) {
                 "Could not enter the region. Logout confirmed."
             } else {
@@ -325,7 +423,7 @@ impl Client {
         };
         let cancelled = cancelled() || peer.as_bytes() == &grant.pass.agent.agent_id;
         lock(&self.state).session.start_login().expect("new client");
-        Ok(self.activate(mode, grant, transport, cancelled))
+        Ok(self.activate(mode, grant, transport, cancelled).0)
     }
 
     fn enter(
@@ -333,7 +431,7 @@ impl Client {
         mode: Mode,
         cancelled: impl Fn() -> bool,
         request: impl FnOnce() -> Result<Grant, LoginError>,
-    ) -> Result<Person, LoginError> {
+    ) -> Result<(Person, Option<String>), LoginError> {
         lock(&self.state)
             .session
             .start_login()
@@ -360,7 +458,7 @@ impl Client {
             waker,
         }: Transport,
         cancelled: bool,
-    ) -> Person {
+    ) -> (Person, Option<String>) {
         let mut state = lock(&self.state);
         let person = Person {
             id: Uuid::from_bytes(grant.pass.agent.agent_id),
@@ -378,6 +476,11 @@ impl Client {
         if cancelled {
             state.session.log_out(clock::now());
         }
+        let new_trust = if state.session.can_answer_challenge() {
+            grant.new_trust
+        } else {
+            None
+        };
         let now = clock::now();
         if mode == Mode::Local {
             state.session.login_succeeded(grant.pass, now)
@@ -389,7 +492,7 @@ impl Client {
         start
             .send((Arc::clone(&self.state), grant.simulator.into()))
             .expect("network worker waiting");
-        person
+        (person, new_trust)
     }
 
     /// Sends text once. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`] with this ID
@@ -426,7 +529,7 @@ impl Client {
         if !ids.is_empty() {
             let shared = Arc::downgrade(&self.state);
             let endpoint = state.inbox.origin.take().zip(state.inbox.seed.take());
-            thread::spawn(move || resolve_names(&shared, request, endpoint, &ids));
+            thread::spawn(move || resolve_names(&shared, request, endpoint, &ids, inbox::fetch));
         }
         Ok(())
     }
@@ -495,6 +598,7 @@ fn resolve_names(
     request: SendId,
     endpoint: Option<(String, String)>,
     ids: &[Uuid],
+    mut fetch: impl FnMut(inbox::Query<'_>) -> Option<String>,
 ) {
     let current = || {
         shared
@@ -505,13 +609,13 @@ fn resolve_names(
         return;
     }
     if let Some((origin, seed)) = endpoint
-        && let Some(directory) = inbox::Directory::open(&origin, &seed)
+        && let Some(directory) = inbox::Directory::open(&origin, &seed, &mut fetch)
     {
         for batch in ids.chunks(NAME_BATCH) {
             if !current() {
                 return;
             }
-            let Some(names) = directory.lookup(batch) else {
+            let Some(names) = directory.lookup(batch, &mut fetch) else {
                 continue;
             };
             let Some(shared) = shared.upgrade() else {
@@ -532,7 +636,7 @@ fn resolve_names(
         return;
     };
     let mut state = lock(&shared);
-    if state.inbox.request != Some(request) {
+    if state.inbox.request != Some(request) || state.inbox.display_only {
         return;
     }
     for ids in state.inbox.missing().chunks(NAME_BATCH) {
@@ -559,6 +663,20 @@ fn connect(
 ) -> Result<(Grant, Transport), LoginError> {
     let transport = open_socket(mode).map_err(LoginError::Socket)?;
     let grant = request()?;
+    #[cfg(all(feature = "ios-login", unix))]
+    if mode == Mode::Grid {
+        return match transport.connect_grid(grant.simulator.into()) {
+            Ok(transport) => Ok((grant, transport)),
+            Err(_) => Err(LoginError::Request(
+                if crate::logout::immediate_logout(grant).unwrap_or(false) {
+                    "region entry failed, logout confirmed"
+                } else {
+                    "region entry failed, logout unconfirmed"
+                }
+                .into(),
+            )),
+        };
+    }
     transport
         .socket
         .connect(SocketAddr::V4(grant.simulator))
@@ -600,9 +718,12 @@ fn retired(port: u16) -> bool {
         .is_some_and(|expires| *expires > clock::now())
 }
 
-#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+#[cfg(any(
+    all(feature = "supervised-chat", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 impl Transport {
-    fn connect_supervised(mut self, simulator: SocketAddr) -> io::Result<Self> {
+    fn connect_grid(mut self, simulator: SocketAddr) -> io::Result<Self> {
         let mut skipped = Vec::new();
         loop {
             self.socket.connect(simulator)?;
@@ -610,7 +731,7 @@ impl Transport {
                 return Ok(self);
             }
             skipped.push(self.socket);
-            self = open_socket(Mode::Supervised)?;
+            self = open_socket(Mode::Grid)?;
         }
     }
 }
@@ -618,16 +739,37 @@ impl Transport {
 fn open_socket(mode: Mode) -> io::Result<Transport> {
     let poll = Poll::new()?;
     let mut socket = match mode {
-        #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-        Mode::Supervised => {
-            use rustix::net::{AddressFamily, SocketFlags, SocketType, ipproto, socket_with};
-            let fd = socket_with(
-                AddressFamily::INET,
-                SocketType::DGRAM,
-                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-                Some(ipproto::UDP),
-            )?;
-            UdpSocket::from_std(fd.into())
+        #[cfg(any(
+            all(feature = "supervised-chat", target_os = "linux"),
+            all(feature = "ios-login", unix)
+        ))]
+        Mode::Grid => {
+            use rustix::net::{AddressFamily, SocketType, ipproto};
+            #[cfg(target_os = "linux")]
+            let fd = {
+                use rustix::net::{SocketFlags, socket_with};
+                socket_with(
+                    AddressFamily::INET,
+                    SocketType::DGRAM,
+                    SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                    Some(ipproto::UDP),
+                )?
+            };
+            #[cfg(not(target_os = "linux"))]
+            let fd = {
+                use rustix::io::{FdFlags, fcntl_setfd};
+                let fd = rustix::net::socket(
+                    AddressFamily::INET,
+                    SocketType::DGRAM,
+                    Some(ipproto::UDP),
+                )?;
+                fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
+                fd
+            };
+            let socket = std::net::UdpSocket::from(fd);
+            #[cfg(not(target_os = "linux"))]
+            socket.set_nonblocking(true)?;
+            UdpSocket::from_std(socket)
         }
         _ => fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?,
     };
@@ -657,9 +799,11 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
         {
             panic!("waiting for the network failed: {error}");
         }
+        let mut queued = 0;
         loop {
             let mut state = lock(state);
             let Some(link) = &state.link else { return };
+            let now = clock::now();
             let data = match link.socket.recv_from(&mut buffer) {
                 Ok((length, source)) if source == simulator => Some(&buffer[..length]),
                 Ok(_) => continue,
@@ -673,12 +817,20 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
                 }
                 Err(_) => None,
             };
-            let Some(next) = state.process(data, clock::now()) else {
+            let Some(next) = state.process(data, now) else {
                 return;
             };
             if data.is_none() {
                 deadline = next;
                 break;
+            }
+            // A stream of unreadable packets must not postpone a timeout indefinitely.
+            queued += 1;
+            if queued == 64 {
+                if state.process(None, now).is_none() {
+                    return;
+                }
+                queued = 0;
             }
         }
     }
@@ -686,7 +838,9 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
 
 impl State {
     fn process(&mut self, data: Option<&[u8]>, now: Duration) -> Option<Duration> {
-        if self.session.deadline()? <= now {
+        if self.session.deadline()? <= now
+            && !(data.is_some() && self.session.idle_timeout_due(now))
+        {
             self.session.tick(now);
             self.flush();
             self.session.deadline()?;
@@ -759,8 +913,11 @@ impl State {
             Mode::Local => self.session.send(message, now),
             #[cfg(feature = "chat-rehearsal")]
             Mode::Rehearsal => self.session.send_once(message, now),
-            #[cfg(all(feature = "supervised-chat", target_os = "linux"))]
-            Mode::Supervised => self.session.send_once(message, now),
+            #[cfg(any(
+                all(feature = "supervised-chat", target_os = "linux"),
+                all(feature = "ios-login", unix)
+            ))]
+            Mode::Grid => self.session.send_once(message, now),
         };
         result.map_err(|error| match error {
             SessionError::Packet(_) => SendError::InvalidText,
@@ -1036,9 +1193,16 @@ fn a_new_login_skips_a_recently_retired_port() {
     assert_ne!(socket.local_addr().unwrap(), old);
 }
 
-#[cfg(all(feature = "supervised-chat", target_os = "linux"))]
+#[cfg(any(
+    all(feature = "supervised-chat", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 #[test]
 fn chat_reserves_no_udp_port_while_waiting_for_approval() {
-    let transport = open_socket(Mode::Supervised).unwrap();
+    let transport = open_socket(Mode::Grid).unwrap();
     assert_eq!(transport.socket.local_addr().unwrap().port(), 0);
 }
+
+#[cfg(all(test, feature = "ios-login", unix))]
+#[path = "../tests/ios/client.rs"]
+mod ios_tests;

@@ -80,9 +80,12 @@ fn response(fields: &[(&str, &str)]) -> Result<Grant, LoginError> {
             format!("<member><name>{k}</name><value><string>{v}</string></value></member>")
         })
         .collect::<String>();
-    login::parse_response(&format!(
-        "<methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
-    ))
+    login::parse_response(
+        &format!(
+            "<methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
+        ),
+        false,
+    )
 }
 
 fn accepted() -> Grant {
@@ -300,7 +303,7 @@ fn reject_unsafe_simulators_before_udp() {
     for port in [0, 53, 443, 11999, 30000, 65535] {
         let mut addr = accepted().simulator;
         addr.set_port(port);
-        assert!(!permitted(addr));
+        assert!(!crate::grid::permitted(addr));
     }
     let f = Fixture::default();
     assert!(

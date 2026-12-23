@@ -94,7 +94,8 @@ impl std::error::Error for SessionError {}
 ///
 /// The caller does the I/O. After each call, send every datagram from [`poll_transmit`], then
 /// handle every event from [`poll_event`]. Call [`tick`] at [`deadline`]. If a datagram is ready
-/// when the deadline is due, tick first. Open a new socket for each login and read only
+/// when the deadline is due, tick first except when [silence alone would close active chat](Self::idle_timeout_due).
+/// In that case read queued simulator input before ticking. Open a new socket for each login and read only
 /// datagrams from the simulator's address.
 ///
 /// `now` is the time since any fixed moment, from a clock that never goes back and keeps counting
@@ -114,6 +115,7 @@ impl std::error::Error for SessionError {}
 /// session.login_succeeded(pass, clock.elapsed())?;
 /// let mut buffer = [0; 65_536];
 /// let mut pending = None;
+/// let mut queued = 0;
 /// loop {
 ///     while let Some(datagram) = session.poll_transmit() {
 ///         socket.send(&datagram)?;
@@ -125,13 +127,28 @@ impl std::error::Error for SessionError {}
 ///         return Ok(());
 ///     };
 ///     let now = clock.elapsed();
-///     if now >= deadline {
+///     // Check the socket even if we were suspended before the blocking read.
+///     // Limit the drain so unreadable datagrams cannot defer the timeout forever.
+///     let drain = session.idle_timeout_due(now) && queued < 64;
+///     if drain && pending.is_none() {
+///         socket.set_nonblocking(true)?;
+///         let result = socket.recv(&mut buffer);
+///         socket.set_nonblocking(false)?;
+///         match result {
+///             Ok(length) => pending = Some(length),
+///             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+///             Err(e) => return Err(e.into()),
+///         }
+///     }
+///     if now >= deadline && !(drain && pending.is_some()) {
 ///         session.tick(now);
 ///     } else if let Some(length) = pending.take() {
+///         queued += 1;
 ///         if let Err(error) = session.receive(&buffer[..length], now) {
 ///             eprintln!("ignored a datagram: {error}");
 ///         }
 ///     } else {
+///         queued = 0;
 ///         socket.set_read_timeout(Some(deadline - now))?;
 ///         match socket.recv(&mut buffer) {
 ///             Ok(length) => pending = Some(length),
@@ -383,6 +400,12 @@ impl Session {
             connection.finish_if_settled(now);
         }
         Ok(())
+    }
+
+    /// A suspended reader may already have a reply or a kick waiting on the socket.
+    /// Entry, pending logout and sign-out deadlines still take precedence over input.
+    pub fn idle_timeout_due(&self, now: Duration) -> bool {
+        matches!(&self.phase, Phase::Online(c) if c.stage == Stage::Active && c.timeout() <= now)
     }
 
     /// Resends, pings and gives up as needed. Safe to call at any time.

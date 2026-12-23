@@ -60,6 +60,7 @@ impl std::error::Error for LoginError {}
 
 pub(crate) struct Grant {
     pub pass: SessionPass,
+    pub new_trust: Option<String>,
     pub name: String,
     pub simulator: SocketAddrV4,
     pub inbox: crate::inbox::Inbox,
@@ -83,6 +84,7 @@ pub(crate) fn request(
         let body = request_body(
             credentials,
             token,
+            "",
             VIEWER_CHANNEL,
             "<member><name>options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>",
         );
@@ -157,7 +159,7 @@ pub(crate) fn fixture_login(
             prompt()
         },
         |token| {
-            let body = request_body(&credentials, token, VIEWER_CHANNEL, &extra);
+            let body = request_body(&credentials, token, "", VIEWER_CHANNEL, &extra);
             check()?;
             post(&agent, &endpoint, body)
         },
@@ -193,6 +195,15 @@ pub(crate) fn post(
     endpoint: &str,
     request: String,
 ) -> Result<Grant, LoginError> {
+    submit(agent, endpoint, request, false)
+}
+
+pub(crate) fn submit(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    request: String,
+    request_trust: bool,
+) -> Result<Grant, LoginError> {
     let mut response = agent
         .post(endpoint)
         .content_type("text/xml")
@@ -205,7 +216,7 @@ pub(crate) fn post(
         .body_mut()
         .read_to_string()
         .map_err(|_| LoginError::Request("could not read the response".into()))?;
-    parse_response(&body)
+    parse_response(&body, request_trust)
 }
 
 pub(crate) fn authenticate(
@@ -228,9 +239,18 @@ pub(crate) fn authenticate(
     }
 }
 
+// Treat the service value as opaque. A six-digit code is never a device grant.
+pub(crate) fn valid_trust(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && value.bytes().all(|c| c.is_ascii_graphic())
+        && !(value.len() == 6 && value.bytes().all(|c| c.is_ascii_digit()))
+}
+
 pub(crate) fn request_body(
     credentials: &Credentials,
     token: &str,
+    remembered: &str,
     channel: &str,
     extra: &str,
 ) -> String {
@@ -243,7 +263,7 @@ pub(crate) fn request_body(
         ("channel", channel),
         ("version", VIEWER_VERSION),
         ("token", token),
-        ("mfa_hash", ""),
+        ("mfa_hash", remembered),
     ]
     .into_iter()
     .map(|(name, value)| {
@@ -293,7 +313,7 @@ pub(crate) fn linux_fields(
     )
 }
 
-pub(crate) fn parse_response(body: &str) -> Result<Grant, LoginError> {
+pub(crate) fn parse_response(body: &str, request_trust: bool) -> Result<Grant, LoginError> {
     let document =
         roxmltree::Document::parse(body).map_err(|_| LoginError::InvalidResponse("not XML"))?;
     let mut result = document.root_element();
@@ -376,7 +396,16 @@ pub(crate) fn parse_response(body: &str) -> Result<Grant, LoginError> {
     // Second Life puts quotes around the first name.
     let first_name = text("first_name")?.trim_matches('"');
     let agent_id = id("agent_id")?;
+    let new_trust = if request_trust {
+        text("mfa_hash")
+            .ok()
+            .filter(|s| valid_trust(s))
+            .map(str::to_owned)
+    } else {
+        None
+    };
     Ok(Grant {
+        new_trust,
         inbox: crate::inbox::Inbox::new(
             Uuid::from_bytes(agent_id),
             members.get("buddy-list").copied(),

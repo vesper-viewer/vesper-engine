@@ -7,9 +7,10 @@ use std::{collections::BTreeMap, sync::mpsc::Sender};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Friend {
     pub id: Uuid,
-    /// Fallback supplied by UUID lookup when the display name was unavailable.
+    /// Account-name fallback for local clients. Absent with the iOS login API.
     pub account_name: Option<String>,
-    /// Prefer this label, then the account name, then the ID.
+    /// With the iOS login API, show the full display name or a placeholder.
+    /// Keep the ID out of the label.
     pub display_name: Option<String>,
     /// True only while the region reports the friend online.
     pub online: bool,
@@ -21,6 +22,7 @@ pub(crate) struct Inbox {
     pub seed: Option<String>,
     pub origin: Option<String>,
     pub request: Option<SendId>,
+    pub display_only: bool,
 }
 
 struct Entry {
@@ -84,6 +86,7 @@ impl Inbox {
             seed: seed.map(str::to_owned),
             origin: None,
             request: None,
+            display_only: false,
         }
     }
 
@@ -131,6 +134,9 @@ impl Inbox {
 
     pub fn account(&mut self, id: Uuid, first: String, last: String) -> Option<Friend> {
         self.request?;
+        if self.display_only {
+            return None;
+        }
         let entry = self.friends.as_mut()?.get_mut(&id)?;
         if entry.friend.display_name.is_some()
             || entry.friend.account_name.is_some()
@@ -144,6 +150,9 @@ impl Inbox {
 
     pub fn name(&mut self, id: Uuid, name: String) -> Option<Friend> {
         let entry = self.friends.as_mut()?.get_mut(&id)?;
+        if entry.friend.display_name.as_ref() == Some(&name) {
+            return None;
+        }
         entry.friend.display_name = Some(name);
         Some(entry.friend.clone())
     }
@@ -166,56 +175,162 @@ fn endpoint<'a>(url: &'a str, origin: &str) -> Option<&'a str> {
     .then_some(url)
 }
 
-fn xml(mut response: ureq::http::Response<ureq::Body>) -> Option<String> {
+// Only login may introduce a seed. An Agni seed may delegate to another
+// simulator in the same grid. A fixture must stay on its exact origin.
+fn agni_origin(url: &str) -> Option<&str> {
+    let (authority, _) = url.strip_prefix("https://")?.split_once('/')?;
+    let host = match authority.split_once(':') {
+        None => authority,
+        Some((host, "443" | "12043")) => host,
+        _ => return None,
+    };
+    let label = host
+        .strip_suffix(".agni.secondlife.io")
+        .or_else(|| host.strip_suffix(".agni.lindenlab.com"))?;
+    let suffix = label
+        .strip_prefix("simhost-")
+        .or_else(|| label.strip_prefix("sim"))?;
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let origin = &url[.."https://".len() + authority.len()];
+    endpoint(url, origin)?;
+    Some(origin)
+}
+
+#[cfg(all(feature = "ios-login", unix))]
+impl Inbox {
+    pub fn use_agni_directory(&mut self) {
+        self.display_only = true;
+        self.origin = self
+            .seed
+            .as_deref()
+            .and_then(agni_origin)
+            .map(str::to_owned);
+        if self.origin.is_none() {
+            self.seed = None;
+        }
+    }
+}
+
+pub(crate) enum Query<'a> {
+    Seed(&'a str),
+    Names(&'a str, &'a [Uuid]),
+}
+
+pub(crate) fn fetch(query: Query<'_>) -> Option<String> {
+    let url = match query {
+        Query::Seed(url) | Query::Names(url, _) => url,
+    };
+    let agent = login::agent(url.split_once("://")?.0).ok()?;
+    let mut response = match query {
+        Query::Seed(_) => agent
+            .post(url)
+            .content_type("application/llsd+xml")
+            .header("accept", "application/llsd+xml")
+            .send("<llsd><array><string>GetDisplayNames</string></array></llsd>")
+            .ok()?,
+        Query::Names(_, ids) => {
+            let mut request = agent.get(url).header("accept", "application/llsd+xml");
+            for id in ids {
+                request = request.query("ids", id.to_string());
+            }
+            request.call().ok()?
+        }
+    };
     if response.status() != 200 {
         return None;
     }
-    response.body_mut().read_to_string().ok()
+    response
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_to_string()
+        .ok()
 }
 
-pub(crate) struct Directory {
-    agent: ureq::Agent,
-    url: String,
-}
+pub(crate) struct Directory(String);
 
 impl Directory {
-    pub fn open(origin: &str, seed: &str) -> Option<Self> {
-        let agent = login::agent(origin.split_once("://")?.0).ok()?;
-        let response = agent
-            .post(endpoint(seed, origin)?)
-            .content_type("application/llsd+xml")
-            .send("<llsd><array><string>GetDisplayNames</string></array></llsd>")
-            .ok()?;
-        let body = xml(response)?;
+    pub fn open(
+        origin: &str,
+        seed: &str,
+        fetch: &mut impl FnMut(Query<'_>) -> Option<String>,
+    ) -> Option<Self> {
+        let agni = agni_origin(seed) == Some(origin);
+        if !agni
+            && !origin
+                .split_once("://")?
+                .1
+                .parse::<std::net::SocketAddrV4>()
+                .ok()?
+                .ip()
+                .is_loopback()
+        {
+            return None;
+        }
+        let body = fetch(Query::Seed(endpoint(seed, origin)?))?;
         let root = Document::parse(&body).ok()?;
         let map = child(root.root_element(), "map")?;
-        let url = endpoint(field(map, "GetDisplayNames")?.text()?, origin)?.to_owned();
-        Some(Self { agent, url })
+        let cap = field(map, "GetDisplayNames")?;
+        if !cap.has_tag_name("string") && !cap.has_tag_name("uri") {
+            return None;
+        }
+        let url = cap.text()?;
+        if agni {
+            agni_origin(url)?;
+            Some(Self(format!("{}/", url.trim_end_matches('/'))))
+        } else {
+            Some(Self(endpoint(url, origin)?.to_owned()))
+        }
     }
 
-    pub fn lookup(&self, batch: &[Uuid]) -> Option<Vec<(Uuid, String)>> {
-        let mut request = self.agent.get(&self.url);
-        for id in batch {
-            request = request.query("ids", id.to_string());
-        }
-        let body = xml(request.call().ok()?)?;
+    pub fn lookup(
+        &self,
+        batch: &[Uuid],
+        fetch: &mut impl FnMut(Query<'_>) -> Option<String>,
+    ) -> Option<Vec<(Uuid, String)>> {
+        let body = fetch(Query::Names(&self.0, batch))?;
         let doc = Document::parse(&body).ok()?;
         let map = child(doc.root_element(), "map")?;
         let agents = field(map, "agents")?;
-        let mut names = Vec::new();
+        if !agents.has_tag_name("array") {
+            return None;
+        }
+        let mut names: Vec<(Uuid, Option<&str>)> = Vec::new();
         for row in agents.children().filter(|n| n.has_tag_name("map")) {
             if let Some(id) = field(row, "id")
                 .and_then(|v| v.text())
                 .and_then(|v| Uuid::parse_str(v).ok())
                 && batch.contains(&id)
                 && let Some(name) = field(row, "display_name")
+                    .filter(|v| v.has_tag_name("string") && v.first_element_child().is_none())
                     .and_then(|n| n.text())
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| {
+                        !s.is_empty()
+                            && !s.chars().any(char::is_control)
+                            && Uuid::parse_str(s).is_err()
+                    })
             {
-                names.push((id, name.to_owned()));
+                if let Some((_, prior)) = names.iter_mut().find(|(seen, _)| *seen == id) {
+                    if *prior != Some(name) {
+                        *prior = None;
+                    }
+                } else {
+                    names.push((id, Some(name)));
+                }
             }
         }
-        Some(names)
+        Some(
+            names
+                .into_iter()
+                .filter_map(|(id, name)| Some((id, name?.to_owned())))
+                .collect(),
+        )
     }
 }

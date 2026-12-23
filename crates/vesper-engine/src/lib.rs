@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exchanges nearby chat and instant messages on a local OpenSimulator region.
+//! Exchanges nearby chat and instant messages with a simulator.
 //! The engine has no user interface and requests no textures or other world detail.
 //!
 //! Each [`Client`] is one avatar. Logging in returns who it is. Everything after that arrives, in
@@ -9,7 +9,27 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 mod client;
 mod clock;
+#[cfg(any(
+    all(feature = "supervised-login", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
+mod grid;
 mod inbox;
+#[cfg(any(
+    all(feature = "ios-login", unix),
+    all(
+        feature = "ios-login-proof",
+        any(target_os = "linux", target_os = "macos")
+    )
+))]
+mod ios;
+#[cfg(all(
+    feature = "ios-login-proof",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub use ios::ios_login_proof;
+#[cfg(all(feature = "ios-login", unix))]
+pub use ios::{IOS_CHANNEL, IosLogin};
 mod login;
 mod logout;
 
