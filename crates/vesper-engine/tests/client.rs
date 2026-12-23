@@ -37,12 +37,18 @@ fn grant(address: &str, port: u16) -> String {
 }
 
 fn login(client: &Client, cancel: bool) -> UdpSocket {
-    login_with(client, cancel, |_| String::new())
+    let region = UdpSocket::bind("127.0.0.1:0").unwrap();
+    login_with(client, cancel, &region, |_| String::new());
+    region
 }
 
-fn login_with(client: &Client, cancel: bool, fields: impl FnOnce(u16) -> String) -> UdpSocket {
+fn login_with(
+    client: &Client,
+    cancel: bool,
+    region: &UdpSocket,
+    fields: impl FnOnce(u16) -> String,
+) {
     let login = Server::http("127.0.0.1:0").unwrap();
-    let region = UdpSocket::bind("127.0.0.1:0").unwrap();
     region.set_read_timeout(Some(WAIT)).unwrap();
     let port = region.local_addr().unwrap().port();
     let url = format!("http://{}/", login.server_addr());
@@ -71,7 +77,6 @@ fn login_with(client: &Client, cancel: bool, fields: impl FnOnce(u16) -> String)
         assert_eq!(person.id, Uuid::from_bytes(AGENT.agent_id));
         assert_eq!(person.name, "A&B Resident");
     });
-    region
 }
 
 fn receive_reliable(region: &UdpSocket) -> Packet {
@@ -579,7 +584,16 @@ fn cancellation_after_password_stops_rehearsal_before_connecting() {
 }
 
 fn inbox_region(client: &Client, events: &Receiver<Event>, ids: &[Uuid]) -> (UdpSocket, Server) {
-    let region = login_with(client, false, |port| {
+    // The seed capability and the UDP circuit must share the advertised port.
+    let (region, server) = loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        match UdpSocket::bind(listener.local_addr().unwrap()) {
+            Ok(region) => break (region, Server::from_listener(listener, None).unwrap()),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => panic!("binding the region socket failed: {error}"),
+        }
+    };
+    login_with(client, false, &region, |port| {
         let buddies: String = ids
             .iter()
             .map(|id| {
@@ -593,7 +607,6 @@ fn inbox_region(client: &Client, events: &Receiver<Event>, ids: &[Uuid]) -> (Udp
             "<member><name>buddy-list</name><value><array><data>{buddies}</data></array></value></member><member><name>seed_capability</name><value>http://127.0.0.1:{port}/CAPS/seed/</value></member>"
         )
     });
-    let server = Server::http(region.local_addr().unwrap()).unwrap();
     let region = activate(region, events);
     client.start_inbox().unwrap();
     client.start_inbox().unwrap();
