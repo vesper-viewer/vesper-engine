@@ -445,3 +445,51 @@ fn delayed_agent_profile_cannot_start_a_download_after_logout() {
     );
     logout(&client, &events, &second);
 }
+
+#[test]
+fn thumbnail_rejects_redirects_and_error_pages_without_forwarding_credentials() {
+    let (client, events) = Client::new();
+    let friend = Uuid::from_u128(3);
+    let image = Uuid::from_u128(7);
+    let (region, server) = online(&client, &events, &[friend]);
+    let other = Server::http("127.0.0.1:0").unwrap();
+    for response in [
+        Response::from_data(b"<html>Unavailable</html>"),
+        Response::from_data([0xff, 0xd8, 0xff])
+            .with_status_code(302)
+            .with_header(
+                tiny_http::Header::from_bytes(
+                    "Location",
+                    format!("http://{}/other", other.server_addr()),
+                )
+                .unwrap(),
+            ),
+    ] {
+        let request = client.request_friend_picture(friend).unwrap();
+        let info = profile_request(&server, friend);
+        let private = |r: &tiny_http::Request| {
+            r.headers()
+                .iter()
+                .any(|h| h.field.equiv("Authorization") || h.field.equiv("Cookie"))
+        };
+        assert!(!private(&info));
+        info.respond(Response::from_string(
+            profile(friend, image).replace("uuid", "string"),
+        ))
+        .unwrap();
+        let thumbnail = server.recv_timeout(WAIT).unwrap().unwrap();
+        assert!(!private(&thumbnail));
+        assert_eq!(thumbnail.url(), format!("/{image}/100x100.jpg"));
+        let _ = thumbnail.respond(response);
+        assert_eq!(
+            events.recv_timeout(WAIT).unwrap(),
+            Event::FriendPicture {
+                request,
+                avatar: friend,
+                image: None
+            }
+        );
+    }
+    assert!(other.try_recv().unwrap().is_none());
+    logout(&client, &events, &region);
+}
