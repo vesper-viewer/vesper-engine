@@ -133,7 +133,7 @@ pub enum Event {
     Friends(Option<Vec<Friend>>),
     /// Replace the entry with this ID. Names need not be unique.
     FriendChanged(Friend),
-    /// On-demand JPEG 2000 codestream or JP2, at most 2 MiB. None means unavailable.
+    /// On-demand JPEG, JPEG 2000 codestream or JP2, at most 2 MiB. None means unavailable.
     /// Discard on logout and match both IDs before displaying a result.
     FriendPicture {
         request: SendId,
@@ -980,7 +980,11 @@ impl State {
                 .is_none()
                 .then_some(Event::Acknowledged(id)),
             Proto::Unconfirmed(id) => {
-                if let Some(picture) = self.pictures.values_mut().find(|p| p.request == id) {
+                if let Some(picture) = self
+                    .pictures
+                    .values_mut()
+                    .find(|p| p.reply.as_ref().is_some_and(|(send, _)| *send == id))
+                {
                     picture.reply = None;
                 }
                 if self.profile.as_ref().is_some_and(|p| p.request == id) {
@@ -1016,7 +1020,9 @@ impl State {
                     return None;
                 }
                 let avatar = Uuid::from_bytes(reply.avatar_id);
-                if let Some(sender) = self.pictures.get_mut(&avatar).and_then(|p| p.reply.take()) {
+                if let Some((_, sender)) =
+                    self.pictures.get_mut(&avatar).and_then(|p| p.reply.take())
+                {
                     _ = sender.send(Uuid::from_bytes(reply.image_id));
                 }
                 if self.profile.as_ref()?.avatar != avatar {

@@ -594,3 +594,29 @@ fn check_missing_greeting(cleanup: bool) {
     world.viewer.start_login().unwrap();
     assert!(!world.viewer.entry_failed());
 }
+
+#[test]
+fn capability_requests_share_ids_but_do_not_participate_in_udp_delivery() {
+    let mut world = World::logging_in();
+    assert_eq!(
+        world.viewer.capability_request(),
+        Err(SessionError::NotActive)
+    );
+    world.viewer.login_succeeded(pass(1), world.now).unwrap();
+    world.deliver_all();
+    world.events();
+    let first = world.viewer.capability_request().unwrap();
+    assert!(world.take_outgoing().is_empty());
+    let chat = world.viewer.send(chat_out(1, "hello"), world.now).unwrap();
+    let next = world.viewer.capability_request().unwrap();
+    assert!(first < chat && chat < next);
+    world.deliver_all();
+    assert_eq!(world.events(), [Event::Acknowledged(chat)]);
+    world.viewer.log_out(world.now);
+    assert_eq!(
+        world.viewer.capability_request(),
+        Err(SessionError::NotActive)
+    );
+    world.deliver_all();
+    assert_eq!(world.events(), [Event::Closed(CloseReason::LoggedOut)]);
+}

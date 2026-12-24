@@ -23,7 +23,7 @@ pub struct SessionPass {
     pub circuit_code: u32,
 }
 
-/// Names one accepted [`Session::send`]. Never reused by the same [`Session`].
+/// Names one send or capability request. Never reused by the same [`Session`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SendId(u64);
 
@@ -338,6 +338,17 @@ impl Session {
     /// An unanswered send becomes unconfirmed after the normal logout grace period.
     pub fn send_once(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
         self.send_tracked(message, now, Some(now + SEND_GRACE))
+    }
+
+    /// Allocate an ID for a capability request without queuing a UDP packet.
+    /// The caller owns completion. This produces no session events or retries.
+    pub fn capability_request(&mut self) -> Result<SendId, SessionError> {
+        if !matches!(&self.phase, Phase::Online(c) if c.stage == Stage::Active) {
+            return Err(SessionError::NotActive);
+        }
+        let id = SendId(self.sends);
+        self.sends += 1;
+        Ok(id)
     }
 
     fn send_tracked(

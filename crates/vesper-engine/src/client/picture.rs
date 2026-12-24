@@ -35,7 +35,12 @@ impl std::error::Error for PictureError {}
 
 pub(super) struct Pending {
     pub request: SendId,
-    pub reply: Option<Sender<Uuid>>,
+    pub reply: Option<(SendId, Sender<Uuid>)>,
+}
+
+enum Row {
+    Friend,
+    Direct,
 }
 
 impl Client {
@@ -43,13 +48,27 @@ impl Client {
     /// the matching event. Each client has four slots. Logout discards results,
     /// but transfers in progress keep their slots until they finish or time out.
     pub fn request_friend_picture(&self, avatar: Uuid) -> Result<SendId, PictureError> {
+        self.picture(avatar, Row::Friend)
+    }
+
+    /// Request the visible peer of a one-to-one avatar conversation after starting the inbox.
+    /// The caller owns conversation history and must verify the peer, including for restored
+    /// chats. The result uses the same [`Event::FriendPicture`] and limits as a friend lookup.
+    pub fn request_im_picture(&self, peer: Uuid) -> Result<SendId, PictureError> {
+        self.picture(peer, Row::Direct)
+    }
+
+    fn picture(&self, avatar: Uuid, row: Row) -> Result<SendId, PictureError> {
         let mut state = lock(&self.state);
         let agent = state.link.as_ref().ok_or(PictureError::NotActive)?.agent;
         if state.inbox.request.is_none() {
             return Err(PictureError::NotActive);
         }
-        if !state.inbox.contains(avatar) {
+        if matches!(row, Row::Friend) && !state.inbox.contains(avatar) {
             return Err(PictureError::NotFriend);
+        }
+        if avatar.is_nil() || avatar.as_bytes() == &agent.agent_id {
+            return Err(PictureError::Unavailable);
         }
         if state.picture_workers >= MAX_PENDING || state.pictures.contains_key(&avatar) {
             return Err(PictureError::Busy);
@@ -58,19 +77,15 @@ impl Client {
             .inbox
             .picture_source()
             .ok_or(PictureError::Unavailable)?;
-        let (reply, metadata) = channel();
         let request = state
-            .send(Message::AvatarPropertiesRequest {
-                agent,
-                avatar_id: avatar.into_bytes(),
-            })
+            .session
+            .capability_request()
             .map_err(|_| PictureError::NotActive)?;
-        state.internal.insert(request, InternalSend::Silent);
         state.pictures.insert(
             avatar,
             Pending {
                 request,
-                reply: Some(reply),
+                reply: None,
             },
         );
         let shared = Arc::downgrade(&self.state);
@@ -84,10 +99,26 @@ impl Client {
                         .is_some_and(|p| p.request == request)
                 })
             };
-            let image = metadata
-                .recv_timeout(REPLY_TIMEOUT)
-                .ok()
-                .and_then(|id| source.load(id, current));
+            let legacy = || {
+                let shared = shared.upgrade()?;
+                let mut state = lock(&shared);
+                if state.pictures.get(&avatar)?.request != request {
+                    return None;
+                }
+                let id = state
+                    .send(Message::AvatarPropertiesRequest {
+                        agent,
+                        avatar_id: avatar.into_bytes(),
+                    })
+                    .ok()?;
+                let (reply, metadata) = channel();
+                state.internal.insert(id, InternalSend::Silent);
+                state.pictures.get_mut(&avatar)?.reply = Some((id, reply));
+                state.flush_and_wake();
+                drop(state);
+                metadata.recv_timeout(REPLY_TIMEOUT).ok()
+            };
+            let image = source.load(avatar, current, legacy);
             let Some(shared) = shared.upgrade() else {
                 return;
             };
@@ -106,7 +137,6 @@ impl Client {
                 });
             }
         });
-        state.flush_and_wake();
         if worker.is_err() {
             state.picture_workers -= 1;
             state.pictures.remove(&avatar);
