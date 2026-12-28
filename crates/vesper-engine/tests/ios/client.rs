@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Client, Conversation, Credentials, Event, LoginError, Mode, SendError, lock};
+use super::{Client, Conversation, Event, LoginError, Mode, SendError, SendKind, lock};
 use crate::{CloseReason, Uuid, ios, login};
 use std::net::UdpSocket;
 use vesper_proto::Message;
 
-#[path = "../support/mod.rs"]
-mod support;
-use support::{AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply};
+use super::support::{
+    AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply,
+};
 
 const SYNTHETIC: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
@@ -300,7 +300,7 @@ fn queued_reply_keeps_chat_active_after_a_pause() {
     let resumed = crate::clock::now() + Duration::from_secs(600);
     state.process(Some(&ack), resumed);
     let active = state.process(None, resumed).is_some();
-    let after = state.send_chat(1, "still here");
+    let after = state.send_chat(1, "still here", SendKind::Message);
     state.process(None, resumed + Duration::from_secs(61));
     drop(state);
     assert_eq!(events.try_recv().unwrap(), Event::Acknowledged(id));

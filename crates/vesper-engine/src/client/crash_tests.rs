@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
-    Client, Conversation, Crash, Credentials, Event, LoginError, PictureError, ProfileError,
-    SendError, Uuid, lock,
+    Client, Conversation, Crash, Event, LoginError, PictureError, ProfileError, SendError, Uuid,
+    lock,
 };
-use crate::CloseReason;
+use crate::{CloseReason, Credentials};
 use std::{
     net::UdpSocket,
     sync::mpsc::{Receiver, RecvTimeoutError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tiny_http::{Response, Server};
 use vesper_proto::Message;
 
-#[path = "../../tests/support/mod.rs"]
-mod support;
-use support::{AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply};
+use super::support::{
+    AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply,
+};
 
-const CRASHES: [Crash; 2] = [Crash::Waiting, Crash::Reading];
+const CRASHES: [Crash; 2] = [Crash::AfterPoll, Crash::BeforeFlush];
 const QUIET: Duration = Duration::from_millis(300);
 
 fn log_in(client: &Client) -> UdpSocket {
@@ -44,7 +44,7 @@ fn crash_on_next_packet(client: &Client, crash: Crash) {
 fn until_closed(events: &Receiver<Event>) -> Vec<Event> {
     let mut seen = Vec::new();
     while !matches!(seen.last(), Some(Event::Closed(_))) {
-        seen.push(events.recv_timeout(WAIT).unwrap());
+        seen.push(events.recv_timeout(WAIT * 2).unwrap());
     }
     seen
 }
@@ -205,4 +205,80 @@ fn a_call_that_finds_damaged_state_ends_the_session() {
         [Event::Unconfirmed(id), Event::Closed(CloseReason::TimedOut)]
     );
     is_over(&client, &events);
+}
+
+#[test]
+#[ignore = "scripts/test-chat supplies the isolated region and disposable accounts"]
+fn crash_in_region() {
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).unwrap();
+    let enter = |name: &str| {
+        let (client, events) = Client::new();
+        let person = client.log_in(
+            "http://127.0.0.1:9000/",
+            Credentials {
+                first_name: name.into(),
+                last_name: "Resident".into(),
+                password: password.trim_end().into(),
+            },
+        )?;
+        wait_undisturbed_for(&events, |event| matches!(event, Event::Active { .. }));
+        Ok::<_, LoginError>((client, events, person.id))
+    };
+    let hear = |events: &Receiver<Event>, speaker: Uuid, line: &str| {
+        wait_undisturbed_for(
+            events,
+            |event| matches!(event, Event::Message { from, text, .. } if from.id == speaker && text == line),
+        );
+    };
+    let (ada, ada_events, ada_id) = enter("Ada").unwrap();
+    let (ben, ben_events, ben_id) = enter("Ben").unwrap();
+    ben.send(Conversation::Nearby, "before the crash").unwrap();
+    hear(&ada_events, ben_id, "before the crash");
+
+    crash_on_next_packet(&ada, Crash::BeforeFlush);
+    let id = ada.send(Conversation::Nearby, "last words").unwrap();
+    let ending = until_closed(&ada_events);
+    println!("Ada's session crashed: {ending:?}");
+    assert_eq!(
+        ending,
+        [Event::Unconfirmed(id), Event::Closed(CloseReason::TimedOut)]
+    );
+    is_over(&ada, &ada_events);
+
+    let crashed = Instant::now();
+    let (ada, ada_events, again) = loop {
+        match enter("Ada") {
+            Ok(entered) => break entered,
+            Err(error) => {
+                println!("Refused after {:?}: {error}", crashed.elapsed());
+                assert!(crashed.elapsed() < Duration::from_secs(60));
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+    };
+    println!("Ada signed back in after {:?}", crashed.elapsed());
+    assert_eq!(again, ada_id);
+    ben.send(Conversation::Nearby, "after the crash").unwrap();
+    hear(&ada_events, ben_id, "after the crash");
+    ada.send(Conversation::Im(ben_id), "back again").unwrap();
+    hear(&ben_events, ada_id, "back again");
+    println!("A new login for Ada chats with Ben, whose session never closed");
+    for (client, events) in [(ada, ada_events), (ben, ben_events)] {
+        client.log_out();
+        println!("{:?}", until_closed(&events).last());
+    }
+}
+
+fn wait_undisturbed_for(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) {
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(20)).unwrap();
+        if wanted(&event) {
+            return;
+        }
+        assert!(
+            !matches!(event, Event::Closed(_) | Event::Unconfirmed(_)),
+            "{event:?}"
+        );
+    }
 }

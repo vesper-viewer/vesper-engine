@@ -190,6 +190,68 @@ fn cancel_in_region() {
     ));
 }
 
+#[test]
+#[ignore = "scripts/test-chat --delivery supplies the isolated region and disposable accounts"]
+fn delivery_time_in_region() {
+    const LIMIT: Duration = Duration::from_millis(5);
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).unwrap();
+    let enter = |name: &str| {
+        let (client, events) = Client::new();
+        let credentials = Credentials {
+            first_name: name.into(),
+            last_name: "Resident".into(),
+            password: password.trim_end().into(),
+        };
+        let person = client
+            .log_in("http://127.0.0.1:9000/", credentials)
+            .unwrap();
+        while !matches!(
+            events.recv_timeout(Duration::from_secs(20)).unwrap(),
+            Event::Active { .. }
+        ) {}
+        (client, events, person.id)
+    };
+    let (ada, ada_events, _) = enter("Ada");
+    let (ben, ben_events, ben_id) = enter("Ben");
+    let mut times = Vec::new();
+    for round in 0..400 {
+        let to = [Conversation::Nearby, Conversation::Im(ben_id)][round % 2];
+        let line = format!("message {round}");
+        let sent = std::time::Instant::now();
+        ada.send(to, &line).unwrap();
+        loop {
+            match ben_events.recv_timeout(WAIT).unwrap() {
+                Event::Message { text, .. } => {
+                    assert_eq!(text, line);
+                    break;
+                }
+                other => assert!(!matches!(other, Event::Closed(_)), "{other:?}"),
+            }
+        }
+        times.push(sent.elapsed());
+        thread::sleep(LIMIT);
+    }
+    for (client, events, sent) in [(ada, ada_events, times.len()), (ben, ben_events, 0)] {
+        client.log_out();
+        let mut acknowledged = 0;
+        loop {
+            match events.recv_timeout(WAIT * 2).unwrap() {
+                Event::Acknowledged(_) => acknowledged += 1,
+                Event::Closed(_) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(acknowledged, sent);
+    }
+    times.sort_unstable();
+    let [typical, slow, slowest] = [200, 379, 399].map(|index| times[index]);
+    println!(
+        "Delivered 400 messages. Typical {typical:?}, 95% within {slow:?}, slowest {slowest:?}"
+    );
+    assert!(slow <= LIMIT, "95% of messages took up to {slow:?}");
+}
+
 fn properties(avatar: Uuid, about: &str, born_on: &str) -> AvatarProperties {
     AvatarProperties {
         agent_id: AGENT.agent_id,

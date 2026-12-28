@@ -2,6 +2,9 @@
 #[cfg(test)]
 mod crash_tests;
 mod picture;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
 pub use picture::PictureError;
 
 use crate::{
@@ -14,8 +17,9 @@ use std::{
     collections::{BTreeMap, HashMap},
     io,
     net::{Ipv4Addr, SocketAddr},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -23,8 +27,8 @@ use std::{
 };
 use uuid::Uuid;
 use vesper_proto::{
-    AgentData, AvatarProperties, CloseReason, Estate, InstantMessage, Message, SendId, Session,
-    SessionError,
+    AgentData, AvatarProperties, CloseReason, Estate, InstantMessage, Message, Outcomes, SendId,
+    Session, SessionError,
 };
 
 /// The simulator cuts longer text. A terminating zero takes the last of 1024 bytes.
@@ -174,7 +178,10 @@ pub enum Event {
     /// The region never acknowledged this send. It may still have arrived, so sending it again can
     /// post it twice.
     Unconfirmed(SendId),
-    /// The session ended, and every send has had its outcome. The client can log in again.
+    /// The session ended, and every send has had its outcome. The client can log in again, unless
+    /// the engine itself failed. The reason is then [`CloseReason::TimedOut`], or
+    /// [`CloseReason::LogoutUnconfirmed`] after a logout request, and only a new [`Client`] can
+    /// log in. The grid may still count the avatar as online and refuse the first attempt.
     Closed(CloseReason),
 }
 
@@ -205,35 +212,105 @@ impl std::error::Error for SendError {}
 /// Dropping the client logs out in the background. To know that logout finished, call
 /// [`log_out`](Self::log_out) and wait for [`Event::Closed`].
 pub struct Client {
-    state: Arc<Mutex<State>>,
+    state: Arc<Shared>,
 }
 
-enum InternalSend {
+struct Shared {
+    state: Mutex<State>,
+    owed: Arc<Mutex<Owed>>,
+}
+
+impl Shared {
+    fn discard(&self) {
+        drop(self.replace_damaged(self.state.lock().unwrap_or_else(PoisonError::into_inner)));
+    }
+
+    fn replace_damaged<'a>(&self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        let replacement = State {
+            crashed: true,
+            ..State::new(Arc::clone(&self.owed))
+        };
+        let _damaged = std::mem::replace(&mut *state, replacement);
+        self.state.clear_poison();
+        lock_owed(&self.owed).close(None);
+        state
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SendKind {
+    Message,
     Silent,
     OfflineRequest,
+}
+
+struct Owed {
+    sends: Outcomes<SendKind>,
+    profile: Option<PendingProfile>,
+    events: Sender<Event>,
+}
+
+impl Owed {
+    fn settle(&mut self, id: SendId, acknowledged: bool) {
+        let Some(kind) = self.sends.settle(id) else {
+            return;
+        };
+        if !acknowledged && self.profile.as_ref().is_some_and(|p| p.request == id) {
+            self.finish_profile(Err(ProfileError::Unavailable));
+        }
+        self.report(id, kind, acknowledged);
+    }
+
+    fn report(&self, id: SendId, kind: SendKind, acknowledged: bool) {
+        _ = self.events.send(match (kind, acknowledged) {
+            (SendKind::Message, true) => Event::Acknowledged(id),
+            (SendKind::Message, false) => Event::Unconfirmed(id),
+            (SendKind::OfflineRequest, false) => Event::OfflineRequestUnconfirmed,
+            (SendKind::OfflineRequest, true) | (SendKind::Silent, _) => return,
+        });
+    }
+
+    fn finish_profile(&mut self, result: Result<Profile, ProfileError>) {
+        if let Some(pending) = self.profile.take() {
+            _ = self.events.send(Event::Profile {
+                request: pending.request,
+                avatar: pending.avatar,
+                result,
+            });
+        }
+    }
+
+    fn close(&mut self, reason: Option<CloseReason>) {
+        let Some((unsettled, reason)) = self.sends.close(reason) else {
+            return;
+        };
+        for (id, kind) in unsettled {
+            self.report(id, kind, false);
+        }
+        self.finish_profile(Err(ProfileError::Closed));
+        _ = self.events.send(Event::Closed(reason));
+    }
 }
 
 struct State {
     session: Session,
     inbox: Inbox,
     link: Option<Link>,
-    internal: HashMap<SendId, InternalSend>,
+    owed: Arc<Mutex<Owed>>,
     pictures: HashMap<Uuid, picture::Pending>,
     // Logout clears recipients, but an HTTP transfer may still be running.
     picture_workers: usize,
-    profile: Option<PendingProfile>,
     events: Sender<Event>,
+    crashed: bool,
     #[cfg(test)]
     crash: Option<Crash>,
 }
 
-/// Where a test makes the network thread panic.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Crash {
-    Waiting,
-    /// Holding the state, after the session read a packet and before its events left.
-    Reading,
+    AfterPoll,
+    BeforeFlush,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,19 +338,15 @@ impl Client {
     /// Read events continuously until closure. The queue has no size limit and skips no events.
     pub fn new() -> (Self, Receiver<Event>) {
         let (events, receiver) = channel();
-        let state = State {
-            session: Session::new(),
-            inbox: Inbox::default(),
-            link: None,
-            internal: HashMap::new(),
-            pictures: HashMap::new(),
-            picture_workers: 0,
+        let owed = Arc::new(Mutex::new(Owed {
+            sends: Outcomes::default(),
             profile: None,
             events,
-            #[cfg(test)]
-            crash: None,
-        };
-        let state = Arc::new(Mutex::new(state));
+        }));
+        let state = Arc::new(Shared {
+            state: Mutex::new(State::new(Arc::clone(&owed))),
+            owed,
+        });
         (Self { state }, receiver)
     }
 
@@ -462,10 +535,15 @@ impl Client {
         cancelled: impl Fn() -> bool,
         request: impl FnOnce() -> Result<Grant, LoginError>,
     ) -> Result<(Person, Option<String>), LoginError> {
-        lock(&self.state)
-            .session
-            .start_login()
-            .map_err(|_| LoginError::Busy)?;
+        {
+            let mut state = lock(&self.state);
+            if state.crashed {
+                return Err(LoginError::Request(
+                    "the last session failed, use a new client".into(),
+                ));
+            }
+            state.session.start_login().map_err(|_| LoginError::Busy)?;
+        }
         match connect(mode, request) {
             Ok((grant, transport)) => Ok(self.activate(mode, grant, transport, cancelled())),
             Err(error) => {
@@ -506,11 +584,9 @@ impl Client {
         if cancelled {
             state.session.log_out(clock::now());
         }
-        let new_trust = if state.session.can_answer_challenge() {
-            grant.new_trust
-        } else {
-            None
-        };
+        let wanted = state.session.can_answer_challenge();
+        let new_trust = grant.new_trust.filter(|_| wanted);
+        lock_owed(&state.owed).sends.open(!wanted);
         let now = clock::now();
         if mode == Mode::Local {
             state.session.login_succeeded(grant.pass, now)
@@ -533,8 +609,8 @@ impl Client {
         }
         let mut state = lock(&self.state);
         let id = match to {
-            Conversation::Nearby => state.send_chat(SAY, text),
-            Conversation::Im(peer) => state.send_im(peer, IM_FROM_AVATAR, text),
+            Conversation::Nearby => state.send_chat(SAY, text, SendKind::Message),
+            Conversation::Im(peer) => state.send_im(peer, IM_FROM_AVATAR, text, SendKind::Message),
         }?;
         state.flush_and_wake();
         Ok(id)
@@ -549,8 +625,10 @@ impl Client {
         if state.inbox.request.is_some() {
             return Ok(());
         }
-        let request = state.send(Message::RetrieveInstantMessages(agent))?;
-        state.internal.insert(request, InternalSend::OfflineRequest);
+        let request = state.send(
+            Message::RetrieveInstantMessages(agent),
+            SendKind::OfflineRequest,
+        )?;
         state.inbox.request = Some(request);
         let friends = state.inbox.snapshot();
         let ids: Vec<_> = friends.iter().flatten().map(|friend| friend.id).collect();
@@ -570,17 +648,23 @@ impl Client {
     pub fn request_profile(&self, avatar: Uuid) -> Result<SendId, SendError> {
         let mut state = lock(&self.state);
         let agent = state.link.as_ref().ok_or(SendError::NotActive)?.agent;
-        let request = state.send(Message::AvatarPropertiesRequest {
-            agent,
-            avatar_id: avatar.into_bytes(),
-        })?;
-        state.finish_profile(Err(ProfileError::Superseded));
-        state.internal.insert(request, InternalSend::Silent);
-        state.profile = Some(PendingProfile {
-            request,
-            avatar,
-            deadline: clock::now() + crate::REQUEST_TIMEOUT,
-        });
+        let deadline = clock::now() + crate::REQUEST_TIMEOUT;
+        let request = state.send(
+            Message::AvatarPropertiesRequest {
+                agent,
+                avatar_id: avatar.into_bytes(),
+            },
+            SendKind::Silent,
+        )?;
+        {
+            let mut owed = lock_owed(&state.owed);
+            owed.finish_profile(Err(ProfileError::Superseded));
+            owed.profile = Some(PendingProfile {
+                request,
+                avatar,
+                deadline,
+            });
+        }
         state.flush_and_wake();
         Ok(request)
     }
@@ -588,13 +672,16 @@ impl Client {
     /// Tells the others that the avatar started or stopped typing. It has no outcome event.
     pub fn set_typing(&self, to: Conversation, typing: bool) -> Result<(), SendError> {
         let mut state = lock(&self.state);
-        let id = match (to, typing) {
-            (Conversation::Nearby, true) => state.send_chat(START_TYPING, ""),
-            (Conversation::Nearby, false) => state.send_chat(STOP_TYPING, ""),
-            (Conversation::Im(peer), true) => state.send_im(peer, IM_START_TYPING, "typing"),
-            (Conversation::Im(peer), false) => state.send_im(peer, IM_STOP_TYPING, "typing"),
+        match (to, typing) {
+            (Conversation::Nearby, true) => state.send_chat(START_TYPING, "", SendKind::Silent),
+            (Conversation::Nearby, false) => state.send_chat(STOP_TYPING, "", SendKind::Silent),
+            (Conversation::Im(peer), true) => {
+                state.send_im(peer, IM_START_TYPING, "typing", SendKind::Silent)
+            }
+            (Conversation::Im(peer), false) => {
+                state.send_im(peer, IM_STOP_TYPING, "typing", SendKind::Silent)
+            }
         }?;
-        state.internal.insert(id, InternalSend::Silent);
         state.flush_and_wake();
         Ok(())
     }
@@ -610,7 +697,11 @@ impl Client {
     /// [`Event::Closed`] follows if a login had succeeded.
     pub fn log_out(&self) {
         let mut state = lock(&self.state);
-        state.finish_profile(Err(ProfileError::Closed));
+        {
+            let mut owed = lock_owed(&state.owed);
+            owed.finish_profile(Err(ProfileError::Closed));
+            owed.sends.log_out();
+        }
         state.pictures.clear();
         state.inbox = Inbox::default();
         state.session.log_out(clock::now());
@@ -625,7 +716,7 @@ impl Drop for Client {
 }
 
 fn resolve_names(
-    shared: &std::sync::Weak<Mutex<State>>,
+    shared: &std::sync::Weak<Shared>,
     request: SendId,
     endpoint: Option<(String, String)>,
     ids: &[Uuid],
@@ -671,20 +762,25 @@ fn resolve_names(
         return;
     }
     for ids in state.inbox.missing().chunks(NAME_BATCH) {
-        if let Ok(id) = state.send(Message::UuidNameRequest(ids.to_vec())) {
-            state.internal.insert(id, InternalSend::Silent);
-        }
+        _ = state.send(Message::UuidNameRequest(ids.to_vec()), SendKind::Silent);
     }
     state.flush_and_wake();
 }
 
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().expect("client lock poisoned")
+fn lock(shared: &Shared) -> MutexGuard<'_, State> {
+    shared
+        .state
+        .lock()
+        .unwrap_or_else(|damaged| shared.replace_damaged(damaged.into_inner()))
+}
+
+fn lock_owed(owed: &Mutex<Owed>) -> MutexGuard<'_, Owed> {
+    owed.lock().expect("nothing can fail under this lock")
 }
 
 struct Transport {
     socket: UdpSocket,
-    start: Sender<(Arc<Mutex<State>>, SocketAddr)>,
+    start: Sender<(Arc<Shared>, SocketAddr)>,
     waker: Waker,
 }
 
@@ -723,7 +819,7 @@ impl Drop for Link {
     fn drop(&mut self) {
         if let Ok(address) = self.socket.local_addr() {
             let now = clock::now();
-            let mut ports = lock(&RETIRED_PORTS);
+            let mut ports = RETIRED_PORTS.lock().expect("retired ports");
             ports.retain(|_, expires| *expires > now);
             ports.insert(address.port(), now + crate::REQUEST_TIMEOUT);
         }
@@ -744,9 +840,12 @@ fn fresh_socket(mut bind: impl FnMut() -> io::Result<UdpSocket>) -> io::Result<U
 }
 
 fn retired(port: u16) -> bool {
-    lock(&RETIRED_PORTS)
+    let now = clock::now();
+    RETIRED_PORTS
+        .lock()
+        .expect("retired ports")
         .get(&port)
-        .is_some_and(|expires| *expires > clock::now())
+        .is_some_and(|expires| *expires > now)
 }
 
 #[cfg(any(
@@ -807,10 +906,12 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Waker::new(poll.registry(), Token(1))?;
-    let (start, ready) = channel::<(Arc<Mutex<State>>, SocketAddr)>();
+    let (start, ready) = channel::<(Arc<Shared>, SocketAddr)>();
     thread::Builder::new().spawn(move || {
-        if let Ok((state, simulator)) = ready.recv() {
-            run(&state, poll, simulator);
+        if let Ok((shared, simulator)) = ready.recv()
+            && catch_unwind(AssertUnwindSafe(|| run(&shared, poll, simulator))).is_err()
+        {
+            shared.discard();
         }
     })?;
     Ok(Transport {
@@ -820,7 +921,7 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     })
 }
 
-fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
+fn run(shared: &Shared, mut poll: Poll, simulator: SocketAddr) {
     let mut ready = mio::Events::with_capacity(2);
     let mut buffer = vec![0; MAX_DATAGRAM];
     let mut deadline = clock::now();
@@ -831,10 +932,10 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
             panic!("waiting for the network failed: {error}");
         }
         #[cfg(test)]
-        assert!(lock(state).crash != Some(Crash::Waiting));
+        assert!(lock(shared).crash != Some(Crash::AfterPoll));
         let mut queued = 0;
         loop {
-            let mut state = lock(state);
+            let mut state = lock(shared);
             let Some(link) = &state.link else { return };
             let now = clock::now();
             let data = match link.socket.recv_from(&mut buffer) {
@@ -870,6 +971,22 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
 }
 
 impl State {
+    fn new(owed: Arc<Mutex<Owed>>) -> Self {
+        let events = lock_owed(&owed).events.clone();
+        Self {
+            session: Session::new(),
+            inbox: Inbox::default(),
+            link: None,
+            pictures: HashMap::new(),
+            picture_workers: 0,
+            events,
+            owed,
+            crashed: false,
+            #[cfg(test)]
+            crash: None,
+        }
+    }
+
     fn process(&mut self, data: Option<&[u8]>, now: Duration) -> Option<Duration> {
         if self.session.deadline()? <= now
             && !(data.is_some() && self.session.idle_timeout_due(now))
@@ -878,34 +995,33 @@ impl State {
             self.flush();
             self.session.deadline()?;
         }
-        if self.profile.as_ref().is_some_and(|p| p.deadline <= now) {
-            self.finish_profile(Err(ProfileError::Unavailable));
+        {
+            let mut owed = lock_owed(&self.owed);
+            if owed.profile.as_ref().is_some_and(|p| p.deadline <= now) {
+                owed.finish_profile(Err(ProfileError::Unavailable));
+            }
         }
         if let Some(bytes) = data {
             _ = self.session.receive(bytes, now);
             #[cfg(test)]
-            assert!(self.crash != Some(Crash::Reading));
+            assert!(self.crash != Some(Crash::BeforeFlush));
             self.flush();
         }
         let deadline = self.session.deadline()?;
         Some(
-            self.profile
+            lock_owed(&self.owed)
+                .profile
                 .as_ref()
                 .map_or(deadline, |p| p.deadline.min(deadline)),
         )
     }
 
-    fn finish_profile(&mut self, result: Result<Profile, ProfileError>) {
-        if let Some(pending) = self.profile.take() {
-            _ = self.events.send(Event::Profile {
-                request: pending.request,
-                avatar: pending.avatar,
-                result,
-            });
-        }
-    }
-
-    fn send_chat(&mut self, chat_type: u8, text: &str) -> Result<SendId, SendError> {
+    fn send_chat(
+        &mut self,
+        chat_type: u8,
+        text: &str,
+        kind: SendKind,
+    ) -> Result<SendId, SendError> {
         let link = self.link.as_ref().ok_or(SendError::NotActive)?;
         let message = Message::ChatFromViewer {
             agent: link.agent,
@@ -913,10 +1029,16 @@ impl State {
             chat_type,
             channel: 0,
         };
-        self.send(message)
+        self.send(message, kind)
     }
 
-    fn send_im(&mut self, peer: Uuid, dialog: u8, text: &str) -> Result<SendId, SendError> {
+    fn send_im(
+        &mut self,
+        peer: Uuid,
+        dialog: u8,
+        text: &str,
+        kind: SendKind,
+    ) -> Result<SendId, SendError> {
         let link = self.link.as_ref().ok_or(SendError::NotActive)?;
         let me = Uuid::from_bytes(link.agent.agent_id);
         let message = Message::ImprovedInstantMessage(InstantMessage {
@@ -939,10 +1061,10 @@ impl State {
                 metadata: Some(Vec::new()),
             }),
         });
-        self.send(message)
+        self.send(message, kind)
     }
 
-    fn send(&mut self, message: Message) -> Result<SendId, SendError> {
+    fn send(&mut self, message: Message, kind: SendKind) -> Result<SendId, SendError> {
         let now = clock::now();
         let result = match self.link.as_ref().ok_or(SendError::NotActive)?.mode {
             Mode::Local => self.session.send(message, now),
@@ -954,10 +1076,12 @@ impl State {
             ))]
             Mode::Grid => self.session.send_once(message, now),
         };
-        result.map_err(|error| match error {
+        let id = result.map_err(|error| match error {
             SessionError::Packet(_) => SendError::InvalidText,
             _ => SendError::NotActive,
-        })
+        })?;
+        lock_owed(&self.owed).sends.accepted(id, kind);
+        Ok(id)
     }
 
     fn flush_and_wake(&mut self) {
@@ -993,11 +1117,10 @@ impl State {
             Proto::Active => Some(Event::Active {
                 region: self.link.as_ref()?.region.clone(),
             }),
-            Proto::Acknowledged(id) => self
-                .internal
-                .remove(&id)
-                .is_none()
-                .then_some(Event::Acknowledged(id)),
+            Proto::Acknowledged(id) => {
+                lock_owed(&self.owed).settle(id, true);
+                None
+            }
             Proto::Unconfirmed(id) => {
                 if let Some(picture) = self
                     .pictures
@@ -1006,21 +1129,15 @@ impl State {
                 {
                     picture.reply = None;
                 }
-                if self.profile.as_ref().is_some_and(|p| p.request == id) {
-                    self.finish_profile(Err(ProfileError::Unavailable));
-                }
-                match self.internal.remove(&id) {
-                    Some(InternalSend::OfflineRequest) => Some(Event::OfflineRequestUnconfirmed),
-                    Some(InternalSend::Silent) => None,
-                    None => Some(Event::Unconfirmed(id)),
-                }
+                lock_owed(&self.owed).settle(id, false);
+                None
             }
             Proto::Closed(reason) => {
-                self.finish_profile(Err(ProfileError::Closed));
                 self.pictures.clear();
                 self.inbox = Inbox::default();
                 self.link = None;
-                Some(Event::Closed(reason))
+                lock_owed(&self.owed).close(Some(reason));
+                None
             }
             Proto::Message(Message::RegionHandshake(greeting)) => {
                 self.link.as_mut()?.region = greeting.sim_name;
@@ -1044,10 +1161,11 @@ impl State {
                 {
                     _ = sender.send(Uuid::from_bytes(reply.image_id));
                 }
-                if self.profile.as_ref()?.avatar != avatar {
+                if lock_owed(&self.owed).profile.as_ref()?.avatar != avatar {
                     return None;
                 }
-                self.finish_profile(Profile::from_reply(reply));
+                let result = Profile::from_reply(reply);
+                lock_owed(&self.owed).finish_profile(result);
                 None
             }
             Proto::Message(message) => self.translate_message(message),
@@ -1185,6 +1303,7 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
     });
     state.session.start_login().unwrap();
     state.session.log_out(Duration::ZERO);
+    lock_owed(&state.owed).sends.open(true);
     state
         .session
         .login_succeeded(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::simulator::{Simulator, chat_in, chat_out, pass};
-use crate::{CloseReason, Event, Message, Packet, SendId, Session};
+use crate::{CloseReason, Event, Message, Outcomes, Packet, SendId, Session};
 use stateright::{Checker, HasDiscoveries, Model, Property};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -74,6 +74,7 @@ enum Login {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct World {
     viewer: Session,
+    outcomes: Outcomes<()>,
     now: Duration,
     region: Simulator,
     to_region: BTreeMap<Vec<u8>, u8>,
@@ -133,11 +134,18 @@ impl World {
         while let Some(event) = self.viewer.poll_event() {
             match event {
                 Event::Active => self.seen.active = true,
-                Event::Acknowledged(id) => *self.seen.acknowledged.entry(id).or_default() += 1,
-                Event::Unconfirmed(id) => *self.seen.unconfirmed.entry(id).or_default() += 1,
+                Event::Acknowledged(id) => {
+                    self.outcomes.settle(id);
+                    *self.seen.acknowledged.entry(id).or_default() += 1;
+                }
+                Event::Unconfirmed(id) => {
+                    self.outcomes.settle(id);
+                    *self.seen.unconfirmed.entry(id).or_default() += 1;
+                }
                 Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
                 Event::Message(_) | Event::Presence { .. } => {}
                 Event::Closed(reason) => {
+                    self.outcomes.close(Some(reason.clone()));
                     self.seen.closed = Some(reason);
                     self.seen.login = Login::None;
                 }
@@ -149,6 +157,7 @@ impl World {
     fn for_next_login(self) -> Self {
         Self {
             viewer: self.viewer,
+            outcomes: self.outcomes,
             logins: self.logins + 1,
             seen: CurrentLogin {
                 login: Login::Pending,
@@ -288,6 +297,7 @@ impl Model for Limits {
             }
             Action::LoginSucceeds => {
                 world.seen.login = Login::Online;
+                world.outcomes.open(world.seen.cancelled);
                 let pass = pass(world.logins);
                 world.seen.login_result_refused = if self.chat_check {
                     world.viewer.login_succeeded_with_cleanup(pass, world.now)
@@ -303,6 +313,7 @@ impl Model for Limits {
             Action::LogOut => {
                 world.seen.cancelled = !world.seen.active;
                 world.seen.log_out_at = Some(world.now);
+                world.outcomes.log_out();
                 world.viewer.log_out(world.now);
             }
             Action::ViewerChats => {
@@ -312,7 +323,9 @@ impl Model for Limits {
                 } else {
                     world.viewer.send(chat, world.now)
                 };
-                world.seen.sends.insert(id.ok()?);
+                let id = id.ok()?;
+                world.outcomes.accepted(id, ());
+                world.seen.sends.insert(id);
             }
             Action::RegionChats => {
                 let datagram = world.region.send(chat_in("ha"));
@@ -380,6 +393,24 @@ impl Model for Limits {
                     outcomes.map(|times| usize::from(*times)).sum::<usize>() == settled.len()
                         && settled.is_subset(&w.seen.sends)
                         && (w.seen.closed.is_none() || settled == w.seen.sends)
+                },
+            ),
+            Property::always(
+                "losing the session settles the remaining sends and closes once",
+                |_, w: &World| {
+                    let mut outcomes = w.outcomes.clone();
+                    let lost = outcomes.close(None).map(|(sends, reason)| {
+                        (sends.into_keys().collect::<BTreeSet<_>>(), reason)
+                    });
+                    let expected = (w.seen.login == Login::Online).then(|| {
+                        let reason = if w.seen.log_out_at.is_some() {
+                            CloseReason::LogoutUnconfirmed
+                        } else {
+                            CloseReason::TimedOut
+                        };
+                        (&w.seen.sends - &w.settled(), reason)
+                    });
+                    lost == expected && outcomes.close(None).is_none()
                 },
             ),
             Property::always(
