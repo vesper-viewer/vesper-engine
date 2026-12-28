@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+#[cfg(test)]
+mod crash_tests;
 mod picture;
 pub use picture::PictureError;
 
@@ -221,6 +223,17 @@ struct State {
     picture_workers: usize,
     profile: Option<PendingProfile>,
     events: Sender<Event>,
+    #[cfg(test)]
+    crash: Option<Crash>,
+}
+
+/// Where a test makes the network thread panic.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Crash {
+    Waiting,
+    /// Holding the state, after the session read a packet and before its events left.
+    Reading,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,6 +270,8 @@ impl Client {
             picture_workers: 0,
             profile: None,
             events,
+            #[cfg(test)]
+            crash: None,
         };
         let state = Arc::new(Mutex::new(state));
         (Self { state }, receiver)
@@ -815,6 +830,8 @@ fn run(state: &Mutex<State>, mut poll: Poll, simulator: SocketAddr) {
         {
             panic!("waiting for the network failed: {error}");
         }
+        #[cfg(test)]
+        assert!(lock(state).crash != Some(Crash::Waiting));
         let mut queued = 0;
         loop {
             let mut state = lock(state);
@@ -866,6 +883,8 @@ impl State {
         }
         if let Some(bytes) = data {
             _ = self.session.receive(bytes, now);
+            #[cfg(test)]
+            assert!(self.crash != Some(Crash::Reading));
             self.flush();
         }
         let deadline = self.session.deadline()?;
