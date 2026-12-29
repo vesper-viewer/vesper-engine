@@ -40,6 +40,10 @@ struct Region {
 
 impl Region {
     fn admit(client: &Client) -> Self {
+        Self::admit_with(|url| _ = client.log_in(url, credentials()).unwrap())
+    }
+
+    fn admit_with(log_in: impl FnOnce(&str) + Send) -> Self {
         let (socket, http) = region_sockets();
         let port = socket.local_addr().unwrap().port();
         let login = Server::http("127.0.0.1:0").unwrap();
@@ -50,10 +54,9 @@ impl Region {
             &format!("<member><name>seed_capability</name><value>{seed}</value></member></struct>"),
         );
         thread::scope(|threads| {
-            let attempt = threads.spawn(|| client.log_in(&url, credentials()));
+            threads.spawn(|| log_in(&url));
             let request = login.recv_timeout(WAIT).unwrap().unwrap();
             request.respond(Response::from_string(answer)).unwrap();
-            attempt.join().unwrap().unwrap();
         });
         Self { socket, http }
     }
@@ -171,6 +174,31 @@ fn listening_starts_with_the_login_and_logout_stops_it_at_once() {
     assert_eq!(events.recv_timeout(WAIT).unwrap(), Event::Acknowledged(id));
     region.finish_logout(&events);
     region.quiet();
+}
+
+#[cfg(all(feature = "unattended-login", target_os = "linux"))]
+#[test]
+fn a_failed_entry_stops_listening_when_it_logs_out() {
+    use crate::unattended::{Destination, Login, PasswordHash};
+    let (client, events) = listening();
+    let login = Login {
+        first_name: "Ada".into(),
+        last_name: "Resident".into(),
+        password: PasswordHash::of("test-only"),
+        version: [1, 0, 0, 0],
+    };
+    let region = Region::admit_with(|url| {
+        _ = client
+            .log_in_unattended(Destination::Local(url), &login)
+            .unwrap();
+    });
+    region.open_queue();
+    let _held = region.poll();
+    lock(&client.state).process(None, crate::clock::now() + Duration::from_secs(61));
+    assert!(client.entry_failed());
+    listener_is_gone(&client);
+    region.quiet();
+    assert!(events.try_recv().is_err());
 }
 
 #[test]
@@ -292,6 +320,25 @@ fn a_panic_on_the_listening_thread_settles_every_send_and_closes_once() {
         assert_eq!(events.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
         region.quiet();
     }
+}
+
+#[test]
+fn a_panic_on_the_listening_thread_stops_an_idle_network_thread() {
+    let (client, events) = listening();
+    let region = Region::enter(&client, &events);
+    let waiting = region.poll();
+    thread::sleep(QUIET);
+    lock(&client.state).crash = Some(Crash::ListenerUnlocked);
+    waiting.respond(batch(1, "crash")).unwrap();
+    assert_eq!(
+        events.recv_timeout(WAIT).unwrap(),
+        Event::Closed(CloseReason::TimedOut)
+    );
+    drop(client);
+    assert_eq!(
+        events.recv_timeout(PROMPT),
+        Err(RecvTimeoutError::Disconnected)
+    );
 }
 
 #[test]

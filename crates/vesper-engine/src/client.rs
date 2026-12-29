@@ -260,7 +260,10 @@ impl Shared {
             crashed: true,
             ..State::new(Arc::clone(&self.owed))
         };
-        let _damaged = std::mem::replace(&mut *state, replacement);
+        let damaged = std::mem::replace(&mut *state, replacement);
+        if let Some(link) = &damaged.link {
+            _ = link.waker.wake();
+        }
         self.state.clear_poison();
         lock_owed(&self.owed).close(None);
         state
@@ -366,7 +369,7 @@ enum Mode {
 
 struct Link {
     socket: UdpSocket,
-    waker: Waker,
+    waker: Arc<Waker>,
     agent: AgentData,
     name: String,
     region: String,
@@ -810,9 +813,7 @@ impl Client {
         state.pictures.clear();
         state.inbox = Inbox::default();
         #[cfg(feature = "region-events")]
-        if let Some(link) = &mut state.link {
-            link.listener = None;
-        }
+        state.stop_listening();
         state.session.log_out(clock::now());
         state.flush_and_wake();
     }
@@ -890,7 +891,7 @@ fn lock_owed(owed: &Mutex<Owed>) -> MutexGuard<'_, Owed> {
 struct Transport {
     socket: UdpSocket,
     start: Sender<(Arc<Shared>, SocketAddr)>,
-    waker: Waker,
+    waker: Arc<Waker>,
 }
 
 fn connect<E: From<LoginError>>(
@@ -1020,9 +1021,12 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     };
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
-    let waker = Waker::new(poll.registry(), Token(1))?;
+    let waker = Arc::new(Waker::new(poll.registry(), Token(1))?);
+    let kept = Arc::clone(&waker);
     let (start, ready) = channel::<(Arc<Shared>, SocketAddr)>();
     thread::Builder::new().spawn(move || {
+        // Linux drops a wake whose descriptor closes before the thread runs.
+        let _kept = kept;
         if let Ok((shared, simulator)) = ready.recv()
             && catch_unwind(AssertUnwindSafe(|| run(&shared, poll, simulator))).is_err()
         {
@@ -1114,6 +1118,10 @@ impl State {
             && !(data.is_some() && self.session.idle_timeout_due(now))
         {
             self.session.tick(now);
+            #[cfg(feature = "region-events")]
+            if self.session.entry_failed() {
+                self.stop_listening();
+            }
             self.flush();
             self.session.deadline()?;
         }
@@ -1479,7 +1487,7 @@ fn a_new_login_skips_a_recently_retired_port() {
     let poll = Poll::new().unwrap();
     drop(Link {
         socket: UdpSocket::from_std(retired.try_clone().unwrap()),
-        waker: Waker::new(poll.registry(), Token(1)).unwrap(),
+        waker: Arc::new(Waker::new(poll.registry(), Token(1)).unwrap()),
         agent: AgentData {
             agent_id: [1; 16],
             session_id: [2; 16],

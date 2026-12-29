@@ -99,7 +99,13 @@ fn deliver(shared: &Shared, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
     }
 }
 
-#[cfg(not(test))]
 impl super::State {
+    pub(super) fn stop_listening(&mut self) {
+        if let Some(link) = &mut self.link {
+            link.listener = None;
+        }
+    }
+
+    #[cfg(not(test))]
     fn region_event(&mut self, _: &RegionEvent<'_>) {}
 }
