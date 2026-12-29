@@ -39,3 +39,5 @@ jobs:
         run: scripts/test-chat
       - name: Check friends and stored IMs on a fresh OpenSimulator
         run: scripts/test-chat --friends
+      - name: Teleport between OpenSimulator regions
+        run: scripts/test-chat --teleport

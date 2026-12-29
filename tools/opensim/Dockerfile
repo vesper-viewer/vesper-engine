@@ -44,4 +44,10 @@ RUN --network=none set -eu; \
 FROM friends AS pictures
 COPY --from=picture-build --chown=app:app /opensim/bin/OpenSim.Region.CoreModules.dll /opensim/bin/
 
+# A neighbor of Welcome Area and a distant region. The map keeps listing Mesa after it goes offline.
+FROM runtime AS travel
+COPY Travel.ini Regions/
+RUN sed -i '/^\[GridService\]$/a Region_Mesa = "Persistent"' config-include/StandaloneCommon.ini \
+    && grep -q '^Region_Mesa' config-include/StandaloneCommon.ini
+
 FROM runtime AS default
