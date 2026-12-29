@@ -39,7 +39,7 @@ pub(crate) struct Region {
 }
 
 impl Region {
-    fn admit(client: &Client) -> Self {
+    pub(crate) fn admit(client: &Client) -> Self {
         Self::admit_with(|url| _ = client.log_in(url, credentials()).unwrap())
     }
 

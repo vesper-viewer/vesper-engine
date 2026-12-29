@@ -4,7 +4,7 @@ Vesper Engine is the Rust core for [Vesper Viewer](https://github.com/vesper-vie
 
 ## Status
 
-Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. The project owner has confirmed that the iPhone app signs in and chats on Second Life. Chat with the Linux terminal client is untested there, and so is [unattended sign-in](#unattended-linux-sign-in). The local client also reads friends, presence, display names and stored IMs, which have no recorded check on Second Life. The engine keeps no message history on disk and does not support group chat.
+Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. The project owner has confirmed that the iPhone app signs in and chats on Second Life. Chat with the Linux terminal client is untested there, and so is [unattended sign-in](#unattended-linux-sign-in). The local client also reads friends, presence, display names and stored IMs, which have no recorded check on Second Life. The engine keeps no message history on disk and does not support group chat. A Linux program can take part in a [conference](#conferences), a private chat with several people.
 
 - `vesper-proto` encodes and decodes UDP packets. Its `Session` handles region entry, acknowledgements, retransmission, duplicate packets and logout without network I/O.
 - `vesper-engine` runs login and the UDP connection. It delivers events in arrival order. Only explicit picture requests for friends or direct conversations fetch images.
@@ -118,9 +118,9 @@ If the engine's network thread panics, every pending send still gets its one out
 
 ## Region events
 
-The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine uses it for [teleports](#teleport). It has not been tried on Second Life.
+The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine uses it for [teleports](#teleport) and [conferences](#conferences). It has not been tried on Second Life.
 
-Call `listen_for_region_events` on a new `Client` before you log in. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends, and one more of each while the avatar moves between regions. A client that does not call it never contacts the queue.
+Call `listen_for_region_events` on a new `Client` before you log in. It needs nothing else, such as a region to go to. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends, and one more of each while the avatar moves between regions. A client that does not call it never contacts the queue.
 
 A queue failure never ends the session. The engine retries, waiting up to 8 seconds between attempts. If the listening thread panics, the session ends as it does after a panic on the network thread.
 
@@ -166,6 +166,33 @@ Call `text()` on a `DisplayName` when it does not matter whether the avatar chos
 - A name that is still on its way when the avatar arrives in another region is asked for again there. While she crosses, asking returns `NotActive`, as `send` does.
 - Requested names, their avatar IDs and service addresses never appear in errors, `Debug` output or logs. `Debug` output of a `Friend` hides them too. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
 
+## Conferences
+
+With the optional `conferences` feature, a program can accept an invitation to a conference, Second Life's private chat with several people. It can then listen, send text, count who is there and leave. This has been tested against a stand-in server only. It has not been tried on Second Life. Public documentation leaves much of it open, so see [what is still a guess](.agents/skills/verify-engine/features/conferences.md#protocol-evidence-and-limits).
+
+1. Call `listen_for_region_events` before you log in. Invitations arrive there.
+2. Read `Event::Conference(event)`. `event.conference` is the conference's ID and `event.news` is what happened.
+3. On `Invited`, call `accept_conference(id)` to join or `leave_conference(id)` to decline. The engine never joins on its own.
+4. After `Joined(Ok(()))`, call `send_to_conference(id, text)` and `leave_conference(id)` as you like.
+
+| `ConferenceNews` | Meaning |
+| --- | --- |
+| `Invited { by, text }` | Someone invites the avatar by saying this. |
+| `Unclear` | The invitation may be to a group chat. It cannot be accepted. |
+| `Joined(result)` | The one answer to an accepted invitation, in about a minute at most. After `Unavailable`, accept again or leave. |
+| `Listeners(count)` | How many others are there, without the avatar. `None` means that the grid has not said. It follows `Joined(Ok(()))` and every change. |
+| `Message { from, text }` | Someone else said this. Identify speakers by `from.id`. |
+| `Refused` | The grid says that something the avatar did here failed. It does not say what. |
+| `Ended` | The conference closed or the invitation was withdrawn. |
+
+- **Group chat stays out.** A Second Life group invites in the same way as a conference. For each invitation the engine asks for the avatar's group list and waits up to a minute for it. It drops an invitation from one of her groups. If no list arrives, or the invitation claims to be from a group that is not on the list, the news is `Unclear`.
+- **Results.** Each accepted send gets one `Acknowledged` or `Unconfirmed`, even if the conference ends first. `Acknowledged` means only that the region received the text. It does not show that anyone in the conference saw it.
+- **Teleport.** The avatar stays in her conferences, and the count carries over. While she crosses, accepting and sending return `NotActive`. A line still waiting when she arrives becomes `Unconfirmed`.
+- **Logout and reconnecting.** `log_out` leaves every conference first. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
+- **Repeats.** An invitation that the region sends twice is reported once. A later conference with the same people has the same ID, so do not take a known ID for a repeat.
+- **Counting.** The count is the last word from the grid when you read it. Someone can enter before your next line arrives.
+- `Debug` output of a `ConferenceEvent` hides IDs, names and text. None of them appear in errors or logs.
+
 ## Development
 
 On Linux the TLS dependency builds OpenSSL from source. Install a C compiler, Make and Perl. Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.
@@ -178,7 +205,7 @@ cargo build --locked
 scripts/check
 ```
 
-The check runs rustfmt, Clippy and dependency license checks. GitHub Actions runs the same check, `cargo test --workspace --all-features --locked` and `scripts/test-chat` on Linux. See [CONTRIBUTING.md](CONTRIBUTING.md) for sign-off instructions.
+The check runs rustfmt, Clippy and dependency license checks. GitHub Actions runs the same check, `cargo test --workspace --all-features --locked`, `scripts/test-conference` and `scripts/test-chat` on Linux. See [CONTRIBUTING.md](CONTRIBUTING.md) for sign-off instructions.
 
 ## License
 

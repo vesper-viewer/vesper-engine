@@ -9,6 +9,8 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 mod client;
 mod clock;
+#[cfg(feature = "conferences")]
+mod conference;
 #[cfg(all(
     any(feature = "supervised-login", feature = "unattended-login"),
     target_os = "linux"
@@ -47,6 +49,8 @@ pub mod supervised;
 #[cfg(all(feature = "unattended-login", target_os = "linux"))]
 pub mod unattended;
 
+#[cfg(feature = "conferences")]
+pub use client::ConferenceError;
 #[cfg(feature = "region-events")]
 pub use client::TeleportError;
 pub use client::{
@@ -55,6 +59,8 @@ pub use client::{
 };
 #[cfg(feature = "display-names")]
 pub use client::{DisplayName, NameError};
+#[cfg(feature = "conferences")]
+pub use conference::{ConferenceEvent, ConferenceNews, JoinError};
 pub use inbox::Friend;
 #[cfg(feature = "chat-rehearsal")]
 pub use login::Fixture;

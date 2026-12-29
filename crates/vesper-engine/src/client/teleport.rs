@@ -213,6 +213,10 @@ impl State {
             return;
         };
         self.inbox.move_to(services);
+        #[cfg(feature = "conferences")]
+        if let Some(conferences) = &mut self.conferences {
+            conferences.ask_again_in_new_region();
+        }
         for picture in self.pictures.values_mut() {
             picture.reply = None;
         }

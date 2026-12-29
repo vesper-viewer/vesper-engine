@@ -1,0 +1,76 @@
+# Verify conferences
+
+A program with the `conferences` feature takes part in a conference, Second Life's private chat with several people. Invitations, the member list and the end of a conference arrive in the region's [event queue](events.md). Lines go both ways as instant messages.
+
+Run these commands on Linux with Python 3.10 or later and OpenSSL. Use local servers only.
+
+```sh
+cargo test --locked -p vesper-engine --lib --all-features conference
+scripts/test-conference
+```
+
+## Unit checks
+
+The [rule tests](../../../../crates/vesper-engine/src/conference/tests.rs) run without a network. The [client tests](../../../../crates/vesper-engine/src/client/conferences/tests.rs) and [teleport tests](../../../../crates/vesper-engine/src/client/teleport/tests/conferences.rs) use scripted regions on loopback. Confirm these results.
+
+| Case | Result |
+| --- | --- |
+| An invitation arrives before the avatar is in the region | The engine asks for her groups once she is there. `Invited` follows the list. |
+| The list arrived before the invitation | It does not count. The engine asks again. |
+| The invitation is from one of her groups | No news, and it cannot be accepted |
+| No list within a minute, or a list that is unreadable or someone else's | `Unclear`, and it cannot be accepted |
+| The invitation claims a group that is not on the list | `Unclear` |
+| A later list contains a conference she is in | She leaves. `Ended` follows. |
+| The same invitation arrives again, even after she left | No news. Without a timestamp, this holds for ten minutes. |
+| An invitation, member update or list is unreadable | An invitation is ignored. After an unreadable update the count is `None`. |
+| The grid refuses the accept or does not answer | `Joined(Err(Unavailable))`. She can accept again. |
+| She leaves during the accept | `Joined(Err(Closed))` at once. The grid hears that she left after it answers. |
+| The conference closes, or she leaves, during a send | The send still gets its one result. |
+| Logout or a crash during an accept or a send | One result for each, then one closing event |
+| A teleport | She stays in the conference. A waiting line is `Unconfirmed`. A waiting invitation is sorted in the new region. |
+
+- A line that arrives both as an invitation and as a message within ten seconds is reported once. The same line on one path twice is two lines.
+- A line spoken while she joins is reported after `Joined(Ok(()))`.
+- Entering, leaving and entering again counts once. A member update that arrives during the accept beats the list in the answer.
+- Without listening for region events, nothing is asked and nobody can invite her.
+
+## The stand-in server
+
+OpenSimulator has no conferences and the disposable region has no groups. `scripts/test-conference` therefore runs the [example program](../../../../crates/vesper-engine/examples/conference.rs) against its own HTTPS and UDP server. The program signs in unattended, asks for no region and has no terminal. The script reads every packet and request itself and checks these steps.
+
+1. A conference, a group chat and an odd invitation arrive before the group list. The program shows nothing until the list arrives. It then joins the conference only and reports the odd one as `Unclear`.
+2. Ben speaks. The program answers with his name and the number of listeners. It ignores the echo of its own line.
+3. Dee enters and speaks, and the next answer has the new count.
+4. The same invitations and member update arrive again under new numbers. Nothing happens.
+5. The conference closes while a line is waiting. The line still gets its one result.
+6. Ben invites her again, twice. She leaves once when asked and once by signing out. Each time the server must receive the leave before anything else.
+7. The output at trace level contains no name, text, ID, address, password or hash.
+
+## Protocol evidence and limits
+
+Second Life's documentation settles little of this. The engine was written from the sources below, and no code comes from them.
+
+- The [ImprovedInstantMessage page](https://wiki.secondlife.com/wiki/ImprovedInstantMessage) gives dialog 17 for a message to a session and 18 for leaving one.
+- The [EventQueueGet page](https://wiki.secondlife.com/wiki/EventQueueGet) names the events and leaves their contents empty. The [ChatSessionRequest page](https://wiki.secondlife.com/wiki/ChatSessionRequest) does not describe accepting an invitation.
+- The [message template](https://github.com/secondlife/master-message-template/blob/master/message_template.msg) describes `AgentDataUpdateRequest` as asking for an update without changing anything.
+- The fields and the accept request come from [LibreMetaverse](https://github.com/cinderblocks/libremetaverse/tree/549a2458fd6579b56f9bfa9375e7da4035916fba) and [node-metaverse](https://github.com/CasperTech/node-metaverse/tree/9c0652c876aa405f1b587912fd8426e99eb9b549), and the event shapes also from [OpenSimulator](https://github.com/opensim/opensim/tree/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d).
+
+- [SLNG](https://github.com/ClifHofmann/SLNG/tree/4ab6689e8d9575253051f53a8591c251dbf2666a), an MIT-licensed client, reports from Second Life that lines reached nobody without the region's ID and a one-byte bucket. It sends lines and leaves to the inviter and leaves before it logs out, because the grid kept old members.
+
+These are guesses until someone checks them on Second Life.
+
+| Guess | If it is wrong |
+| --- | --- |
+| The region answers `AgentDataUpdateRequest` with a complete, current `AgentGroupDataUpdate`, also for an avatar without groups | Every invitation is `Unclear` |
+| An invitation to a conference has `from_group` unset | Conferences are `Unclear` |
+| The accept request is right, and its answer lists the members | `Unavailable`, or the count stays `None` |
+| Lines and leaves need the region's ID, a one-byte bucket and the inviter's address | The region acknowledges them and nobody sees them |
+| The grid can send one line both as an invitation and as a message, seconds apart | The second of two equal lines can be lost |
+| Member updates arrive for everyone who enters or leaves, also after a teleport | The count is wrong |
+| A teleport keeps her in the conference | She stops hearing it and gets no `Ended` |
+| The grid keeps an avatar in a conference after logout unless she leaves | The leave at logout is not needed |
+| `ForceCloseChatterBoxSession` ends a conference. `ChatterBoxSessionEventReply` reports a failure without ending it. | `Ended` is missing, or she stays in a closed conference |
+
+After a crash or a lost connection nothing tells the grid that she left. She may still count as a member, and the grid may not invite her again until the others start a new conference.
+
+Nothing here has contacted Second Life.

@@ -20,6 +20,8 @@
 
 [Verify a teleport](teleport.md) covers going to a region by name, refusals, broken moves and the time until she can chat again.
 
+[Verify conferences](conferences.md) covers a private chat with several people, telling it from a group chat, counting listeners and leaving, against a stand-in server.
+
 [Verify friends and offline messages](friends.md) covers roster identity, name resolution, presence ordering and stored IMs across sign-ins.
 
 [Verify display names](names.md) covers asking for any avatar's name, failures, remembered names, a teleport during a lookup and lookup speed.

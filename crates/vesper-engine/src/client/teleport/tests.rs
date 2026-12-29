@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(feature = "conferences")]
+mod conferences;
 #[cfg(feature = "display-names")]
 mod names;
 #[cfg(feature = "display-names")]

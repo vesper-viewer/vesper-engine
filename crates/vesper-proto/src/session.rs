@@ -4,7 +4,7 @@ mod teleport;
 mod tests;
 
 use crate::{
-    AgentData, Error, MapBlock, Message, Packet,
+    AgentData, Error, MapBlock, Message, Packet, Uuid,
     circuit::{Circuit, Purpose, Receipt},
 };
 use std::{collections::VecDeque, time::Duration};
@@ -223,6 +223,7 @@ struct Online {
 struct Connection {
     id: CircuitId,
     region: Option<String>,
+    region_id: Uuid,
     agent: AgentData,
     circuit_code: u32,
     circuit: Circuit,
@@ -369,14 +370,23 @@ impl Session {
     /// The name of the region the avatar is in. It changes when a teleport arrives. Nothing is
     /// certain if the old region closes before that.
     pub fn region(&self) -> Option<&str> {
+        self.current()?.region.as_deref()
+    }
+
+    /// The ID of the region that [`region`](Self::region) names.
+    pub fn region_id(&self) -> Option<Uuid> {
+        let current = self.current()?;
+        current.region.as_ref().map(|_| current.region_id)
+    }
+
+    fn current(&self) -> Option<&Connection> {
         let Phase::Online(online) = &self.phase else {
             return None;
         };
-        let current = match &online.left {
-            None if online.is_crossing() => return None,
-            left => left.as_ref().unwrap_or(&online.here),
-        };
-        current.region.as_deref()
+        match &online.left {
+            None if online.is_crossing() => None,
+            left => Some(left.as_ref().unwrap_or(&online.here)),
+        }
     }
 
     /// Waits up to four seconds for pending sends, then up to five for the logout reply.
@@ -699,6 +709,7 @@ impl Connection {
         let mut connection = Self {
             id,
             region: None,
+            region_id: Uuid::default(),
             agent,
             circuit_code,
             circuit: Circuit::new(now),
@@ -854,6 +865,7 @@ impl Connection {
         let entered = matches!(&message, Message::AgentMovementComplete { agent, .. } if *agent == self.agent);
         let greeting = if let Message::RegionHandshake(region) = &message {
             self.region = Some(region.sim_name.clone());
+            self.region_id = region.region_id;
             true
         } else {
             false

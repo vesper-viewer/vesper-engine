@@ -327,6 +327,14 @@ fn presence_and_offline_retrieval() {
 }
 
 #[test]
+fn asking_for_groups() {
+    sample(
+        "400102030400ffff01821111111111111111111111111111111122222222222222222222222222222222",
+        Message::AgentDataUpdateRequest(AGENT),
+    );
+}
+
+#[test]
 fn account_name_lookup() {
     sample(
         "400102030400ffff00eb0122222222222222222222222222222222",

@@ -169,6 +169,10 @@ impl Simulator {
     }
 }
 
+pub fn region_id(name: &str) -> crate::Uuid {
+    [name.as_bytes()[0]; 16]
+}
+
 fn region_handshake(name: &str) -> Message {
     Message::RegionHandshake(Box::new(RegionHandshake {
         region_flags: 0,
@@ -183,7 +187,7 @@ fn region_handshake(name: &str) -> Message {
         terrain_detail: [[0; 16]; 4],
         terrain_start_height: [0.; 4],
         terrain_height_range: [0.; 4],
-        region_id: [0x44; 16],
+        region_id: region_id(name),
         cpu_class_id: 0,
         cpu_ratio: 0,
         colo_name: String::new(),

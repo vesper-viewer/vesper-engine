@@ -109,6 +109,8 @@ fn deliver(
         #[cfg(test)]
         state.record(event);
         state.teleport_event(shared, circuit, event);
+        #[cfg(feature = "conferences")]
+        state.conference_event(event);
     }
 }
 

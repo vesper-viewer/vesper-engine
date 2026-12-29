@@ -16,10 +16,15 @@ ios-login-proof = []
 ios-login-fixture = ["ios-login"]
 supervised-chat = ["supervised-login", "rustix/net"]
 chat-rehearsal = []
+conferences = ["region-events"]
 display-names = ["dep:log"]
 region-events = ["dep:base64", "dep:log"]
 supervised-login = []
 unattended-login = ["rustix/net", "dep:log"]
+
+[[example]]
+name = "conference"
+required-features = ["conferences", "unattended-login"]
 
 [[example]]
 name = "unattended"
