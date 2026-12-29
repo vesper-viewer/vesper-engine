@@ -1218,7 +1218,7 @@ fn run(shared: &Arc<Shared>, mut poll: Poll, waker: &Arc<Waker>) {
             state.start_lookup(shared);
             if data.is_none() {
                 #[cfg(feature = "nearby-avatars")]
-                state.expire_nearby(now);
+                state.expire_nearby();
                 deadline = next;
                 break;
             }

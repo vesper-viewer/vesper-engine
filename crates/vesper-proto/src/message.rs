@@ -217,8 +217,9 @@ pub enum Message {
         agent_id: Uuid,
         reason: String,
     },
-    /// Simulators send this unasked. An unreadable one decodes as [`Unknown`](Self::Unknown), so
-    /// the circuit still counts and acknowledges it.
+    /// Simulators send this unasked. An unreadable one decodes as an empty
+    /// [`Unknown`](Self::Unknown). The circuit still counts and acknowledges it, and `Debug` cannot
+    /// show who is where.
     CoarseLocationUpdate(CoarseLocations),
     /// The ID includes the frequency prefix. The payload excludes appended ACKs.
     Unknown {
@@ -392,16 +393,13 @@ impl Message {
                 agent_id: r.array()?,
                 reason: text(r.short()?)?,
             },
-            COARSE_LOCATIONS => {
-                let payload = r.0;
-                match CoarseLocations::read(&mut r) {
-                    Ok(locations) => Self::CoarseLocationUpdate(locations),
-                    Err(_) => Self::Unknown {
-                        id,
-                        payload: payload.to_vec(),
-                    },
-                }
-            }
+            COARSE_LOCATIONS => match CoarseLocations::read(&mut r) {
+                Ok(locations) => Self::CoarseLocationUpdate(locations),
+                Err(_) => Self::Unknown {
+                    id,
+                    payload: Vec::new(),
+                },
+            },
             id => Self::Unknown {
                 id,
                 payload: r.0.to_vec(),

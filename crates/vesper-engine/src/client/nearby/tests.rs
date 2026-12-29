@@ -2,7 +2,7 @@
 #[cfg(target_os = "linux")]
 mod opensim;
 
-use crate::{Event, NearbyAvatar, NearbyEvent, Position, Uuid, client::support::AGENT};
+use crate::{Client, Event, NearbyAvatar, NearbyEvent, Position, Uuid, client::support::AGENT};
 use vesper_proto::{CoarseLocations, Message};
 
 pub(crate) fn listed(others: &[(Uuid, [u8; 3])]) -> Message {
@@ -32,10 +32,17 @@ pub(crate) fn appeared(id: Uuid, position: [u8; 3]) -> Event {
     Event::Nearby(NearbyEvent::Appeared(someone(id, position, false)))
 }
 
+/// As if whoever is missing had been missing this much longer.
+pub(crate) fn age(client: &Client, seconds: u64) {
+    let mut state = crate::client::lock(&client.state);
+    let line = state.residence().unwrap();
+    line.crowd.age(std::time::Duration::from_secs(seconds));
+}
+
 /// Everything a program can print about who is nearby.
 #[cfg(all(feature = "unattended-login", target_os = "linux"))]
 pub(crate) fn debug_output(
-    client: &crate::Client,
+    client: &Client,
     events: &std::sync::mpsc::Receiver<Event>,
     region: &std::net::UdpSocket,
 ) -> String {

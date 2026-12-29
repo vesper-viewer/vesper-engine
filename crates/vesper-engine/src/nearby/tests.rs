@@ -19,6 +19,15 @@ fn report(listed: &[(Uuid, [u8; 3])]) -> CoarseLocations {
     }
 }
 
+impl Crowd {
+    /// Moves every absence so far into the past.
+    pub fn age(&mut self, time: Duration) {
+        for other in self.others.values_mut() {
+            other.missing_since = other.missing_since.map(|since| since - time);
+        }
+    }
+}
+
 /// One region that reports once a second.
 struct Region {
     crowd: Crowd,
@@ -28,11 +37,13 @@ struct Region {
 
 impl Region {
     fn empty() -> Self {
-        Self {
+        let mut region = Self {
             crowd: Crowd::new(ME),
             now: seconds(100),
             reports: 0,
-        }
+        };
+        assert!(region.crowd.take_news().is_empty());
+        region
     }
 
     fn settled(there: &[Uuid]) -> Self {
@@ -63,12 +74,12 @@ impl Region {
 
     fn wait(&mut self, count: u64) {
         self.now += seconds(count);
-        self.crowd.expire(self.now);
+        self.crowd.expire();
     }
 
     /// The ID, and whether that avatar just came. None if it left.
     fn news(&mut self) -> Vec<(Uuid, Option<bool>)> {
-        let news = self.crowd.news.drain(..);
+        let news = self.crowd.take_news().into_iter();
         news.map(|news| match news {
             NearbyEvent::Appeared(avatar) => (avatar.id, Some(avatar.arrived)),
             NearbyEvent::Left(id) => (id, None),
@@ -125,16 +136,20 @@ fn whoever_the_first_reports_list_was_there_first() {
 #[test]
 fn whoever_was_listed_before_she_was_admitted_was_there_first() {
     let mut region = Region::empty();
+    region.crowd = Crowd::new(ME);
     let early = report(&[(ADA, HERE)]);
     region.crowd.hear(-1, &early, false, seconds(1));
     region.lists(&[ADA, BEN]);
     assert_eq!(region.news(), [(ADA, Some(false)), (BEN, Some(false))]);
+    assert_eq!(region.news(), []);
 }
 
 #[test]
 fn leaving_takes_thirty_seconds_without_being_listed() {
     let mut region = Region::settled(&[ADA, BEN]);
     region.lists_for(30, &[BEN]);
+    assert_eq!(region.news(), []);
+    region.lists_for(1, &[BEN]);
     assert_eq!(region.news(), [(ADA, None)]);
     assert_eq!(region.there(), [BEN]);
     region.lists(&[ADA, BEN]);
@@ -145,7 +160,7 @@ fn leaving_takes_thirty_seconds_without_being_listed() {
 fn a_short_absence_goes_unnoticed() {
     let mut region = Region::settled(&[ADA, BEN]);
     for _ in 0..3 {
-        region.lists_for(29, &[BEN]);
+        region.lists_for(30, &[BEN]);
         region.lists(&[ADA, BEN]);
         region.wait(1);
     }
@@ -154,10 +169,19 @@ fn a_short_absence_goes_unnoticed() {
 }
 
 #[test]
-fn silence_proves_nothing_about_those_the_last_report_listed() {
+fn silence_after_a_partial_report_proves_nothing() {
     let mut region = Region::settled(&[ADA, BEN]);
     region.lists(&[ADA]);
     region.wait(3600);
+    assert_eq!(region.news(), []);
+    region.lists(&[ADA, BEN]);
+    region.wait(0);
+    assert_eq!(region.news(), []);
+
+    region.lists(&[ADA]);
+    region.wait(30);
+    region.lists(&[ADA]);
+    region.wait(0);
     assert_eq!(region.news(), [(BEN, None)]);
     assert_eq!(region.there(), [ADA]);
 }
@@ -167,6 +191,7 @@ fn a_waiting_report_is_heard_before_anyone_is_given_up() {
     let mut region = Region::settled(&[ADA]);
     region.lists(&[]);
     region.now += seconds(600);
+    region.lists(&[]);
     region.lists(&[ADA]);
     region.wait(0);
     assert_eq!(region.news(), []);
@@ -185,7 +210,7 @@ fn an_overtaken_report_and_a_contradictory_one_change_nothing() {
     let mut unpaired = report(&[(BEN, HERE), (ADA, [9, 9, 9])]);
     unpaired.positions.pop();
     region.hears(&unpaired);
-    region.wait(3600);
+    region.lists_for(40, &[ADA]);
     assert_eq!(region.news(), []);
     assert_eq!(region.there(), [ADA]);
 }
@@ -230,6 +255,23 @@ fn a_full_region_that_changes_completely_stays_bounded() {
     let left = news.iter().filter(|(_, came)| came.is_none()).count();
     assert_eq!(news.len() - left, crowd.len());
     assert_eq!(crowd.len() - left, there.len());
+}
+
+#[test]
+fn turnover_before_the_avatar_is_here_is_not_news() {
+    let mut region = Region::empty();
+    region.crowd = Crowd::new(ME);
+    for shift in many(255 * 10).chunks(255) {
+        region.lists(shift);
+    }
+    let there = region.there();
+    let news = region.news();
+    assert_eq!(news.len(), 255);
+    assert!(
+        news.iter()
+            .zip(there)
+            .all(|(news, id)| *news == (id, Some(false)))
+    );
 }
 
 #[test]

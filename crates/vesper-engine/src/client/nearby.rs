@@ -4,7 +4,6 @@ pub(crate) mod tests;
 
 use super::{Client, Event, Line, State, lock};
 use crate::{Nearby, clock};
-use std::time::Duration;
 use vesper_proto::{CircuitId, CoarseLocations};
 
 impl Client {
@@ -48,17 +47,16 @@ impl State {
     pub(super) fn tell_who_is_nearby(&mut self) {
         let events = self.events.clone();
         if let Some(line) = self.residence() {
-            for news in line.crowd.news.drain(..) {
+            for news in line.crowd.take_news() {
                 _ = events.send(Event::Nearby(news));
             }
         }
     }
 
-    /// Call when no report is waiting on a socket. The session wakes to ping at least every five
-    /// seconds, so this needs no deadline.
-    pub(super) fn expire_nearby(&mut self, now: Duration) {
+    /// Call when no report is waiting on a socket.
+    pub(super) fn expire_nearby(&mut self) {
         for line in self.link.iter_mut().flat_map(|link| &mut link.lines) {
-            line.crowd.expire(now);
+            line.crowd.expire();
         }
         self.tell_who_is_nearby();
     }

@@ -3,13 +3,13 @@
 mod tests;
 
 use std::{
-    collections::{BTreeMap, VecDeque, btree_map::Entry},
+    collections::{BTreeMap, btree_map::Entry},
     time::Duration,
 };
 use uuid::Uuid;
 use vesper_proto::CoarseLocations;
 
-/// A report can leave someone out by mistake, and reports can be lost.
+/// A report can leave someone out by mistake, and reports can be lost. Silence proves nothing.
 const GONE_AFTER: Duration = Duration::from_secs(30);
 /// The first report in a region may not list everyone yet.
 const SETTLING: Duration = Duration::from_secs(10);
@@ -50,8 +50,9 @@ pub struct NearbyAvatar {
     pub id: Uuid,
     /// The last one that the region reported.
     pub position: Position,
-    /// True only if this avatar came to the region after the client's own avatar did. False if it
-    /// was there first, or if the region's reports cannot tell.
+    /// True if this avatar seems to have come after the client's own avatar did. The first 10
+    /// seconds of reports did not list it. False if they did, or if a recent report may have been
+    /// cut short.
     pub arrived: bool,
 }
 
@@ -70,8 +71,8 @@ pub struct Nearby {
 pub enum NearbyEvent {
     /// This avatar is in the region. See [`NearbyAvatar::arrived`] for whether it just came.
     Appeared(NearbyAvatar),
-    /// The avatar with this ID left. For 30 seconds, no report from the region listed it. It is
-    /// sooner if the list would otherwise pass 255 others, counting those missing.
+    /// The avatar with this ID left. Reports 30 seconds apart did not list it, and none between
+    /// them did. It is sooner if the list would otherwise pass 255 others, counting those missing.
     Left(Uuid),
 }
 
@@ -114,8 +115,10 @@ pub(crate) struct Crowd {
     my_position: Option<Position>,
     others: BTreeMap<Uuid, Other>,
     newest_report: Option<i64>,
+    heard_at: Duration,
     settled_at: Option<Duration>,
-    pub news: VecDeque<NearbyEvent>,
+    /// None until the avatar is here to be told.
+    news: Option<Vec<NearbyEvent>>,
 }
 
 impl Crowd {
@@ -125,8 +128,9 @@ impl Crowd {
             my_position: None,
             others: BTreeMap::new(),
             newest_report: None,
+            heard_at: Duration::ZERO,
             settled_at: None,
-            news: VecDeque::new(),
+            news: None,
         }
     }
 
@@ -138,6 +142,7 @@ impl Crowd {
             return;
         }
         self.newest_report = Some(order);
+        self.heard_at = now;
         let may_be_cut = report.avatars.len() >= MAY_BE_CUT;
         if admitted && (may_be_cut || self.settled_at.is_none()) {
             self.settled_at = Some(now + SETTLING);
@@ -171,11 +176,14 @@ impl Crowd {
                     arrived,
                     missing_since: None,
                 });
-                self.news.push_back(NearbyEvent::Appeared(NearbyAvatar {
+                let news = NearbyAvatar {
                     id,
                     position,
                     arrived,
-                }));
+                };
+                if let Some(told) = &mut self.news {
+                    told.push(NearbyEvent::Appeared(news));
+                }
             }
         }
     }
@@ -188,33 +196,51 @@ impl Crowd {
                 .min();
             let (_, id) = longest.expect("one report lists no more than this");
             self.others.remove(&id);
-            self.news.push_back(NearbyEvent::Left(id));
+            self.leave(id);
         }
     }
 
     /// Call when no report is waiting to be heard.
-    pub fn expire(&mut self, now: Duration) {
+    pub fn expire(&mut self) {
+        let latest = self.heard_at;
         let gone = |_: &Uuid, other: &mut Other| {
             other
                 .missing_since
-                .is_some_and(|since| since + GONE_AFTER <= now)
+                .is_some_and(|since| since + GONE_AFTER <= latest)
         };
-        let gone = self.others.extract_if(.., gone);
-        self.news.extend(gone.map(|(id, _)| NearbyEvent::Left(id)));
+        let gone: Vec<_> = self.others.extract_if(.., gone).collect();
+        for (id, _) in gone {
+            self.leave(id);
+        }
+    }
+
+    fn leave(&mut self, id: Uuid) {
+        if let Some(news) = &mut self.news {
+            news.push(NearbyEvent::Left(id));
+        }
+    }
+
+    /// Call once the avatar is here. The first news is everyone who is.
+    pub fn take_news(&mut self) -> Vec<NearbyEvent> {
+        match self.news.replace(Vec::new()) {
+            Some(news) => news,
+            None => self.everyone().map(NearbyEvent::Appeared).collect(),
+        }
+    }
+
+    fn everyone(&self) -> impl Iterator<Item = NearbyAvatar> {
+        self.others.iter().map(|(id, other)| NearbyAvatar {
+            id: *id,
+            position: other.position,
+            arrived: other.arrived,
+        })
     }
 
     pub fn snapshot(&self, region: String) -> Nearby {
-        let others = self.others.iter();
         Nearby {
             region,
             me: self.my_position,
-            others: others
-                .map(|(id, other)| NearbyAvatar {
-                    id: *id,
-                    position: other.position,
-                    arrived: other.arrived,
-                })
-                .collect(),
+            others: self.everyone().collect(),
         }
     }
 }

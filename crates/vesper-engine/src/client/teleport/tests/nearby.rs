@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     Nearby, NearbyEvent, Position,
-    client::nearby::tests::{appeared, listed, someone},
+    client::nearby::tests::{age, appeared, listed, someone},
 };
 
 const ADA: Uuid = Uuid::from_u128(7);
@@ -95,32 +95,35 @@ fn a_refused_move_changes_nothing() {
     );
 }
 
-fn expire(trip: &Trip, after: u64) {
-    lock(&trip.client.state).expire_nearby(clock::now() + Duration::from_secs(after));
-}
-
 #[test]
 fn someone_who_is_no_longer_listed_leaves() {
     let mut trip = with_ada();
     trip.harbor_says(listed(&[]));
     is_quiet(&trip);
-    expire(&trip, 29);
+    age(&trip.client, 28);
+    trip.harbor_says(listed(&[]));
     is_quiet(&trip);
-    expire(&trip, 31);
+    age(&trip.client, 2);
+    trip.harbor_says(listed(&[]));
     assert_eq!(trip.next(), Event::Nearby(NearbyEvent::Left(ADA)));
     assert_eq!(trip.client.nearby_avatars(), nearby("Harbor", &[]));
 }
 
 #[test]
-fn a_timeout_check_between_waiting_packets_gives_nobody_up() {
+fn a_timeout_check_between_waiting_reports_gives_nobody_up() {
     let mut trip = with_ada();
     trip.harbor_says(listed(&[]));
     is_quiet(&trip);
-    trip.later(Duration::from_secs(31));
-    is_quiet(&trip);
-    trip.harbor_says(listed(&[(ADA, THERE)]));
-    is_quiet(&trip);
-    expire(&trip, 31);
+    age(&trip.client, 31);
+    let mut state = lock(&trip.client.state);
+    let harbor = state.session.residence().unwrap();
+    for (sequence, report) in [(80, listed(&[])), (81, listed(&[(ADA, THERE)]))] {
+        let waiting = Packet::new(sequence, report).encode().unwrap();
+        state.process(Some((harbor, &waiting)), clock::now());
+        state.process(None, clock::now());
+    }
+    state.expire_nearby();
+    drop(state);
     is_quiet(&trip);
 }
 
