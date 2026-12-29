@@ -13,9 +13,10 @@ pub(crate) fn immediate_logout(grant: Grant) -> io::Result<bool> {
     session
         .login_succeeded(grant.pass, clock::now())
         .expect("pending login");
+    let circuit = session.circuit().expect("login succeeded");
     let mut buffer = [0; 65535];
     loop {
-        while let Some(packet) = session.poll_transmit() {
+        while let Some((_, packet)) = session.poll_transmit() {
             socket.send(&packet)?;
         }
         while let Some(event) = session.poll_event() {
@@ -37,7 +38,7 @@ pub(crate) fn immediate_logout(grant: Grant) -> io::Result<bool> {
         session.tick(now);
         match result {
             Ok(len) => {
-                let _ = session.receive(&buffer[..len], now);
+                let _ = session.receive(circuit, &buffer[..len], now);
             }
             Err(e)
                 if matches!(

@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
+#[cfg(any(
+    all(feature = "supervised-login", target_os = "linux"),
+    all(feature = "unattended-login", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 use crate::login::Grant;
 use std::net::SocketAddrV4;
 
+#[cfg(any(
+    all(feature = "supervised-login", target_os = "linux"),
+    all(feature = "unattended-login", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 pub const ENDPOINT: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 
+#[cfg(any(
+    all(feature = "supervised-login", target_os = "linux"),
+    all(feature = "unattended-login", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 pub(crate) fn valid(grant: &Grant) -> bool {
     let agent = grant.pass.agent;
     permitted(grant.simulator)
@@ -13,7 +28,7 @@ pub(crate) fn valid(grant: &Grant) -> bool {
         && agent.agent_id != agent.session_id
 }
 
-// Only the authenticated login response may select a simulator. Exclude IANA
+// Only the authenticated login response, or the region it led to, may select a simulator. Exclude IANA
 // special-purpose IPv4 networks, multicast and ports outside the simulator range.
 pub(crate) fn permitted(simulator: SocketAddrV4) -> bool {
     (12000..=29999).contains(&simulator.port())

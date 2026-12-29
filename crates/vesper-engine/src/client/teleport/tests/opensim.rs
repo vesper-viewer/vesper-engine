@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MPL-2.0
+use crate::{
+    Client, CloseReason, Conversation, Event, SendId, TeleportFailure,
+    client::support::{WAIT, enter_opensim_with, region_password},
+};
+use std::{
+    sync::mpsc::Receiver,
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const LIMIT: Duration = Duration::from_secs(5);
+const RETRY: Duration = Duration::from_secs(30);
+
+struct Resident {
+    client: Client,
+    events: Receiver<Event>,
+    id: Uuid,
+}
+
+impl Resident {
+    fn enter(name: &str, password: &str) -> Self {
+        let (client, events) = Client::new();
+        client.listen_for_region_events();
+        let id = enter_opensim_with(&client, &events, name, password).unwrap();
+        Self { client, events, id }
+    }
+
+    fn wait_for<T>(&self, limit: Duration, mut wanted: impl FnMut(Event) -> Option<T>) -> T {
+        let deadline = Instant::now() + limit;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).unwrap();
+            assert!(!matches!(event, Event::Closed(_)), "{event:?}");
+            if let Some(found) = wanted(event) {
+                return found;
+            }
+        }
+    }
+
+    fn result(&self, asked: SendId) -> Result<String, TeleportFailure> {
+        self.wait_for(RETRY, |event| match event {
+            Event::Teleported { request, result } if request == asked => Some(result),
+            _ => None,
+        })
+    }
+
+    fn tell(&self, to: Conversation, line: &str, other: &Self) {
+        let sent = self.client.send(to, line).unwrap();
+        self.wait_for(WAIT, |event| match event {
+            Event::Unconfirmed(id) if id == sent => panic!("{line} was not confirmed"),
+            Event::Acknowledged(id) => (id == sent).then_some(()),
+            _ => None,
+        });
+        other.wait_for(WAIT, |event| match event {
+            Event::Message { from, text, .. } => (from.id == self.id && text == line).then_some(()),
+            _ => None,
+        });
+    }
+
+    fn go(&self, region: &str, other: &Self) {
+        let asked = Instant::now();
+        let request = self.client.teleport(region).unwrap();
+        assert_eq!(self.result(request), Ok(region.into()));
+        let arrived = asked.elapsed();
+        self.tell(Conversation::Im(other.id), &format!("in {region}"), other);
+        let chatting = asked.elapsed();
+        println!("{region}: arrived after {arrived:?}, chatting again after {chatting:?}");
+        assert!(chatting <= LIMIT);
+    }
+}
+
+fn talk(ada: &Resident, ben: &Resident, line: &str) {
+    for (from, to) in [(ada, ben), (ben, ada)] {
+        from.tell(Conversation::Nearby, &format!("{line} nearby"), to);
+        from.tell(Conversation::Im(to.id), &format!("{line} by IM"), to);
+    }
+}
+
+/// OpenSimulator keeps a copy of the avatar in the neighbor she left. It cannot replace that copy
+/// when she returns from another port within a minute, and refuses after 25 seconds.
+fn go_straight_back(ada: &Resident, ben: &Resident) {
+    let request = ada.client.teleport("Welcome Area").unwrap();
+    let result = ada.result(request);
+    println!("Straight back to a neighbor: {result:?}");
+    if result.is_err() {
+        assert!(matches!(result, Err(TeleportFailure::Refused(_))));
+        ada.tell(Conversation::Im(ben.id), "still in Harbor", ben);
+        ada.go("Welcome Area", ben);
+    }
+}
+
+fn take_offline(region: &str) {
+    std::fs::write("/proc/1/fd/0", format!("remove-region {region}\n")).unwrap();
+    let asked = Instant::now();
+    let gone = format!("Deregistering region {region} ");
+    while !std::fs::read_to_string("OpenSim.log")
+        .unwrap()
+        .contains(&gone)
+    {
+        assert!(asked.elapsed() < WAIT, "{region} is still online");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[ignore = "scripts/test-chat --teleport supplies the isolated regions and disposable accounts"]
+fn teleport_between_regions() {
+    let password = region_password();
+    let [ada, ben] = ["Ada", "Ben"].map(|name| Resident::enter(name, &password));
+    talk(&ada, &ben, "before");
+    for region in ["Harbor", "Mesa", "Welcome Area"] {
+        ada.go(region, &ben);
+        ben.go(region, &ada);
+        talk(&ada, &ben, region);
+    }
+    ada.go("Harbor", &ben);
+    go_straight_back(&ada, &ben);
+    take_offline("Mesa");
+    for region in ["Mesa", "Nowhere"] {
+        let request = ada.client.teleport(region).unwrap();
+        let result = ada.result(request);
+        println!("{region}: {result:?}");
+        match region {
+            "Mesa" => assert!(matches!(result, Err(TeleportFailure::Refused(_)))),
+            _ => assert_eq!(result, Err(TeleportFailure::UnknownRegion)),
+        }
+        talk(&ada, &ben, &format!("after {region}"));
+    }
+    for resident in [ada, ben] {
+        resident.client.log_out();
+        let closed = resident.events.iter().find_map(|event| match event {
+            Event::Closed(reason) => Some(reason),
+            _ => None,
+        });
+        println!("{closed:?}");
+        let reasons = [CloseReason::LoggedOut, CloseReason::LogoutUnconfirmed];
+        assert!(reasons.contains(&closed.unwrap()));
+    }
+}

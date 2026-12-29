@@ -13,8 +13,8 @@ use std::{
 use ureq::Agent;
 
 const _: () = assert!(
-    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Debug as usize,
-    "trace logging in the HTTP client would expose service addresses and private chat"
+    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Info as usize,
+    "debug and trace logging in the HTTP client would expose service addresses and private chat"
 );
 
 const CAPABILITY: &str = "EventQueueGet";
@@ -29,7 +29,6 @@ const FIRST_PAUSE: Duration = Duration::from_secs(1);
 /// Second Life gives up on a teleport about 17 seconds after it queues the result.
 const LONGEST_PAUSE: Duration = Duration::from_secs(8);
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct RegionEvent<'a> {
     pub name: &'a str,
     pub body: Node<'a, 'a>,

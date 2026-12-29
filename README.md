@@ -82,7 +82,7 @@ The optional [`unattended-login` feature](.agents/skills/verify-engine/features/
 
 A live login sends hashed network and disk identifiers, as the Linux terminal clients do. The program must be able to read `/proc/net/route`, `/proc/sys/kernel/osrelease`, `/sys/class/net` and `/dev/disk/by-uuid` and to run `/usr/bin/getconf`. It stops if the environment replaces the TLS certificates or settings.
 
-The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there. A program that enables this feature cannot set a different `max_level` feature of `log`, such as `max_level_info`. Limit its output when it runs.
+The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes debug and trace messages of the `log` crate from the whole program, because the HTTP client would print addresses and server responses there. A program that enables this feature cannot set a different `max_level` feature of `log`, such as `max_level_debug`. Limit its output when it runs.
 
 ## Use the engine
 
@@ -118,13 +118,33 @@ If the engine's network thread panics, every pending send still gets its one out
 
 ## Region events
 
-The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine reads the queue but does not yet report anything from it. It has not been tried on Second Life.
+The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine uses it for [teleports](#teleport). It has not been tried on Second Life.
 
-Call `listen_for_region_events` on a new `Client` before you log in. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends. A client that does not call it never contacts the queue.
+Call `listen_for_region_events` on a new `Client` before you log in. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends, and one more of each while the avatar moves between regions. A client that does not call it never contacts the queue.
 
 A queue failure never ends the session. The engine retries, waiting up to 8 seconds between attempts. If the listening thread panics, the session ends as it does after a panic on the network thread.
 
-Service addresses and event contents never appear in errors, `Debug` output or logs. This feature removes trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
+Service addresses and event contents never appear in errors, `Debug` output or logs. The one exception is the reason for a refused teleport, which shows `[hidden]` for anything that could be an address, a code or an ID. This feature removes debug and trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
+
+## Teleport
+
+With the `region-events` feature, a program can send the avatar to another region without signing in again. This has been tested between local OpenSimulator regions only. See the [teleport checks](.agents/skills/verify-engine/features/teleport.md).
+
+1. Call `listen_for_region_events` before you log in. The region names the next one in its event queue.
+2. Compare the name in `Event::Active { region }` with the region you want, ignoring case.
+3. Call `teleport("Region name")`. It returns a request ID, or an error if nothing was asked. Only one teleport runs at a time.
+4. Read `Event::Teleported { request, result }`. It arrives once, in less than 30 seconds. `Ok` has the name of the region she is in now. She lands near its center. If she was already there, nothing is asked and she does not move.
+
+| `TeleportFailure` | What to do |
+| --- | --- |
+| `Refused(reason)` | She is still where she was. Show or log the reason, then retry later. After another recent failure, a refusal can take up to 29 seconds to report. |
+| `Offline`, `NoAnswer`, `Unreachable` | She is still where she was. Retry later. |
+| `UnknownRegion` | She is still where she was. Check the name. |
+| `Closed` | `Event::Closed` follows, because you logged out or the move broke halfway. Log in again unless you logged out. |
+
+Once the region agrees, `send` returns `NotActive` until the result, usually for less than a second. A message still waiting when she arrives becomes `Unconfirmed` and is not sent again. A pending profile request ends as unavailable, and a picture that has not arrived can come back empty. Ask again for either.
+
+The engine follows only the teleports that your program asks for. If someone else moves the avatar, it does not follow her, and the region she left normally closes the session.
 
 ## Development
 

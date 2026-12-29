@@ -6,10 +6,21 @@ mod loudness_tests;
 mod picture;
 #[cfg(feature = "region-events")]
 mod region_events;
+#[cfg(all(
+    test,
+    feature = "region-events",
+    feature = "unattended-login",
+    target_os = "linux"
+))]
+pub(crate) use teleport::tests as teleport_tests;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 pub(crate) mod support;
+#[cfg(feature = "region-events")]
+mod teleport;
 pub use picture::PictureError;
+#[cfg(feature = "region-events")]
+pub use teleport::TeleportError;
 
 #[cfg(all(feature = "unattended-login", target_os = "linux"))]
 use crate::unattended;
@@ -18,7 +29,7 @@ use crate::{
     inbox::{self, Inbox},
     login::{self, Credentials, Grant, LoginError},
 };
-use mio::{Interest, Poll, Token, Waker, net::UdpSocket};
+use mio::{Interest, Poll, Registry, Token, Waker, net::UdpSocket};
 use std::{
     collections::{BTreeMap, HashMap},
     io,
@@ -33,8 +44,8 @@ use std::{
 };
 use uuid::Uuid;
 use vesper_proto::{
-    AgentData, AvatarProperties, CloseReason, Estate, InstantMessage, Message, Outcomes, SendId,
-    Session, SessionError,
+    AgentData, AvatarProperties, CircuitId, CloseReason, Estate, InstantMessage, Message, Outcomes,
+    SendId, Session, SessionError,
 };
 
 /// The simulator cuts longer text. A terminating zero takes the last of 1024 bytes.
@@ -208,6 +219,14 @@ pub enum Event {
     /// The region never acknowledged this send. It may still have arrived, so sending it again can
     /// post it twice.
     Unconfirmed(SendId),
+    /// The one result of a [`Client::teleport`], in less than 30 seconds. On success it names the
+    /// region the avatar is in now. Otherwise the avatar stays where it was, unless
+    /// [`Event::Closed`] follows.
+    #[cfg(feature = "region-events")]
+    Teleported {
+        request: SendId,
+        result: Result<String, vesper_proto::TeleportFailure>,
+    },
     /// The session ended, and every send has had its outcome. The client can log in again, unless
     /// the engine itself failed. The reason is then [`CloseReason::TimedOut`], or
     /// [`CloseReason::LogoutUnconfirmed`] after a logout request, and only a new [`Client`] can
@@ -217,7 +236,8 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// Sending works only between [`Event::Active`] and logout.
+    /// Sending works only between [`Event::Active`] and logout, and not while a teleport moves
+    /// the avatar between regions.
     NotActive,
     /// The text takes more than 1023 bytes as UTF-8.
     TooLong,
@@ -275,6 +295,8 @@ enum SendKind {
     Message,
     Silent,
     OfflineRequest,
+    #[cfg(feature = "region-events")]
+    Teleport,
 }
 
 struct Owed {
@@ -300,6 +322,11 @@ impl Owed {
             (SendKind::Message, false) => Event::Unconfirmed(id),
             (SendKind::OfflineRequest, false) => Event::OfflineRequestUnconfirmed,
             (SendKind::OfflineRequest, true) | (SendKind::Silent, _) => return,
+            #[cfg(feature = "region-events")]
+            (SendKind::Teleport, _) => Event::Teleported {
+                request: id,
+                result: Err(vesper_proto::TeleportFailure::Closed),
+            },
         });
     }
 
@@ -337,6 +364,8 @@ struct State {
     crashed: bool,
     #[cfg(feature = "region-events")]
     listens: bool,
+    #[cfg(feature = "region-events")]
+    next_listener: Option<region_events::Listener>,
     #[cfg(test)]
     crash: Option<Crash>,
     #[cfg(all(test, feature = "region-events"))]
@@ -368,14 +397,54 @@ enum Mode {
 }
 
 struct Link {
-    socket: UdpSocket,
+    lines: Vec<Line>,
+    #[cfg_attr(not(feature = "region-events"), expect(dead_code))]
+    registry: Registry,
     waker: Arc<Waker>,
     agent: AgentData,
     name: String,
-    region: String,
     mode: Mode,
+}
+
+/// What belongs to one region. A teleport holds two until the avatar arrives.
+struct Line {
+    circuit: CircuitId,
+    socket: UdpSocket,
+    simulator: SocketAddr,
     #[cfg(feature = "region-events")]
     listener: Option<region_events::Listener>,
+    /// Where names and pictures come from once the avatar arrives.
+    #[cfg(feature = "region-events")]
+    services: Option<inbox::Services>,
+}
+
+impl Link {
+    fn line(&self, circuit: CircuitId) -> Option<&Line> {
+        self.lines.iter().find(|line| line.circuit == circuit)
+    }
+
+    fn receive(&self, buffer: &mut [u8]) -> Option<(CircuitId, usize)> {
+        self.lines
+            .iter()
+            .find_map(|line| Some((line.circuit, line.receive(buffer)?)))
+    }
+}
+
+impl Line {
+    fn receive(&self, buffer: &mut [u8]) -> Option<usize> {
+        loop {
+            match self.socket.recv_from(buffer) {
+                Ok((length, source)) if source == self.simulator => return Some(length),
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionRefused
+                    ) => {}
+                Err(_) => return None,
+            }
+        }
+    }
 }
 
 impl Client {
@@ -659,6 +728,7 @@ impl Client {
         grant: Grant,
         Transport {
             socket,
+            registry,
             start,
             waker,
         }: Transport,
@@ -671,40 +741,45 @@ impl Client {
             name: grant.name,
         };
         state.inbox = grant.inbox;
-        state.link = Some(Link {
-            socket,
-            waker,
-            agent: grant.pass.agent,
-            name: person.name.clone(),
-            region: String::new(),
-            mode,
-            #[cfg(feature = "region-events")]
-            listener: None,
-        });
         if cancelled {
             state.session.log_out(clock::now());
         }
         let wanted = state.session.can_answer_challenge();
-        #[cfg(feature = "region-events")]
-        if wanted {
-            let source = state.inbox.event_source();
-            let link = state.link.as_mut().expect("just set");
-            link.listener = listener
-                .zip(source)
-                .and_then(|(listener, source)| listener.start(&self.state, source));
-        }
         let new_trust = grant.new_trust.filter(|_| wanted);
         lock_owed(&state.owed).sends.open(!wanted);
         let now = clock::now();
+        let agent = grant.pass.agent;
         if mode == Mode::Local {
             state.session.login_succeeded(grant.pass, now)
         } else {
             state.session.login_succeeded_with_cleanup(grant.pass, now)
         }
         .expect("login was started");
+        let circuit = state.session.circuit().expect("login succeeded");
+        #[cfg(feature = "region-events")]
+        let listener = listener
+            .filter(|_| wanted)
+            .zip(state.inbox.event_source())
+            .and_then(|(listener, source)| listener.start(&self.state, circuit, source));
+        state.link = Some(Link {
+            lines: vec![Line {
+                circuit,
+                socket,
+                simulator: grant.simulator.into(),
+                #[cfg(feature = "region-events")]
+                listener,
+                #[cfg(feature = "region-events")]
+                services: None,
+            }],
+            registry,
+            waker,
+            agent,
+            name: person.name.clone(),
+            mode,
+        });
         state.flush();
         start
-            .send((Arc::clone(&self.state), grant.simulator.into()))
+            .send(Arc::clone(&self.state))
             .expect("network worker waiting");
         (person, new_trust)
     }
@@ -890,7 +965,8 @@ fn lock_owed(owed: &Mutex<Owed>) -> MutexGuard<'_, Owed> {
 
 struct Transport {
     socket: UdpSocket,
-    start: Sender<(Arc<Shared>, SocketAddr)>,
+    registry: Registry,
+    start: Sender<Arc<Shared>>,
     waker: Arc<Waker>,
 }
 
@@ -929,7 +1005,7 @@ fn connect<E: From<LoginError>>(
 // port out of circulation for the reply window, even if the viewer replaces Client.
 static RETIRED_PORTS: Mutex<BTreeMap<u16, Duration>> = Mutex::new(BTreeMap::new());
 
-impl Drop for Link {
+impl Drop for Line {
     fn drop(&mut self) {
         if let Ok(address) = self.socket.local_addr() {
             let now = clock::now();
@@ -981,9 +1057,8 @@ impl Transport {
     }
 }
 
-fn open_socket(mode: Mode) -> io::Result<Transport> {
-    let poll = Poll::new()?;
-    let mut socket = match mode {
+fn new_socket(mode: Mode) -> io::Result<UdpSocket> {
+    match mode {
         #[cfg(any(
             all(feature = "supervised-chat", target_os = "linux"),
             all(feature = "unattended-login", target_os = "linux"),
@@ -1015,32 +1090,39 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
             let socket = std::net::UdpSocket::from(fd);
             #[cfg(not(target_os = "linux"))]
             socket.set_nonblocking(true)?;
-            UdpSocket::from_std(socket)
+            Ok(UdpSocket::from_std(socket))
         }
-        _ => fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()))?,
-    };
-    poll.registry()
-        .register(&mut socket, Token(0), Interest::READABLE)?;
+        _ => fresh_socket(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into())),
+    }
+}
+
+fn open_socket(mode: Mode) -> io::Result<Transport> {
+    let poll = Poll::new()?;
+    let registry = poll.registry().try_clone()?;
+    let mut socket = new_socket(mode)?;
+    registry.register(&mut socket, Token(0), Interest::READABLE)?;
     let waker = Arc::new(Waker::new(poll.registry(), Token(1))?);
     let kept = Arc::clone(&waker);
-    let (start, ready) = channel::<(Arc<Shared>, SocketAddr)>();
+    let (start, ready) = channel::<Arc<Shared>>();
     thread::Builder::new().spawn(move || {
         // Linux drops a wake whose descriptor closes before the thread runs.
-        let _kept = kept;
-        if let Ok((shared, simulator)) = ready.recv()
-            && catch_unwind(AssertUnwindSafe(|| run(&shared, poll, simulator))).is_err()
+        let kept = kept;
+        if let Ok(shared) = ready.recv()
+            && catch_unwind(AssertUnwindSafe(|| run(&shared, poll, &kept))).is_err()
         {
             shared.discard();
         }
     })?;
     Ok(Transport {
         socket,
+        registry,
         waker,
         start,
     })
 }
 
-fn run(shared: &Shared, mut poll: Poll, simulator: SocketAddr) {
+/// Serves the link with this waker until the link is gone, even if a later login has another.
+fn run(shared: &Shared, mut poll: Poll, waker: &Arc<Waker>) {
     let mut ready = mio::Events::with_capacity(2);
     let mut buffer = vec![0; MAX_DATAGRAM];
     let mut deadline = clock::now();
@@ -1058,21 +1140,14 @@ fn run(shared: &Shared, mut poll: Poll, simulator: SocketAddr) {
                 drop(state);
                 panic!("the test crashes the network thread");
             }
-            let Some(link) = &state.link else { return };
-            let now = clock::now();
-            let data = match link.socket.recv_from(&mut buffer) {
-                Ok((length, source)) if source == simulator => Some(&buffer[..length]),
-                Ok(_) => continue,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionRefused
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => None,
+            let own = |link: &&Link| Arc::ptr_eq(&link.waker, waker);
+            let Some(link) = state.link.as_ref().filter(own) else {
+                return;
             };
+            let now = clock::now();
+            let data = link
+                .receive(&mut buffer)
+                .map(|(circuit, length)| (circuit, &buffer[..length]));
             let Some(next) = state.process(data, now) else {
                 return;
             };
@@ -1106,6 +1181,8 @@ impl State {
             crashed: false,
             #[cfg(feature = "region-events")]
             listens: false,
+            #[cfg(feature = "region-events")]
+            next_listener: None,
             #[cfg(test)]
             crash: None,
             #[cfg(all(test, feature = "region-events"))]
@@ -1113,7 +1190,7 @@ impl State {
         }
     }
 
-    fn process(&mut self, data: Option<&[u8]>, now: Duration) -> Option<Duration> {
+    fn process(&mut self, data: Option<(CircuitId, &[u8])>, now: Duration) -> Option<Duration> {
         if self.session.deadline()? <= now
             && !(data.is_some() && self.session.idle_timeout_due(now))
         {
@@ -1131,8 +1208,8 @@ impl State {
                 owed.finish_profile(Err(ProfileError::Unavailable));
             }
         }
-        if let Some(bytes) = data {
-            _ = self.session.receive(bytes, now);
+        if let Some((circuit, bytes)) = data {
+            _ = self.session.receive(circuit, bytes, now);
             #[cfg(test)]
             assert!(self.crash != Some(Crash::BeforeFlush));
             self.flush();
@@ -1224,13 +1301,18 @@ impl State {
 
     fn flush(&mut self) {
         let Some(link) = &self.link else { return };
-        while let Some(datagram) = self.session.poll_transmit() {
-            _ = link.socket.send(&datagram);
+        while let Some((circuit, datagram)) = self.session.poll_transmit() {
+            if let Some(line) = link.line(circuit) {
+                _ = line.socket.send(&datagram);
+            }
         }
         while let Some(event) = self.session.poll_event() {
             if let Some(event) = self.translate(event) {
                 _ = self.events.send(event);
             }
+        }
+        if let Some(link) = &mut self.link {
+            link.lines.retain(|line| self.session.holds(line.circuit));
         }
     }
 
@@ -1238,16 +1320,22 @@ impl State {
         use vesper_proto::Event as Proto;
         match event {
             Proto::Presence {
+                circuit,
                 position,
                 online,
                 avatars,
             } => {
-                self.inbox.presence(avatars, position, online, &self.events);
+                self.inbox
+                    .presence(avatars, (circuit, position), online, &self.events);
                 None
             }
             Proto::Active => Some(Event::Active {
-                region: self.link.as_ref()?.region.clone(),
+                region: self.session.region().unwrap_or_default().to_owned(),
             }),
+            #[cfg(feature = "region-events")]
+            Proto::Teleported { request, result } => self.teleported(request, result),
+            #[cfg(not(feature = "region-events"))]
+            Proto::Teleported { .. } => None,
             Proto::Acknowledged(id) => {
                 lock_owed(&self.owed).settle(id, true);
                 None
@@ -1266,12 +1354,10 @@ impl State {
             Proto::Closed(reason) => {
                 self.pictures.clear();
                 self.inbox = Inbox::default();
-                self.link = None;
+                if let Some(link) = self.link.take() {
+                    _ = link.waker.wake();
+                }
                 lock_owed(&self.owed).close(Some(reason));
-                None
-            }
-            Proto::Message(Message::RegionHandshake(greeting)) => {
-                self.link.as_mut()?.region = greeting.sim_name;
                 None
             }
             Proto::Message(Message::UuidNameReply(names)) => {
@@ -1430,21 +1516,12 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
     let region = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let Transport {
         socket,
+        registry,
         start: _start,
         waker,
     } = open_socket(Mode::Local).unwrap();
     socket.connect(region.local_addr().unwrap()).unwrap();
     let mut state = lock(&client.state);
-    state.link = Some(Link {
-        socket,
-        waker,
-        agent,
-        name: "Ada Resident".into(),
-        region: String::new(),
-        mode: Mode::Local,
-        #[cfg(feature = "region-events")]
-        listener: None,
-    });
     state.session.start_login().unwrap();
     state.session.log_out(Duration::ZERO);
     lock_owed(&state.owed).sends.open(true);
@@ -1458,6 +1535,23 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
             Duration::ZERO,
         )
         .unwrap();
+    let circuit = state.session.circuit().unwrap();
+    state.link = Some(Link {
+        lines: vec![Line {
+            circuit,
+            socket,
+            simulator: region.local_addr().unwrap(),
+            #[cfg(feature = "region-events")]
+            listener: None,
+            #[cfg(feature = "region-events")]
+            services: None,
+        }],
+        registry,
+        waker,
+        agent,
+        name: "Ada Resident".into(),
+        mode: Mode::Local,
+    });
     state.flush();
 
     let late = Packet::new(
@@ -1470,7 +1564,7 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
     .encode()
     .unwrap();
     assert_eq!(
-        state.process(Some(&late), Duration::from_millis(5001)),
+        state.process(Some((circuit, &late)), Duration::from_millis(5001)),
         None
     );
     assert_eq!(
@@ -1484,19 +1578,14 @@ fn a_new_login_skips_a_recently_retired_port() {
     let retired = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     retired.set_nonblocking(true).unwrap();
     let old = retired.local_addr().unwrap();
-    let poll = Poll::new().unwrap();
-    drop(Link {
+    drop(Line {
+        circuit: CircuitId::default(),
         socket: UdpSocket::from_std(retired.try_clone().unwrap()),
-        waker: Arc::new(Waker::new(poll.registry(), Token(1)).unwrap()),
-        agent: AgentData {
-            agent_id: [1; 16],
-            session_id: [2; 16],
-        },
-        name: String::new(),
-        region: String::new(),
-        mode: Mode::Local,
+        simulator: old,
         #[cfg(feature = "region-events")]
         listener: None,
+        #[cfg(feature = "region-events")]
+        services: None,
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {

@@ -24,7 +24,10 @@ const SEED_PATH: &str = "seed-0a1b2c3d";
 #[cfg(feature = "region-events")]
 const QUEUE_PATH: &str = "queue-4e5f6a7b";
 #[cfg(feature = "region-events")]
+const NEXT_SEED_PATH: &str = "seed-8c9d0e1f";
+#[cfg(feature = "region-events")]
 const PRIVATE_TEXT: &str = "between the two of us";
+const CIRCUIT_CODE: &str = "4294967295";
 const LOGIN_URL: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 
 fn login() -> Login {
@@ -303,11 +306,11 @@ fn dumped(log: &str) -> String {
 }
 
 fn assert_no_secret(text: &str) {
-    for secret in [PASSWORD, HASH, &HASH[3..], SESSION, SEED_PATH] {
+    for secret in [PASSWORD, HASH, &HASH[3..], SESSION, SEED_PATH, CIRCUIT_CODE] {
         assert!(!text.contains(secret), "found {secret}");
     }
     #[cfg(feature = "region-events")]
-    for secret in [QUEUE_PATH, PRIVATE_TEXT] {
+    for secret in [QUEUE_PATH, NEXT_SEED_PATH, PRIVATE_TEXT] {
         assert!(!text.contains(secret), "found {secret}");
     }
 }
@@ -394,7 +397,15 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
 
     let region = activate(region, &events);
     #[cfg(feature = "region-events")]
-    let _held = event_queue.join().unwrap();
+    let (region, new_queue) = {
+        let held = event_queue.join().unwrap();
+        crate::client::teleport_tests::travel(&client, &events, &region, held, NEXT_SEED_PATH)
+    };
+    #[cfg(feature = "region-events")]
+    let service_port = new_queue.server_addr().to_ip().unwrap().port();
+    #[cfg(not(feature = "region-events"))]
+    let service_port = port;
+    let ports = [port, region.local_addr().unwrap().port(), service_port];
     let id = client.send(Conversation::Nearby, "hello").unwrap();
     let sent = receive_reliable(&region);
     assert!(matches!(sent.message, Message::ChatFromViewer { .. }));
@@ -427,14 +438,15 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
         );
     }
 
-    let log = LOG.lock().unwrap();
-    assert!(
-        log.contains("POST http://127.0.0.1"),
-        "the logger saw no request"
-    );
-    assert_no_secret(&log);
-    assert_no_secret(&dumped(&log));
-    assert_no_secret(&shown);
+    log::info!("the logger works");
+    let log = LOG.lock().unwrap().clone();
+    assert!(log.contains("the logger works"));
+    for text in [&log, &dumped(&log), &shown] {
+        assert_no_secret(text);
+        for port in &ports {
+            assert!(!text.contains(&format!(":{port}")), "found a region's port");
+        }
+    }
 }
 
 #[test]

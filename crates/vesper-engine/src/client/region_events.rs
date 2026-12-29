@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{Client, Shared, lock};
 use crate::{
@@ -16,8 +16,9 @@ use std::{
     },
     thread,
 };
+use vesper_proto::CircuitId;
 
-type Work = (Weak<Shared>, ureq::Agent, Source);
+type Work = (Weak<Shared>, ureq::Agent, CircuitId, Source);
 
 impl Client {
     /// Call before logging in to listen to each region's event queue from then on. It uses one
@@ -39,17 +40,22 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    fn prepare() -> io::Result<Self> {
+    pub fn prepare() -> io::Result<Self> {
         let (line, work) = channel();
         thread::Builder::new().spawn(move || run(&work))?;
         Ok(Self { line, agent: None })
     }
 
-    pub fn start(mut self, shared: &Arc<Shared>, source: Source) -> Option<Self> {
+    pub fn start(
+        mut self,
+        shared: &Arc<Shared>,
+        circuit: CircuitId,
+        source: Source,
+    ) -> Option<Self> {
         let agent = login::agent(source.scheme()).ok()?;
         self.agent = Some(agent.clone());
         self.line
-            .send((Arc::downgrade(shared), agent, source))
+            .send((Arc::downgrade(shared), agent, circuit, source))
             .expect("listening thread waiting");
         Some(self)
     }
@@ -64,13 +70,13 @@ impl Drop for Listener {
 }
 
 fn run(line: &Receiver<Work>) {
-    let Ok((shared, agent, source)) = line.recv() else {
+    let Ok((shared, agent, circuit, source)) = line.recv() else {
         return;
     };
     let listening = AssertUnwindSafe(|| {
         events::listen(&agent, &source, line, |batch| {
             if let Some(shared) = shared.upgrade() {
-                deliver(&shared, line, batch);
+                deliver(&shared, line, circuit, batch);
             }
         });
     });
@@ -84,7 +90,12 @@ fn run(line: &Receiver<Work>) {
     }
 }
 
-fn deliver(shared: &Shared, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
+fn deliver(
+    shared: &Arc<Shared>,
+    line: &Receiver<Work>,
+    circuit: CircuitId,
+    batch: &[RegionEvent<'_>],
+) {
     let mut state = lock(shared);
     #[cfg(test)]
     if state.crash == Some(super::Crash::ListenerUnlocked) {
@@ -95,17 +106,17 @@ fn deliver(shared: &Shared, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
         if state.crashed || events::stopped(line) {
             return;
         }
-        state.region_event(event);
+        #[cfg(test)]
+        state.record(event);
+        state.teleport_event(shared, circuit, event);
     }
 }
 
 impl super::State {
     pub(super) fn stop_listening(&mut self) {
-        if let Some(link) = &mut self.link {
-            link.listener = None;
+        self.next_listener = None;
+        for line in self.link.iter_mut().flat_map(|link| &mut link.lines) {
+            line.listener = None;
         }
     }
-
-    #[cfg(not(test))]
-    fn region_event(&mut self, _: &RegionEvent<'_>) {}
 }

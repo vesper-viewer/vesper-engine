@@ -278,8 +278,9 @@ fn resume_checks_queued_packets_before_declaring_the_region_silent() {
         let mut state = lock(&client.state);
         let resumed = crate::clock::now() + Duration::from_secs(600);
         let bytes = message.map(|m| Packet::new(6, m).encode().unwrap());
-        state.process(Some(&[0]), resumed);
-        state.process(bytes.as_deref(), resumed);
+        let circuit = state.session.circuit().unwrap();
+        state.process(Some((circuit, &[0])), resumed);
+        state.process(bytes.as_deref().map(|bytes| (circuit, bytes)), resumed);
         drop(state);
         assert_eq!(events.try_recv().unwrap(), Event::Closed(expected));
     }
@@ -298,7 +299,8 @@ fn queued_reply_keeps_chat_active_after_a_pause() {
         .unwrap();
     let mut state = lock(&client.state);
     let resumed = crate::clock::now() + Duration::from_secs(600);
-    state.process(Some(&ack), resumed);
+    let circuit = state.session.circuit().unwrap();
+    state.process(Some((circuit, &ack)), resumed);
     let active = state.process(None, resumed).is_some();
     let after = state.send_chat(1, "still here", SendKind::Message);
     state.process(None, resumed + Duration::from_secs(61));

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
+mod teleport;
 #[cfg(test)]
 mod tests;
 
 use crate::{
-    AgentData, Error, Message, Packet,
+    AgentData, Error, MapBlock, Message, Packet,
     circuit::{Circuit, Purpose, Receipt},
 };
 use std::{collections::VecDeque, time::Duration};
+use teleport::Journey;
+pub use teleport::TeleportFailure;
 
 /// OpenSimulator drops a silent client after this time (`AckTimeout`). LibreMetaverse allows as
 /// long for a region's handshake (`LoginTimeout`).
@@ -23,9 +26,13 @@ pub struct SessionPass {
     pub circuit_code: u32,
 }
 
-/// Names one send or capability request. Never reused by the same [`Session`].
+/// Names one send, capability request or teleport. Never reused by the same [`Session`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SendId(u64);
+
+/// Names one connection to one region. Never reused by the same [`Session`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CircuitId(u32);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -35,8 +42,9 @@ pub enum Event {
     /// A message from the simulator, once per packet, in arrival order. Packets can arrive out of
     /// order.
     Message(Message),
-    /// Compare positions within this circuit only, separately for each avatar.
+    /// Compare positions within one circuit only, separately for each avatar.
     Presence {
+        circuit: CircuitId,
         position: i64,
         online: bool,
         avatars: Vec<crate::Uuid>,
@@ -45,7 +53,14 @@ pub enum Event {
     Acknowledged(SendId),
     /// No acknowledgement arrived for this send. The message may have.
     Unconfirmed(SendId),
-    /// The session ended. Every send has had its outcome by now.
+    /// The one result of a [`Session::teleport`]. On success it carries the name of the region
+    /// the avatar is in now. Otherwise the avatar stays where it was, unless
+    /// [`Event::Closed`] follows.
+    Teleported {
+        request: SendId,
+        result: Result<String, TeleportFailure>,
+    },
+    /// The session ended. Every send and teleport has had its outcome by now.
     Closed(CloseReason),
 }
 
@@ -69,8 +84,11 @@ pub enum SessionError {
     Busy,
     /// A login result arrived with no login under way.
     NoLogin,
-    /// Sending works only between [`Event::Active`] and logout or [`Event::Closed`].
+    /// Sending works only between [`Event::Active`] and logout or [`Event::Closed`], and not
+    /// while the avatar is between two regions.
     NotActive,
+    /// One teleport at a time.
+    TeleportUnderWay,
     /// The session sends this message itself.
     Reserved,
     Packet(Error),
@@ -82,6 +100,7 @@ impl std::fmt::Display for SessionError {
             Self::Busy => f.write_str("a login or session is already under way"),
             Self::NoLogin => f.write_str("no login is under way"),
             Self::NotActive => f.write_str("the session is not active"),
+            Self::TeleportUnderWay => f.write_str("a teleport is already under way"),
             Self::Reserved => f.write_str("the session sends this message itself"),
             Self::Packet(error) => error.fmt(f),
         }
@@ -90,13 +109,15 @@ impl std::fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
-/// One avatar's session, from login to logout. It holds at most one login or circuit at a time.
+/// One avatar's session, from login to logout. It holds at most one login or circuit at a time,
+/// except that a [teleport](Self::teleport) holds the old region's circuit until the avatar has
+/// arrived in the new one.
 ///
 /// The caller does the I/O. After each call, send every datagram from [`poll_transmit`], then
 /// handle every event from [`poll_event`]. Call [`tick`] at [`deadline`]. If a datagram is ready
 /// when the deadline is due, tick first except when [silence alone would close active chat](Self::idle_timeout_due).
-/// In that case read queued simulator input before ticking. Open a new socket for each login and read only
-/// datagrams from the simulator's address.
+/// In that case read queued simulator input before ticking. Open a new socket for each circuit and read only
+/// datagrams from that simulator's address. A caller that never teleports has one circuit.
 ///
 /// `now` is the time since any fixed moment, from a clock that never goes back and keeps counting
 /// while the device sleeps.
@@ -113,11 +134,12 @@ impl std::error::Error for SessionError {}
 /// session.start_login()?;
 /// // Request the login here, then connect the socket to the simulator.
 /// session.login_succeeded(pass, clock.elapsed())?;
+/// let circuit = session.circuit().expect("login succeeded");
 /// let mut buffer = [0; 65_536];
 /// let mut pending = None;
 /// let mut queued = 0;
 /// loop {
-///     while let Some(datagram) = session.poll_transmit() {
+///     while let Some((_, datagram)) = session.poll_transmit() {
 ///         socket.send(&datagram)?;
 ///     }
 ///     while let Some(event) = session.poll_event() {
@@ -144,7 +166,7 @@ impl std::error::Error for SessionError {}
 ///         session.tick(now);
 ///     } else if let Some(length) = pending.take() {
 ///         queued += 1;
-///         if let Err(error) = session.receive(&buffer[..length], now) {
+///         if let Err(error) = session.receive(circuit, &buffer[..length], now) {
 ///             eprintln!("ignored a datagram: {error}");
 ///         }
 ///     } else {
@@ -169,9 +191,10 @@ impl std::error::Error for SessionError {}
 pub struct Session {
     phase: Phase,
     entry_failed: bool,
-    farewell: VecDeque<Vec<u8>>,
+    farewell: VecDeque<(CircuitId, Vec<u8>)>,
     events: VecDeque<Event>,
     sends: u64,
+    circuits: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -181,11 +204,25 @@ enum Phase {
     LoggingIn {
         cancelled: bool,
     },
-    Online(Box<Connection>),
+    Online(Box<Online>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Online {
+    /// Sends use this circuit once it is active.
+    here: Connection,
+    /// The region the avatar is leaving, until it has arrived.
+    left: Option<Connection>,
+    journey: Option<Journey>,
+    /// Until then, a refusal may answer an earlier teleport request.
+    doubt_refusals_until: Duration,
+    logout_unconfirmed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Connection {
+    id: CircuitId,
+    region: Option<String>,
     agent: AgentData,
     circuit_code: u32,
     circuit: Circuit,
@@ -213,6 +250,14 @@ enum Stage {
         deadline: Duration,
         cancelled: bool,
     },
+}
+
+/// What a message means for the session beyond its circuit.
+enum Turn {
+    Entered,
+    Ended(CloseReason),
+    Map(Vec<MapBlock>),
+    TeleportFailed(String),
 }
 
 impl Session {
@@ -281,30 +326,57 @@ impl Session {
         let Phase::LoggingIn { cancelled } = self.phase else {
             return Err(SessionError::NoLogin);
         };
-        let SessionPass {
-            agent,
-            circuit_code,
-        } = pass;
-        let mut connection = Connection {
-            agent,
-            circuit_code,
-            circuit: Circuit::new(now),
-            stage: Stage::Opening { greeted: false },
-            cleanup_on_entry_failure,
-        };
-        connection.send_control(
-            Message::UseCircuitCode {
-                agent,
-                circuit_code,
-            },
-            Purpose::OpenCircuit,
-            now,
-        );
+        let mut here = Connection::open(self.next_circuit(), pass, now);
+        here.cleanup_on_entry_failure = cleanup_on_entry_failure;
         if cancelled {
-            connection.request_logout(now);
+            here.request_logout(now);
         }
-        self.phase = Phase::Online(Box::new(connection));
+        self.phase = Phase::Online(Box::new(Online {
+            here,
+            left: None,
+            journey: None,
+            doubt_refusals_until: Duration::ZERO,
+            logout_unconfirmed: false,
+        }));
         Ok(())
+    }
+
+    fn next_circuit(&mut self) -> CircuitId {
+        self.circuits += 1;
+        CircuitId(self.circuits)
+    }
+
+    fn next_id(&mut self) -> SendId {
+        let id = SendId(self.sends);
+        self.sends += 1;
+        id
+    }
+
+    /// The circuit that a login opened, or the one a teleport moved to.
+    pub fn circuit(&self) -> Option<CircuitId> {
+        match &self.phase {
+            Phase::Online(online) => Some(online.here.id),
+            _ => None,
+        }
+    }
+
+    /// Whether datagrams on this circuit still matter. Once false, send what
+    /// [`poll_transmit`](Self::poll_transmit) returns, then close its socket.
+    pub fn holds(&self, circuit: CircuitId) -> bool {
+        matches!(&self.phase, Phase::Online(online) if online.held().any(|c| c.id == circuit))
+    }
+
+    /// The name of the region the avatar is in. It changes when a teleport arrives. Nothing is
+    /// certain if the old region closes before that.
+    pub fn region(&self) -> Option<&str> {
+        let Phase::Online(online) = &self.phase else {
+            return None;
+        };
+        let current = match &online.left {
+            None if online.is_crossing() => return None,
+            left => left.as_ref().unwrap_or(&online.here),
+        };
+        current.region.as_deref()
     }
 
     /// Waits up to four seconds for pending sends, then up to five for the logout reply.
@@ -314,17 +386,15 @@ impl Session {
         match &mut self.phase {
             Phase::Offline => {}
             Phase::LoggingIn { cancelled } => *cancelled = true,
-            Phase::Online(connection) => match connection.stage {
-                Stage::Opening { .. } | Stage::Entering { .. } => connection.request_logout(now),
-                Stage::Active => {
-                    connection.circuit.stop_region_entry();
-                    connection.stage = Stage::Finishing {
-                        deadline: now + SEND_GRACE,
-                    };
-                    connection.finish_if_settled(now);
+            Phase::Online(_) => {
+                self.leave_journey(now);
+                let Phase::Online(online) = &mut self.phase else {
+                    return;
+                };
+                for connection in online.held_mut() {
+                    connection.log_out(now);
                 }
-                Stage::Finishing { .. } | Stage::LoggingOut { .. } => {}
-            },
+            }
         }
     }
 
@@ -343,12 +413,10 @@ impl Session {
     /// Allocate an ID for a capability request without queuing a UDP packet.
     /// The caller owns completion. This produces no session events or retries.
     pub fn capability_request(&mut self) -> Result<SendId, SessionError> {
-        if !matches!(&self.phase, Phase::Online(c) if c.stage == Stage::Active) {
+        if !matches!(&self.phase, Phase::Online(o) if o.here.stage == Stage::Active) {
             return Err(SessionError::NotActive);
         }
-        let id = SendId(self.sends);
-        self.sends += 1;
-        Ok(id)
+        Ok(self.next_id())
     }
 
     fn send_tracked(
@@ -357,9 +425,10 @@ impl Session {
         now: Duration,
         no_retry_deadline: Option<Duration>,
     ) -> Result<SendId, SessionError> {
-        let Phase::Online(connection) = &mut self.phase else {
+        let Phase::Online(online) = &mut self.phase else {
             return Err(SessionError::NotActive);
         };
+        let connection = &mut online.here;
         if connection.stage != Stage::Active {
             return Err(SessionError::NotActive);
         }
@@ -373,6 +442,9 @@ impl Session {
                 | Message::RegionHandshakeReply { .. }
                 | Message::LogoutRequest { .. }
                 | Message::CloseCircuit
+                | Message::MapNameRequest { .. }
+                | Message::TeleportLocationRequest { .. }
+                | Message::TeleportCancel(_)
         ) {
             return Err(SessionError::Reserved);
         }
@@ -385,13 +457,23 @@ impl Session {
         Ok(id)
     }
 
-    /// Handles one datagram from the simulator. An unreadable one changes nothing.
-    pub fn receive(&mut self, datagram: &[u8], now: Duration) -> Result<(), Error> {
-        let Phase::Online(connection) = &mut self.phase else {
+    /// Handles one datagram from a circuit's simulator. An unreadable one changes nothing, and
+    /// neither does one from a circuit the session no longer [holds](Self::holds).
+    pub fn receive(
+        &mut self,
+        circuit: CircuitId,
+        datagram: &[u8],
+        now: Duration,
+    ) -> Result<(), Error> {
+        if !self.holds(circuit) {
+            return Ok(());
+        }
+        let packet = Packet::decode(datagram)?;
+        self.expire_journey(now);
+        let Some(connection) = self.phase.connection(circuit) else {
             return Ok(());
         };
-        let packet = Packet::decode(datagram)?;
-        let sequence = packet.sequence;
+        let (agent_id, sequence) = (connection.agent.agent_id, packet.sequence);
         let Receipt {
             acknowledged,
             new_message,
@@ -400,14 +482,21 @@ impl Session {
             match purpose {
                 Purpose::OpenCircuit => connection.opened(now),
                 Purpose::Send(id) => self.events.push_back(Event::Acknowledged(id)),
-                Purpose::EnterRegion | Purpose::Other => {}
+                Purpose::EnterRegion | Purpose::Teleport | Purpose::Other => {}
             }
         }
-        if let Some(message) = new_message
-            && let Some(reason) = connection.handle(message, sequence, &mut self.events, now)
-        {
-            self.close(reason, false);
-        } else {
+        let turn = new_message
+            .and_then(|message| connection.handle(message, sequence, &mut self.events, now));
+        match turn {
+            Some(Turn::Entered) => self.entered(),
+            Some(Turn::Ended(reason)) => self.end(circuit, reason, false, now),
+            Some(Turn::Map(regions)) => self.found(&regions, now),
+            Some(Turn::TeleportFailed(reason)) => {
+                self.teleport_refused(circuit, agent_id, reason, now);
+            }
+            None => {}
+        }
+        if let Some(connection) = self.phase.connection(circuit) {
             connection.finish_if_settled(now);
         }
         Ok(())
@@ -416,18 +505,31 @@ impl Session {
     /// A suspended reader may already have a reply or a kick waiting on the socket.
     /// Entry, pending logout and sign-out deadlines still take precedence over input.
     pub fn idle_timeout_due(&self, now: Duration) -> bool {
-        matches!(&self.phase, Phase::Online(c) if c.stage == Stage::Active && c.timeout() <= now)
+        matches!(&self.phase, Phase::Online(online)
+            if online.held().any(|c| c.stage == Stage::Active && c.timeout() <= now))
     }
 
     /// Resends, pings and gives up as needed. Safe to call at any time.
     pub fn tick(&mut self, now: Duration) {
-        let Phase::Online(connection) = &mut self.phase else {
+        self.expire_journey(now);
+        let Phase::Online(online) = &self.phase else {
+            return;
+        };
+        let held: Vec<_> = online.held().map(|connection| connection.id).collect();
+        for circuit in held {
+            self.tick_circuit(circuit, now);
+        }
+    }
+
+    fn tick_circuit(&mut self, circuit: CircuitId, now: Duration) {
+        let crossing = matches!(&self.phase, Phase::Online(online) if online.left.is_some());
+        let Some(connection) = self.phase.connection(circuit) else {
             return;
         };
         let expire_sends = match connection.stage {
             Stage::Finishing { deadline } => deadline <= now,
             Stage::LoggingOut { deadline, .. } if deadline <= now => {
-                return self.close(CloseReason::LogoutUnconfirmed, true);
+                return self.end(circuit, CloseReason::LogoutUnconfirmed, true, now);
             }
             Stage::Opening { .. } | Stage::Entering { .. }
                 if connection.cleanup_on_entry_failure && connection.timeout() <= now =>
@@ -436,7 +538,9 @@ impl Session {
                 connection.request_logout(now);
                 false
             }
-            _ if connection.timeout() <= now => return self.close(CloseReason::TimedOut, true),
+            _ if connection.timeout() <= now => {
+                return self.end(circuit, CloseReason::TimedOut, true, now);
+            }
             _ => false,
         };
         let mut unreachable = false;
@@ -445,11 +549,13 @@ impl Session {
                 Purpose::OpenCircuit => {
                     unreachable = matches!(connection.stage, Stage::Opening { .. })
                 }
+                // Halfway through a teleport, the region may have admitted the avatar all the same.
                 Purpose::EnterRegion => {
-                    unreachable |= matches!(connection.stage, Stage::Entering { moved: false, .. });
+                    unreachable |= !crossing
+                        && matches!(connection.stage, Stage::Entering { moved: false, .. });
                 }
                 Purpose::Send(id) => self.events.push_back(Event::Unconfirmed(id)),
-                Purpose::Other => {}
+                Purpose::Teleport | Purpose::Other => {}
             }
         }
         connection.circuit.ping_if_due(now);
@@ -457,57 +563,159 @@ impl Session {
             self.entry_failed = true;
             connection.request_logout(now);
         } else if unreachable {
-            self.close(CloseReason::Unreachable, true);
+            self.end(circuit, CloseReason::Unreachable, true, now);
         } else {
             connection.finish_if_settled(now);
         }
     }
 
-    /// When to call [`tick`](Self::tick) next. It can change after any call to [`receive`](Self::receive),
-    /// [`send`](Self::send), [`log_out`](Self::log_out) or a login result.
+    /// When to call [`tick`](Self::tick) next. It can change after any call that takes the time.
     pub fn deadline(&self) -> Option<Duration> {
-        let Phase::Online(connection) = &self.phase else {
+        let Phase::Online(online) = &self.phase else {
             return None;
         };
-        Some(
-            connection
-                .circuit
-                .deadline()
-                .map_or(connection.timeout(), |due| due.min(connection.timeout())),
-        )
+        online
+            .held()
+            .flat_map(|connection| [Some(connection.timeout()), connection.circuit.deadline()])
+            .chain([online.journey.as_ref().map(Journey::deadline)])
+            .flatten()
+            .min()
     }
 
-    /// The next datagram to send, including the last ones of a closed session.
-    pub fn poll_transmit(&mut self) -> Option<Vec<u8>> {
-        match &mut self.phase {
-            Phase::Online(connection) => connection.circuit.poll_transmit(),
-            Phase::Offline | Phase::LoggingIn { .. } => self.farewell.pop_front(),
+    /// The next datagram to send and the circuit it belongs to, including the last ones of a
+    /// circuit that has closed.
+    pub fn poll_transmit(&mut self) -> Option<(CircuitId, Vec<u8>)> {
+        if let Some(last) = self.farewell.pop_front() {
+            return Some(last);
         }
+        let Phase::Online(online) = &mut self.phase else {
+            return None;
+        };
+        online
+            .held_mut()
+            .find_map(|c| c.circuit.poll_transmit().map(|datagram| (c.id, datagram)))
     }
 
     pub fn poll_event(&mut self) -> Option<Event> {
         self.events.pop_front()
     }
 
-    fn close(&mut self, reason: CloseReason, tell_simulator: bool) {
-        let Phase::Online(mut connection) = std::mem::take(&mut self.phase) else {
+    /// The avatar was admitted to the region on the current circuit.
+    fn entered(&mut self) {
+        if !self.arrive() {
+            self.events.push_back(Event::Active);
+        }
+    }
+
+    /// One circuit is over. The session lasts as long as it holds another.
+    fn end(
+        &mut self,
+        circuit: CircuitId,
+        reason: CloseReason,
+        tell_simulator: bool,
+        now: Duration,
+    ) {
+        let Phase::Online(online) = &mut self.phase else {
             return;
         };
+        if online.left.is_none() || matches!(reason, CloseReason::Kicked(_)) {
+            return self.close(reason, tell_simulator);
+        }
+        if online.journey.is_some() && online.here.id == circuit {
+            // Once the avatar asked to enter, only a refusal proves that it stayed.
+            if matches!(online.here.stage, Stage::Opening { .. }) {
+                self.fail_journey(TeleportFailure::Unreachable, now);
+            }
+            return;
+        }
+        online.logout_unconfirmed |= reason != CloseReason::LoggedOut;
+        let mut ended = online.left.take().expect("checked above");
+        if online.here.id == circuit {
+            std::mem::swap(&mut online.here, &mut ended);
+        }
+        self.retire(ended, tell_simulator);
+    }
+
+    fn retire(&mut self, mut connection: Connection, tell_simulator: bool) {
         if tell_simulator {
             connection.circuit.send_unreliable(Message::CloseCircuit);
         }
+        let last = std::iter::from_fn(|| connection.circuit.poll_transmit());
         self.farewell
-            .extend(std::iter::from_fn(|| connection.circuit.poll_transmit()));
+            .extend(last.map(|datagram| (connection.id, datagram)));
         for purpose in connection.circuit.into_unacknowledged() {
             if let Purpose::Send(id) = purpose {
                 self.events.push_back(Event::Unconfirmed(id));
             }
         }
+    }
+
+    fn close(&mut self, mut reason: CloseReason, tell_simulator: bool) {
+        let Phase::Online(online) = std::mem::take(&mut self.phase) else {
+            return;
+        };
+        if online.logout_unconfirmed && reason == CloseReason::LoggedOut {
+            reason = CloseReason::LogoutUnconfirmed;
+        }
+        for connection in [Some(online.here), online.left].into_iter().flatten() {
+            self.retire(connection, tell_simulator);
+        }
+        if let Some(journey) = online.journey {
+            self.events
+                .push_back(journey.result(Err(TeleportFailure::Closed)));
+        }
         self.events.push_back(Event::Closed(reason));
     }
 }
 
+impl Phase {
+    fn connection(&mut self, circuit: CircuitId) -> Option<&mut Connection> {
+        match self {
+            Self::Online(online) => online.held_mut().find(|c| c.id == circuit),
+            _ => None,
+        }
+    }
+}
+
+impl Online {
+    fn held(&self) -> impl Iterator<Item = &Connection> {
+        std::iter::once(&self.here).chain(&self.left)
+    }
+
+    fn held_mut(&mut self) -> impl Iterator<Item = &mut Connection> {
+        std::iter::once(&mut self.here).chain(&mut self.left)
+    }
+}
+
 impl Connection {
+    fn open(
+        id: CircuitId,
+        SessionPass {
+            agent,
+            circuit_code,
+        }: SessionPass,
+        now: Duration,
+    ) -> Self {
+        let mut connection = Self {
+            id,
+            region: None,
+            agent,
+            circuit_code,
+            circuit: Circuit::new(now),
+            stage: Stage::Opening { greeted: false },
+            cleanup_on_entry_failure: false,
+        };
+        connection.send_control(
+            Message::UseCircuitCode {
+                agent,
+                circuit_code,
+            },
+            Purpose::OpenCircuit,
+            now,
+        );
+        connection
+    }
+
     fn send_control(&mut self, message: Message, purpose: Purpose, now: Duration) {
         self.circuit
             .send_reliable(message, purpose, now, None)
@@ -555,6 +763,20 @@ impl Connection {
         }
     }
 
+    fn log_out(&mut self, now: Duration) {
+        match self.stage {
+            Stage::Opening { .. } | Stage::Entering { .. } => self.request_logout(now),
+            Stage::Active => {
+                self.circuit.stop_region_entry();
+                self.stage = Stage::Finishing {
+                    deadline: now + SEND_GRACE,
+                };
+                self.finish_if_settled(now);
+            }
+            Stage::Finishing { .. } | Stage::LoggingOut { .. } => {}
+        }
+    }
+
     fn request_logout(&mut self, now: Duration) {
         // OpenSimulator only clears grid presence when a root agent logs out.
         if matches!(self.stage, Stage::Opening { .. }) {
@@ -577,23 +799,32 @@ impl Connection {
         sequence: u32,
         events: &mut VecDeque<Event>,
         now: Duration,
-    ) -> Option<CloseReason> {
+    ) -> Option<Turn> {
         let logging_out = matches!(self.stage, Stage::LoggingOut { .. });
         match message {
             Message::LogoutReply { agent, .. } => {
-                return (logging_out && agent == self.agent).then_some(CloseReason::LoggedOut);
+                return (logging_out && agent == self.agent)
+                    .then_some(Turn::Ended(CloseReason::LoggedOut));
             }
-            Message::KickUser { reason, .. } => return Some(CloseReason::Kicked(reason)),
+            Message::KickUser { reason, .. } => {
+                return Some(Turn::Ended(CloseReason::Kicked(reason)));
+            }
             Message::CloseCircuit
             | Message::Unknown {
                 id: DISABLE_SIMULATOR,
                 ..
             } => {
-                return Some(if logging_out {
+                return Some(Turn::Ended(if logging_out {
                     CloseReason::LogoutUnconfirmed
                 } else {
                     CloseReason::ClosedBySimulator
-                });
+                }));
+            }
+            Message::MapBlockReply {
+                agent_id, regions, ..
+            } => return (agent_id == self.agent.agent_id).then_some(Turn::Map(regions)),
+            Message::TeleportFailed { agent_id, reason } => {
+                return (agent_id == self.agent.agent_id).then_some(Turn::TeleportFailed(reason));
             }
             _ => {}
         }
@@ -612,6 +843,7 @@ impl Connection {
                 Stage::Finishing { .. } | Stage::LoggingOut { .. }
             ) {
                 events.push_back(Event::Presence {
+                    circuit: self.id,
                     position: self.circuit.position(sequence),
                     online,
                     avatars,
@@ -620,7 +852,12 @@ impl Connection {
             return None;
         }
         let entered = matches!(&message, Message::AgentMovementComplete { agent, .. } if *agent == self.agent);
-        let greeting = matches!(message, Message::RegionHandshake(_));
+        let greeting = if let Message::RegionHandshake(region) = &message {
+            self.region = Some(region.sim_name.clone());
+            true
+        } else {
+            false
+        };
         events.push_back(Event::Message(message));
         if greeting
             && !matches!(
@@ -644,7 +881,7 @@ impl Connection {
                 *greeted |= greeting;
                 if *moved && *greeted {
                     self.stage = Stage::Active;
-                    events.push_back(Event::Active);
+                    return Some(Turn::Entered);
                 }
             }
             Stage::Active | Stage::Finishing { .. } | Stage::LoggingOut { .. } => {}

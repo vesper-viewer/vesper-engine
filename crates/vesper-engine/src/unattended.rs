@@ -17,8 +17,8 @@ const EXTENDED_ERRORS: &str =
     "<member><name>extended_errors</name><value><int>1</int></value></member>";
 
 const _: () = assert!(
-    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Debug as usize,
-    "trace logging in the HTTP client would expose the session ID and seed"
+    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Info as usize,
+    "debug and trace logging in the HTTP client would expose addresses, the session ID and seed"
 );
 
 /// The only form of the password that a login needs. Store it as a secret, because it is enough
