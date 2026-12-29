@@ -20,7 +20,7 @@ A request succeeds only when the region has done both of these.
 1. It answered with `AvatarSitResponse`, which offers the seat.
 2. It sent an `ObjectUpdate` that lists the avatar with a parent object. The report must be newer than the request.
 
-An offer, report or refusal that is older than the newest packet known at the request does not count. If she was attached to nothing when the program asked, the report may come before or after the offer. If she was attached to something, one of these has to hold as well.
+An offer or refusal that is older than the newest packet known at the request does not count. An older report cannot show the new seat, but it can still show what she was attached to when the program asked. If she was attached to nothing when the program asked, the report may come before or after the offer. If she was attached to something, one of these has to hold as well.
 
 - A report since the request says that she stood.
 - The newest report from before the offer names a different parent than the newest one after it.
@@ -43,7 +43,8 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | The region alerts that she cannot sit | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
 | The region says nothing, as for an unknown object | `NoAnswer` after 10 seconds |
 | The program asks for any object within 30 seconds of `NoAnswer` | `Busy`. A late offer, report or refusal gives no `Sat`. If she still had an earlier seat, a report that she left it gives `Stood`. |
-| An offer, report or refusal arrives that is older than the newest packet known when the program asked | It does not decide the request |
+| An offer or refusal arrives that is older than the newest packet known when the program asked | Ignored |
+| A report arrives that is older than that | It never counts as the new seat. One that says she stood by then can let a newer report count. |
 | She already sits there | `Ok` at once. Nothing is sent. |
 | She was just told to leave that seat, for a teleport or another seat that was refused | She is told to stand, then asks again |
 | She sits elsewhere | She stands first. `Stood`, then the result. A refusal can come before `Stood`. A report that still names the old seat proves nothing. |

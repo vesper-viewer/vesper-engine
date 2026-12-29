@@ -194,7 +194,7 @@ A `Position` has `x` and `y` in whole meters and a `height` in steps of four met
 
 With the optional `sitting` feature, a program can ask the avatar to sit on an object. This has been tested on local OpenSimulator regions only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/sit.md#protocol-evidence-and-limits).
 
-Call `sit(object)` with the ID of an object in the avatar's region. It returns a request ID, or an error if nothing was asked. Only one request runs at a time, and none during a teleport. `Event::Sat { request, result }` with that ID arrives once, within 10 seconds. The object decides where on it she sits. If she already sits there, the last answer comes again at once. If she sits elsewhere, she stands up first.
+Call `sit(object)` with the ID of an object in the avatar's region. It returns a request ID, or an error if nothing was asked. Only one request runs at a time, and none during a teleport. `Event::Sat { request, result }` with that ID arrives once, within 10 seconds. The object decides where on it she sits. If she already sits there, the last answer comes again at once, unless the engine has told her to stand since. If she sits elsewhere, she stands up first.
 
 `Ok(seated)` means that the region answered with a seat and reported her as attached to an object. Her position plays no part. `seated.same_object` is `false` if the region's offer named a different object. That is normal for one part of a linked object, which a region can name by its root. Otherwise she may be on another seat.
 
