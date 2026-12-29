@@ -54,7 +54,8 @@ impl State {
         }
     }
 
-    /// The session wakes to ping at least every five seconds, so this needs no deadline.
+    /// Call when no report is waiting on a socket. The session wakes to ping at least every five
+    /// seconds, so this needs no deadline.
     pub(super) fn expire_nearby(&mut self, now: Duration) {
         for line in self.link.iter_mut().flat_map(|link| &mut link.lines) {
             line.crowd.expire(now);

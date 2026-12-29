@@ -321,18 +321,18 @@ fn processor_time_in_a_full_region() {
         region.send(&full_region_report(100 + number)).unwrap();
         thread::sleep(Duration::from_millis(5));
     }
-    let used = engine_time().checked_sub(before).unwrap();
-    let each = used / REPORTS;
-    let share = each.as_secs_f64() * 2.2 * 100.;
-    println!("{each:?} per report, {share:.4}% of one core at 2.2 reports per second");
-    assert!(share < 1.);
-
     let last = Message::StartPingCheck {
         ping_id: 7,
         oldest_unacked: 0,
     };
     reply(&region, 100 + REPORTS, last);
     while receive(&region).message != (Message::CompletePingCheck { ping_id: 7 }) {}
+    let used = engine_time().checked_sub(before).unwrap();
+    let each = used / REPORTS;
+    let share = each.as_secs_f64() * 2.2 * 100.;
+    println!("{each:?} per report, {share:.4}% of one core at 2.2 reports per second");
+    assert!(share < 1.);
+
     #[cfg(feature = "nearby-avatars")]
     {
         let nearby = client.nearby_avatars().unwrap();

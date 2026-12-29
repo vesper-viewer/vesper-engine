@@ -260,7 +260,7 @@ def unattended(region, program, password, client):
     assert attempt(password).returncode == 0
 
 
-def test(region, binary, probe, unit_probe, program):
+def test(region, binary, probe, unit_probe, nearby_probe, program):
     subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
     password = secrets.token_hex(16)
     names = ("Ada", "Ben")
@@ -282,7 +282,7 @@ def test(region, binary, probe, unit_probe, program):
     if "--teleport" in sys.argv:
         return teleport(region, unit_probe, password, pair)
     if "--nearby" in sys.argv:
-        return nearby(region, unit_probe, password, pair)
+        return nearby(region, nearby_probe, password, pair)
     if "--events" in sys.argv:
         seconds = int(sys.argv[sys.argv.index("--events") + 1])
         deaf = "--deaf" in sys.argv
@@ -342,7 +342,7 @@ def test(region, binary, probe, unit_probe, program):
     run_probe(region, unit_probe, name, password)
     run_probe(region, unit_probe, "client::crash_tests::crash_in_region", password)
     hold_events(region, unit_probe, password, pair, 0)
-    nearby(region, unit_probe, password, pair)
+    nearby(region, nearby_probe, password, pair)
 
 
 def executable(*args):
@@ -361,16 +361,19 @@ def main():
             COMPOSE.extend(["-f", f"tools/opensim/compose.{overlay}.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
-    features = "unattended-login,region-events,display-names,nearby-avatars"
+    features = "unattended-login,region-events,display-names"
     engine = ["-p", "vesper-engine", "--features", features]
     unit_probe = executable("test", "--no-run", *engine, "--lib")
+    nearby = ["-p", "vesper-engine", "--features", "region-events,nearby-avatars"]
+    nearby_probe = executable("test", "--no-run", *nearby, "--lib")
     program = executable("build", *engine, "--example", "unattended")
     try:
         subprocess.run(
             COMPOSE + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],
             check=True,
         )
-        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe, unit_probe, program)
+        region = output(*COMPOSE, "ps", "-q", "region")
+        test(region, binary, probe, unit_probe, nearby_probe, program)
     finally:
         subprocess.run(COMPOSE + ["down", "--volumes", "--rmi", "local"], check=True)
 

@@ -69,6 +69,17 @@ impl Resident {
         }
     }
 
+    /// Whoever comes after this has arrived.
+    fn settle(&self) {
+        let started = Instant::now();
+        while self.client.nearby_avatars().unwrap().me.is_none() {
+            assert!(started.elapsed() < WAIT, "the region sent no report");
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("First report after {:?}", started.elapsed());
+        thread::sleep(Duration::from_secs(11));
+    }
+
     fn next_news(&self, limit: Duration) -> NearbyEvent {
         let deadline = Instant::now() + limit;
         loop {
@@ -108,7 +119,7 @@ fn meters_apart(one: Position, other: Position) -> f32 {
 fn come_and_go_in_region() {
     let password = region_password();
     let ada = Resident::enter("Ada", &password);
-    thread::sleep(Duration::from_secs(11));
+    ada.settle();
     let ben = Resident::enter("Ben", &password);
     ada.sees_appear(ben.id, true);
     ben.sees_appear(ada.id, false);

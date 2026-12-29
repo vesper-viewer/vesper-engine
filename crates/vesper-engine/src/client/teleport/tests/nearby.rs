@@ -95,35 +95,32 @@ fn a_refused_move_changes_nothing() {
     );
 }
 
+fn expire(trip: &Trip, after: u64) {
+    lock(&trip.client.state).expire_nearby(clock::now() + Duration::from_secs(after));
+}
+
 #[test]
 fn someone_who_is_no_longer_listed_leaves() {
     let mut trip = with_ada();
     trip.harbor_says(listed(&[]));
-    trip.later(Duration::from_secs(29));
     is_quiet(&trip);
-    trip.later(Duration::from_secs(31));
+    expire(&trip, 29);
+    is_quiet(&trip);
+    expire(&trip, 31);
     assert_eq!(trip.next(), Event::Nearby(NearbyEvent::Left(ADA)));
     assert_eq!(trip.client.nearby_avatars(), nearby("Harbor", &[]));
 }
 
 #[test]
-fn a_report_still_waiting_after_a_pause_is_heard_first() {
+fn a_timeout_check_between_waiting_packets_gives_nobody_up() {
     let mut trip = with_ada();
     trip.harbor_says(listed(&[]));
     is_quiet(&trip);
-    let later = clock::now() + Duration::from_secs(31);
-    let ping = Message::StartPingCheck {
-        ping_id: 1,
-        oldest_unacked: 0,
-    };
-    let mut state = lock(&trip.client.state);
-    let harbor = state.session.residence().unwrap();
-    for (sequence, message) in [(80, ping), (81, listed(&[(ADA, THERE)]))] {
-        let waiting = Packet::new(sequence, message).encode().unwrap();
-        state.process(Some((harbor, &waiting)), later);
-    }
-    state.process(None, later);
-    drop(state);
+    trip.later(Duration::from_secs(31));
+    is_quiet(&trip);
+    trip.harbor_says(listed(&[(ADA, THERE)]));
+    is_quiet(&trip);
+    expire(&trip, 31);
     is_quiet(&trip);
 }
 

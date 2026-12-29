@@ -1217,6 +1217,8 @@ fn run(shared: &Arc<Shared>, mut poll: Poll, waker: &Arc<Waker>) {
             };
             state.start_lookup(shared);
             if data.is_none() {
+                #[cfg(feature = "nearby-avatars")]
+                state.expire_nearby(now);
                 deadline = next;
                 break;
             }
@@ -1279,10 +1281,6 @@ impl State {
             #[cfg(test)]
             assert!(self.crash != Some(Crash::BeforeFlush));
             self.flush();
-        }
-        #[cfg(feature = "nearby-avatars")]
-        if data.is_none() {
-            self.expire_nearby(now);
         }
         let deadline = self.session.deadline()?;
         #[cfg(feature = "conferences")]

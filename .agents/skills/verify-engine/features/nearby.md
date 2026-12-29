@@ -32,7 +32,7 @@ The [region tests](../../../../crates/vesper-engine/src/client/teleport/tests/ne
 
 - During a teleport the list stays that of the old region. Reports from the new region wait. On arrival `Teleported` comes first, then the new region's avatars. Late reports from the old region change nothing.
 - A refused teleport keeps the list.
-- After a pause, reports that were waiting are read before anyone counts as gone.
+- A timeout check that runs while packets are waiting gives nobody up.
 - Logout ends the list at once. The next login starts over.
 
 The [packet test](../../../../crates/vesper-proto/tests/packets.rs) uses a hand-written sample. A report that cannot be read is still acknowledged and never ends the session. The `whole_session` test looks for IDs and positions in the log, errors and `Debug` output.
