@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Credentials, Event};
+use super::{Client, Credentials, Event, LoginError, Uuid};
 use std::{net::UdpSocket, sync::mpsc::Receiver, time::Duration};
 use vesper_proto::{AgentData, Message, Packet, RegionHandshake};
 
@@ -14,6 +14,34 @@ pub(super) fn credentials() -> Credentials {
         first_name: "A&B".into(),
         last_name: "Resident".into(),
         password: "test-only".into(),
+    }
+}
+
+pub(super) fn region_password() -> String {
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password).unwrap();
+    password.trim_end().into()
+}
+
+pub(super) fn enter_opensim(
+    name: &str,
+    password: &str,
+) -> Result<(Client, Receiver<Event>, Uuid), LoginError> {
+    let (client, events) = Client::new();
+    let person = client.log_in(
+        "http://127.0.0.1:9000/",
+        Credentials {
+            first_name: name.into(),
+            last_name: "Resident".into(),
+            password: password.into(),
+        },
+    )?;
+    loop {
+        match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Event::Active { .. } => return Ok((client, events, person.id)),
+            Event::Closed(reason) => panic!("{reason:?}"),
+            _ => {}
+        }
     }
 }
 

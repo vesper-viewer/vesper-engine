@@ -2,13 +2,16 @@
 use std::{net::UdpSocket, sync::mpsc::Receiver, thread, time::Duration};
 use tiny_http::{Response, Server};
 use vesper_engine::{
-    Client, CloseReason, Conversation, Credentials, Event, LoginError, Profile, ProfileError,
-    SendError, Uuid,
+    Client, CloseReason, Conversation, Credentials, Event, Heard, LoginError, Profile,
+    ProfileError, SendError, Speaker, SpeakerKind, Uuid, Volume,
 };
 use vesper_proto::{AgentData, AvatarProperties, Message};
 
 mod support;
-use support::{AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply};
+use support::{
+    AGENT, WAIT, activate, credentials, enter_opensim, grant, logout_reply, receive_reliable,
+    region_password, reply,
+};
 
 fn login(client: &Client, cancel: bool) -> UdpSocket {
     let region = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -116,6 +119,55 @@ fn accepted_sends_have_individual_outcomes_before_close() {
 }
 
 #[test]
+fn nearby_chat_says_how_loud_it_was_and_whether_it_was_fully_heard() {
+    let (_client, events, region) = enter();
+    let speaker = Uuid::from_u128(3);
+    let cases = [
+        (0, 1, Volume::Whisper, true),
+        (1, 1, Volume::Say, true),
+        (2, 1, Volume::Shout, true),
+        (0, 0, Volume::Whisper, false),
+        (1, 0, Volume::Say, false),
+        (2, 0, Volume::Shout, false),
+        (1, 255, Volume::Say, false),
+        (1, 2, Volume::Say, false),
+        (3, 1, Volume::Other, true),
+        (8, 1, Volume::Other, true),
+        (255, 255, Volume::Other, false),
+    ];
+    for (sequence, (chat_type, audible, volume, fully)) in (6..).zip(cases) {
+        let line = format!("kind {chat_type}, audible {audible}");
+        reply(
+            &region,
+            sequence,
+            Message::ChatFromSimulator {
+                from_name: "Ada Resident".into(),
+                source_id: speaker.into_bytes(),
+                owner_id: speaker.into_bytes(),
+                source_type: 1,
+                chat_type,
+                audible,
+                position: [0.; 3],
+                message: line.clone(),
+            },
+        );
+        assert_eq!(
+            events.recv_timeout(WAIT).unwrap(),
+            Event::Message {
+                conversation: Conversation::Nearby,
+                from: Speaker {
+                    id: speaker,
+                    name: "Ada Resident".into(),
+                    kind: SpeakerKind::Avatar,
+                },
+                text: line,
+                heard: Some(Heard { volume, fully }),
+            }
+        );
+    }
+}
+
+#[test]
 fn failed_login_releases_the_client_and_never_opens_a_circuit() {
     let (client, events) = Client::new();
     assert!(matches!(
@@ -149,12 +201,10 @@ fn failed_login_releases_the_client_and_never_opens_a_circuit() {
 #[test]
 #[ignore = "scripts/test-chat supplies the isolated region and disposable account"]
 fn cancel_in_region() {
-    let mut password = String::new();
-    std::io::stdin().read_line(&mut password).unwrap();
     let credentials = Credentials {
         first_name: "Cal".into(),
         last_name: "Resident".into(),
-        password: password.trim_end().into(),
+        password: region_password(),
     };
     let (client, events) = Client::new();
     let gate = Server::http("127.0.0.1:0").unwrap();
@@ -194,24 +244,8 @@ fn cancel_in_region() {
 #[ignore = "scripts/test-chat --delivery supplies the isolated region and disposable accounts"]
 fn delivery_time_in_region() {
     const LIMIT: Duration = Duration::from_millis(5);
-    let mut password = String::new();
-    std::io::stdin().read_line(&mut password).unwrap();
-    let enter = |name: &str| {
-        let (client, events) = Client::new();
-        let credentials = Credentials {
-            first_name: name.into(),
-            last_name: "Resident".into(),
-            password: password.trim_end().into(),
-        };
-        let person = client
-            .log_in("http://127.0.0.1:9000/", credentials)
-            .unwrap();
-        while !matches!(
-            events.recv_timeout(Duration::from_secs(20)).unwrap(),
-            Event::Active { .. }
-        ) {}
-        (client, events, person.id)
-    };
+    let password = region_password();
+    let enter = |name| enter_opensim(name, &password).unwrap();
     let (ada, ada_events, _) = enter("Ada");
     let (ben, ben_events, ben_id) = enter("Ben");
     let mut times = Vec::new();

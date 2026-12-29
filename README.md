@@ -60,6 +60,8 @@ The ordinary loopback chat CLI hides code entry and requires an interactive term
 
 Call `send` with `Conversation::Nearby` or `Conversation::Im(peer)` and up to 1,023 bytes of UTF-8 text without a zero character. Display each accepted send once. Repeated text gets a new `SendId` and the engine filters the avatar’s own echoes. Messages and typing events include the conversation, speaker ID, name and kind.
 
+A nearby `Event::Message` also has `heard`, which is `None` for an IM. `heard.volume` is `Whisper`, `Say`, `Shout` or `Other`. Objects can use other kinds, such as a message to their owner. `heard.fully` is true only when the region said the avatar could fully hear the line. The engine still delivers a line that was partly heard. To ignore those lines, skip any event whose `heard` has `fully` set to false.
+
 After each `Event::Active`, call `start_inbox()` to load friends and request stored IMs. Repeated calls have no effect during that login. The terminal client does this automatically.
 
 - Replace the roster on `Event::Friends`. An empty vector means no friends. `None` means no list was available. Apply each `Event::FriendChanged` by `Friend.id`, the same UUID used in `Conversation::Im`. Clear the roster on `Closed`. Membership is a login snapshot.

@@ -3,7 +3,7 @@ use super::{
     Client, Conversation, Crash, Event, LoginError, PictureError, ProfileError, SAY, SendError,
     SendKind, Uuid, lock,
 };
-use crate::{CloseReason, Credentials};
+use crate::CloseReason;
 use std::{
     net::UdpSocket,
     sync::mpsc::{Receiver, RecvTimeoutError},
@@ -14,7 +14,8 @@ use tiny_http::{Response, Server};
 use vesper_proto::Message;
 
 use super::support::{
-    AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply,
+    AGENT, WAIT, activate, credentials, enter_opensim, grant, logout_reply, receive_reliable,
+    region_password, reply,
 };
 
 const CRASHES: [Crash; 2] = [Crash::Unlocked, Crash::BeforeFlush];
@@ -210,21 +211,8 @@ fn a_call_that_finds_damaged_state_ends_the_session() {
 #[test]
 #[ignore = "scripts/test-chat supplies the isolated region and disposable accounts"]
 fn crash_in_region() {
-    let mut password = String::new();
-    std::io::stdin().read_line(&mut password).unwrap();
-    let enter = |name: &str| {
-        let (client, events) = Client::new();
-        let person = client.log_in(
-            "http://127.0.0.1:9000/",
-            Credentials {
-                first_name: name.into(),
-                last_name: "Resident".into(),
-                password: password.trim_end().into(),
-            },
-        )?;
-        wait_undisturbed_for(&events, |event| matches!(event, Event::Active { .. }));
-        Ok::<_, LoginError>((client, events, person.id))
-    };
+    let password = region_password();
+    let enter = |name| enter_opensim(name, &password);
     let hear = |events: &Receiver<Event>, speaker: Uuid, line: &str| {
         wait_undisturbed_for(
             events,

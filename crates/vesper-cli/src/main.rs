@@ -151,6 +151,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 conversation,
                 from,
                 text,
+                ..
             } => show(&format!("{}: {}", label(conversation, &from), clean(&text))),
             Event::Typing {
                 conversation,
