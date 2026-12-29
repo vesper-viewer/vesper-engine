@@ -17,7 +17,7 @@ use super::support::{
     AGENT, WAIT, activate, credentials, grant, logout_reply, receive_reliable, reply,
 };
 
-const CRASHES: [Crash; 2] = [Crash::AfterPoll, Crash::BeforeFlush];
+const CRASHES: [Crash; 2] = [Crash::Unlocked, Crash::BeforeFlush];
 const QUIET: Duration = Duration::from_millis(300);
 
 fn log_in(client: &Client) -> UdpSocket {

@@ -309,7 +309,7 @@ struct State {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Crash {
-    AfterPoll,
+    Unlocked,
     BeforeFlush,
 }
 
@@ -931,11 +931,14 @@ fn run(shared: &Shared, mut poll: Poll, simulator: SocketAddr) {
         {
             panic!("waiting for the network failed: {error}");
         }
-        #[cfg(test)]
-        assert!(lock(shared).crash != Some(Crash::AfterPoll));
         let mut queued = 0;
         loop {
             let mut state = lock(shared);
+            #[cfg(test)]
+            if state.crash == Some(Crash::Unlocked) {
+                drop(state);
+                panic!("the test crashes the network thread");
+            }
             let Some(link) = &state.link else { return };
             let now = clock::now();
             let data = match link.socket.recv_from(&mut buffer) {
