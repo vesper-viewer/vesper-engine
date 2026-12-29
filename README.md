@@ -194,15 +194,15 @@ A `Position` has `x` and `y` in whole meters and a `height` in steps of four met
 
 With the optional `sitting` feature, a program can ask the avatar to sit on an object. This has been tested on local OpenSimulator regions only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/sit.md#protocol-evidence-and-limits).
 
-Call `sit(object)` with the ID of an object in the avatar's region. It returns a request ID, or an error if nothing was asked. Only one request runs at a time, and none during a teleport. `Event::Sat { request, result }` with that ID arrives once, within 10 seconds. The object decides where on it she sits. If she already sits there, the answer is `Ok` at once. If she sits elsewhere, she stands up first.
+Call `sit(object)` with the ID of an object in the avatar's region. It returns a request ID, or an error if nothing was asked. Only one request runs at a time, and none during a teleport. `Event::Sat { request, result }` with that ID arrives once, within 10 seconds. The object decides where on it she sits. If she already sits there, the last answer comes again at once. If she sits elsewhere, she stands up first.
 
-`Ok` means that the region answered with a seat and reported her as attached to an object. Her position plays no part.
+`Ok(seated)` means that the region answered with a seat and reported her as attached to an object. Her position plays no part. `seated.same_object` is `false` if the region's offer named a different object. That is normal for one part of a linked object, which a region can name by its root. Otherwise she may be on another seat.
 
 | `SitFailure` | What to do |
 | --- | --- |
 | `Refused(reason)` | She did not sit down. Show or log the reason. |
-| `NoAnswer` | Regions often say nothing about an object that is unknown or too far away. Check the ID and wait more than 30 seconds before you ask again. Until then the engine cannot always tell a late answer from a new one, and can report `NoAnswer` although she sat down. She can still sit down late without another event. |
-| `Interrupted` | A teleport, a logout or the end of the session came first. |
+| `NoAnswer` | Regions often say nothing about an object that is unknown or too far away. Check the ID. She can still sit down late without another event. For the next 30 seconds `sit` returns `Busy` for any object, because the engine could not tell a late answer from a new one. |
+| `Interrupted` | A teleport, a logout or the end of the session came first. If the region then refuses the teleport, `sit` returns `Busy` for up to 30 seconds. |
 
 - **Standing up.** `Event::Stood` arrives when the region reports that she left the seat. This adds no network traffic. There is no event for a seat that `Sat` did not confirm.
 - **Teleport.** The engine stands her up just before it asks the region to move her, so `Stood` can arrive before `Teleported`. An unknown or offline destination leaves her seated. If the region refuses to move her, she can be left standing. After a teleport, ask her to sit again.

@@ -9,7 +9,7 @@ use crate::{
     circuit::{Circuit, Purpose, Receipt},
 };
 use posture::Posture;
-pub use posture::SitFailure;
+pub use posture::{Seated, SitFailure};
 use std::{collections::VecDeque, time::Duration};
 use teleport::Journey;
 pub use teleport::TeleportFailure;
@@ -75,7 +75,7 @@ pub enum Event {
     /// The one result of a [`Session::sit`].
     Sat {
         request: SendId,
-        result: Result<(), SitFailure>,
+        result: Result<Seated, SitFailure>,
     },
     /// The avatar no longer sits where the last successful [`Event::Sat`] put it. It may sit
     /// elsewhere. Arriving in another region ends the seat too, without this event.
@@ -109,7 +109,8 @@ pub enum SessionError {
     NotActive,
     /// One teleport at a time.
     TeleportUnderWay,
-    /// One request to sit at a time.
+    /// One request to sit at a time. After one that the region did not answer, the next has to
+    /// wait for the 30 seconds in which that answer can still arrive.
     SitUnderWay,
     /// The session sends this message itself.
     Reserved,
@@ -123,7 +124,7 @@ impl std::fmt::Display for SessionError {
             Self::NoLogin => f.write_str("no login is under way"),
             Self::NotActive => f.write_str("the session is not active"),
             Self::TeleportUnderWay => f.write_str("a teleport is already under way"),
-            Self::SitUnderWay => f.write_str("a request to sit is already under way"),
+            Self::SitUnderWay => f.write_str("an earlier request to sit can still be answered"),
             Self::Reserved => f.write_str("the session sends this message itself"),
             Self::Packet(error) => error.fmt(f),
         }

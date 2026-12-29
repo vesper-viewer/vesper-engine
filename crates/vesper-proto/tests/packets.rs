@@ -262,7 +262,7 @@ fn what_an_avatar_is_attached_to() {
 }
 
 #[test]
-fn debug_output_names_no_object() {
+fn debug_output_names_no_object_or_avatar() {
     let shown = format!("{:?}", read(SEATED_AVATAR_AND_SEAT));
     let hidden = "id: ObjectId([hidden])";
     assert_eq!(
@@ -271,6 +271,8 @@ fn debug_output_names_no_object() {
             "ObjectUpdate([SceneObject {{ {hidden}, parent: 4660 }}, SceneObject {{ {hidden}, parent: 0 }}])"
         )
     );
+    let sit = format!("{:?}", Message::AgentSit(AGENT));
+    assert_eq!(sit, "AgentSit(AgentData([hidden]))");
     let mut session = Session::new();
     session.start_login().unwrap();
     let pass = SessionPass {

@@ -20,7 +20,11 @@ A request succeeds only when the region has done both of these.
 1. It answered with `AvatarSitResponse`, which offers the seat.
 2. It sent an `ObjectUpdate` that lists the avatar with a parent object. The report must be newer than the request.
 
-The report normally may come just before the offer. It has to follow the offer in two cases, because it could otherwise be about another seat. The avatar was attached to something when the program asked, or a request for a different object went unanswered in the last 30 seconds. A report that she stands, after the request, also clears the first case. If requests for several different objects went unanswered in that time, asking for one of them again cannot succeed. It ends as `NoAnswer`, or as `Refused` if a refusal arrives. The 30 seconds run separately for each object. Her reported position is never used.
+The report may come just before the offer. If she was already attached to something, the report has to name a different parent, or follow one that says she stands. Her reported position is never used.
+
+`Seated::same_object` says whether the offer named the object that the program asked for. An offer can name the root of a linked object instead, and the engine cannot tell that from an offer of an unrelated seat. So it counts as success, but says `false`.
+
+No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
 
 ## Unit checks
 
@@ -28,15 +32,16 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 
 | Case | Result |
 | --- | --- |
-| The region offers the seat and reports her attached | `Ok` |
+| The region offers the seat and reports her attached, in either order | `Ok` |
+| The offer names another object | `Ok` with `same_object: false` |
 | Only one of the two arrives | `NoAnswer` after 10 seconds |
 | The region alerts that she cannot sit | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
 | The region says nothing, as for an unknown object | `NoAnswer` after 10 seconds |
-| An offer for another object arrives from an earlier request | Ignored |
-| A refusal arrives while an earlier request may still be answered | `Refused`, but only at the 10-second limit |
+| The program asks for any object within 30 seconds of `NoAnswer` | `Busy`. A late offer, report or refusal in that time gives no event. |
+| An offer arrives that is older than the last known report | Ignored |
 | She already sits there | `Ok` at once. Nothing is sent. |
 | She was just told to leave that seat, for a teleport or another seat that was refused | She is told to stand, then asks again |
-| She sits elsewhere | She stands first. `Stood`, then the result. |
+| She sits elsewhere | She stands first. `Stood`, then the result. A report that still names the old seat proves nothing. |
 | The program asks again before the result, or during a teleport | `Busy` |
 | The region stands her up | `Stood` |
 | A teleport, logout, closing region or crash | `Interrupted`, before any `Closed` |
@@ -54,8 +59,9 @@ The `whole_session` test includes a request to sit. The object's ID may not appe
 3. Both return. She sits on the chair again and Ben sees her there.
 4. The region's console stands her up. She hears `Stood`.
 5. One part of a fountain has no surface. The request for it is `Refused` with the region's reason.
-6. An object that does not exist gets `NoAnswer` after 10 seconds. The next request for the chair succeeds.
-7. Both log out. The region logs both removals as in the [chat walkthrough](chat.md).
+6. She sits on a cushion that is linked to the chair. The region names the chair, so `same_object` is `false`.
+7. An object that does not exist gets `NoAnswer` after 10 seconds. The next request is `Busy`, and chat still works.
+8. Both log out. The region logs both removals as in the [chat walkthrough](chat.md).
 
 Each request prints its result and how long it took.
 
@@ -70,10 +76,10 @@ Each request prints its result and how long it took.
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
 - Whether the region sends the avatar's own `ObjectUpdate` to a client that never sends its camera position. Without it, every request ends as `NoAnswer`, even if she sits.
-- Whether the report comes before or after the offer. If it comes first, a request for a different object within 30 seconds of an unanswered one ends as `NoAnswer`.
+- Whether the report comes before or after the offer. Either order works.
 - Whether the region needs `AgentSit` after the offer.
-- Which ID the offer has for a linked object. If it is the root's, a request for one of its parts can end as `NoAnswer` in the same 30 seconds.
-- How the region words a refusal, and whether it uses `AlertMessage`. An unrecognized refusal ends as `NoAnswer`.
+- Which ID the offer has, for a linked object or any other. Check `same_object` for the seat she normally takes. If the region offers an unrelated seat, a success with `same_object: false` is wrong and this rule has to change.
+- How the region words a refusal, and whether it uses `AlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions a seat ends a waiting request as `Refused`.
 - How far away an object can be. The engine does not walk her there.
 - Whether a teleport works from a seat, and whether standing first is needed or enough.
 - Whether the region reports it when something else stands her up.

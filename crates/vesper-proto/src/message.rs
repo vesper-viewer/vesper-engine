@@ -6,10 +6,17 @@ use crate::{
 
 pub type Uuid = [u8; 16];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The avatar and its session. `Debug` hides both.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AgentData {
     pub agent_id: Uuid,
     pub session_id: Uuid,
+}
+
+impl std::fmt::Debug for AgentData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentData([hidden])")
+    }
 }
 
 impl AgentData {

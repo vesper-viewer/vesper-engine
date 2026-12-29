@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    CloseReason, Event, SitFailure, Uuid,
+    CloseReason, Event, Seated, SitError, SitFailure, Uuid,
     client::{
         support::{WAIT, region_password},
         teleport::tests::opensim::{Resident, talk, tell_console},
@@ -13,10 +13,12 @@ use std::{
 
 const CHAIR: Uuid = Uuid::from_u128(0xc4a10000_0000_4000_8000_000000000001);
 const MIST: Uuid = Uuid::from_u128(0xc4a10000_0000_4000_8000_000000000002);
+/// Linked to the chair, which the region names instead.
+const CUSHION: Uuid = Uuid::from_u128(0xc4a10000_0000_4000_8000_000000000005);
 const NOTHING: Uuid = Uuid::from_u128(0xc4a10000_0000_4000_8000_000000000003);
 const CHAIR_AT: (u8, u8) = (140, 120);
 
-fn sit(who: &Resident, object: Uuid) -> Result<(), SitFailure> {
+fn sit(who: &Resident, object: Uuid) -> Result<Seated, SitFailure> {
     let asked = Instant::now();
     let id = who.client.sit(object).unwrap();
     let result = who.wait_for(Duration::from_secs(11), |event| match event {
@@ -56,7 +58,7 @@ fn sit_in_region() {
     let [ada, ben] = ["Ada", "Ben"].map(|name| Resident::enter(name, &password));
     talk(&ada, &ben, "standing");
     is_soon_seen(&ben, &ada, false);
-    assert_eq!(sit(&ada, CHAIR), Ok(()));
+    assert_eq!(sit(&ada, CHAIR), Ok(Seated { same_object: true }));
     is_soon_seen(&ben, &ada, true);
     talk(&ada, &ben, "seated");
 
@@ -68,7 +70,7 @@ fn sit_in_region() {
     talk(&ada, &ben, "in Mesa");
     ada.go("Welcome Area", &ben);
     ben.go("Welcome Area", &ada);
-    assert_eq!(sit(&ada, CHAIR), Ok(()));
+    assert_eq!(sit(&ada, CHAIR), Ok(Seated { same_object: true }));
     is_soon_seen(&ben, &ada, true);
 
     tell_console("stand user name Ada Resident");
@@ -76,9 +78,11 @@ fn sit_in_region() {
     println!("The region stood her up and she heard it");
     let refused = sit(&ada, MIST);
     assert!(matches!(&refused, Err(SitFailure::Refused(reason)) if reason.contains("surface")));
-    assert_eq!(sit(&ada, NOTHING), Err(SitFailure::NoAnswer));
-    assert_eq!(sit(&ada, CHAIR), Ok(()));
+    assert_eq!(sit(&ada, CUSHION), Ok(Seated { same_object: false }));
     talk(&ada, &ben, "seated again");
+    assert_eq!(sit(&ada, NOTHING), Err(SitFailure::NoAnswer));
+    assert_eq!(ada.client.sit(CHAIR), Err(SitError::Busy));
+    talk(&ada, &ben, "after no answer");
     for resident in [ada, ben] {
         resident.client.log_out();
         let closed = resident.events.iter().find_map(|event| match event {

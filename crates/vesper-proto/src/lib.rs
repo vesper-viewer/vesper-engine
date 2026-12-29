@@ -14,7 +14,7 @@ pub use message::{
 };
 pub use outcomes::Outcomes;
 pub use session::{
-    CircuitId, CloseReason, Event, SendId, Session, SessionError, SessionPass, SitFailure,
+    CircuitId, CloseReason, Event, Seated, SendId, Session, SessionError, SessionPass, SitFailure,
     TeleportFailure,
 };
 use wire::{Reader, Writer, count};

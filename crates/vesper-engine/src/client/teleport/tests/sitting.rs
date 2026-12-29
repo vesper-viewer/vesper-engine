@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     SitError, SitFailure,
     client::{
-        sit::tests::{CHAIR, attached_to, offer, sat},
+        sit::tests::{CHAIR, THERE, attached_to, offer, sat},
         support::receive,
     },
 };
@@ -44,7 +44,7 @@ fn she_stands_up_to_leave_and_sits_again_where_she_arrives() {
     hears_a_request_to_sit(&trip.harbor.socket, 30);
     trip.harbor_says(offer(CHAIR));
     trip.harbor_says(attached_to(5));
-    assert_eq!(trip.next(), sat(request, Ok(())));
+    assert_eq!(trip.next(), sat(request, Ok(THERE)));
 
     let request = leave(&mut trip);
     assert!(stands_before_leaving(&mut trip));
@@ -62,7 +62,7 @@ fn she_stands_up_to_leave_and_sits_again_where_she_arrives() {
         Err(RecvTimeoutError::Timeout)
     );
     reply(&trip.mesa.socket, 32, attached_to(9));
-    assert_eq!(trip.next(), sat(request, Ok(())));
+    assert_eq!(trip.next(), sat(request, Ok(THERE)));
 }
 
 #[test]

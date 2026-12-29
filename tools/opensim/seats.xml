@@ -19,6 +19,24 @@
       <BaseMask>647168</BaseMask>
       <OwnerMask>647168</OwnerMask>
     </SceneObjectPart>
+    <SceneObjectPart>
+      <CreatorID><UUID>36ce5374-a1b0-4867-b498-840602592434</UUID></CreatorID>
+      <UUID><UUID>c4a10000-0000-4000-8000-000000000005</UUID></UUID>
+      <Name>Cushion</Name>
+      <GroupPosition><X>140</X><Y>120</Y><Z>30</Z></GroupPosition>
+      <OffsetPosition><X>0</X><Y>0</Y><Z>0.5</Z></OffsetPosition>
+      <Shape>
+        <ProfileCurve>1</ProfileCurve>
+        <PathCurve>16</PathCurve>
+        <PCode>9</PCode>
+        <PathScaleX>100</PathScaleX>
+        <PathScaleY>100</PathScaleY>
+      </Shape>
+      <Scale><X>1</X><Y>1</Y><Z>0.5</Z></Scale>
+      <OwnerID><UUID>36ce5374-a1b0-4867-b498-840602592434</UUID></OwnerID>
+      <BaseMask>647168</BaseMask>
+      <OwnerMask>647168</OwnerMask>
+    </SceneObjectPart>
   </SceneObjectGroup>
   <SceneObjectGroup>
     <SceneObjectPart>

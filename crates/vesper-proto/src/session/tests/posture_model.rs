@@ -2,7 +2,9 @@
 
 use super::model::{check, without_ignored_fields};
 use super::simulator::{Simulator, alert, attached_to, offer, pass, standing};
-use crate::{CloseReason, Event, Message, Outcomes, Packet, SendId, Session, SitFailure, Uuid};
+use crate::{
+    CloseReason, Event, Message, Outcomes, Packet, Seated, SendId, Session, SitFailure, Uuid,
+};
 use stateright::{Model, Property};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -14,6 +16,7 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(10);
 const BENCH: Uuid = [1; 16];
 const CHAIR: Uuid = [2; 16];
+const THERE: Seated = Seated { same_object: true };
 const STAND_UP: u32 = 0x0001_0000;
 const MOST_STEPS: usize = 2_000_000;
 
@@ -25,19 +28,13 @@ enum Region {
     SeatsWhenTheOfferIsTaken,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum History {
-    None,
-    SeatedOnFirst,
-    /// This many requests got no answer in time. The region can still answer them.
-    Unanswered(usize),
-}
-
 struct Limits {
     region: Region,
     wanted: &'static [Uuid],
-    history: History,
+    starts_on_first: bool,
     unseats: u8,
+    /// Reports without news. Regions send them for many reasons.
+    repeats: u8,
     log_out: bool,
     closes: bool,
     waits: u8,
@@ -50,6 +47,7 @@ enum Action {
     Offers,
     Refuses,
     Unseats,
+    Repeats,
     Closes,
     ReachesRegion(Vec<u8>),
     ReachesViewer(Vec<u8>),
@@ -70,6 +68,7 @@ impl fmt::Debug for Action {
             Self::LogOut => f.write_str("log out"),
             Self::Offers => f.write_str("region offers the seat"),
             Self::Refuses => f.write_str("region refuses"),
+            Self::Repeats => f.write_str("region repeats its last report"),
             Self::Unseats => f.write_str("region unseats the avatar"),
             Self::Closes => f.write_str("region closes the circuit"),
             Self::WaitForDeadline => f.write_str("wait for the next deadline"),
@@ -99,6 +98,7 @@ struct Seen {
     requests: Vec<(u32, usize)>,
     refused: BTreeSet<usize>,
     unseated: u8,
+    repeated: u8,
     believed: Option<Uuid>,
     told_to_stand: bool,
     stood: bool,
@@ -115,7 +115,7 @@ struct Attempt {
     object: Uuid,
     asked_at: Duration,
     seats_since_request: BTreeSet<Uuid>,
-    ended: Option<(Duration, Result<(), SitFailure>)>,
+    ended: Option<(Duration, Result<Seated, SitFailure>)>,
     results: u8,
 }
 
@@ -163,7 +163,7 @@ impl World {
         self.seen.attempts.last().is_some_and(|a| a.ended.is_none())
     }
 
-    fn result(&self) -> Option<&Result<(), SitFailure>> {
+    fn result(&self) -> Option<&Result<Seated, SitFailure>> {
         let (_, result) = self.seen.attempts.last()?.ended.as_ref()?;
         Some(result)
     }
@@ -174,12 +174,6 @@ impl World {
         let mut seats: BTreeSet<_> = self.seat.into_iter().collect();
         if !self.seen.told_to_stand {
             seats.extend(self.seen.believed);
-        }
-        if let Some(earlier) = self.seen.attempts.last()
-            && earlier.object == object
-            && matches!(earlier.ended, Some((_, Err(SitFailure::NoAnswer))))
-        {
-            seats.extend(&earlier.seats_since_request);
         }
         self.seen.attempts.push(Attempt {
             id,
@@ -213,7 +207,9 @@ impl World {
 
     fn offers(&mut self, region: Region) -> Option<()> {
         let (_, object) = self.owed.pop_front()?;
-        self.stand();
+        if region != Region::SeatsWhenTheOfferIsTaken {
+            self.stand();
+        }
         match region {
             Region::OffersThenSeats => {
                 self.says(offer(object));
@@ -363,26 +359,11 @@ impl Model for Limits {
 
     fn init_states(&self) -> Vec<World> {
         let mut world = World::active();
-        match self.history {
-            History::None => {}
-            History::SeatedOnFirst => {
-                world.sit(self.wanted[0]).unwrap();
-                world.collect();
-                world.settle(self.region);
-                assert_eq!(world.result(), Some(&Ok(())));
-            }
-            History::Unanswered(count) => {
-                let mut late = BTreeSet::new();
-                for object in &self.wanted[..count] {
-                    world.sit(*object).unwrap();
-                    world.collect();
-                    late.append(&mut world.to_region);
-                    world.silence();
-                    assert_eq!(world.result(), Some(&Err(SitFailure::NoAnswer)));
-                }
-                world.to_region = late;
-                world.seen.silenced = false;
-            }
+        if self.starts_on_first {
+            world.sit(self.wanted[0]).unwrap();
+            world.collect();
+            world.settle(self.region);
+            assert_eq!(world.result(), Some(&Ok(THERE)));
         }
         vec![world]
     }
@@ -408,6 +389,9 @@ impl Model for Limits {
             }
             if world.seat.is_some() && world.seen.unseated < self.unseats {
                 actions.push(Action::Unseats);
+            }
+            if world.seat.is_some() && world.seen.repeated < self.repeats {
+                actions.push(Action::Repeats);
             }
             if self.closes {
                 actions.push(Action::Closes);
@@ -440,6 +424,10 @@ impl Model for Limits {
             Action::Unseats => {
                 world.seen.unseated += 1;
                 world.stand();
+            }
+            Action::Repeats => {
+                world.seen.repeated += 1;
+                world.says(attached_to(world.seat?[0].into()));
             }
             Action::Closes => {
                 world.says(Message::CloseCircuit);
@@ -480,7 +468,7 @@ impl Model for Limits {
                 "success means that the region seated her there since the request",
                 |_, w: &World| {
                     w.seen.attempts.iter().all(|attempt| {
-                        !matches!(attempt.ended, Some((_, Ok(()))))
+                        !matches!(attempt.ended, Some((_, Ok(_))))
                             || attempt.seats_since_request.contains(&attempt.object)
                     })
                 },
@@ -489,8 +477,8 @@ impl Model for Limits {
                 "a refusal of an earlier request does not end this one",
                 |_, w: &World| {
                     w.seen.attempts.iter().enumerate().all(|(index, attempt)| {
-                        !matches!(&attempt.ended, Some((at, Err(SitFailure::Refused(_))))
-                            if *at < attempt.asked_at + LIMIT && !w.seen.refused.contains(&index))
+                        !matches!(&attempt.ended, Some((_, Err(SitFailure::Refused(_))))
+                            if !w.seen.refused.contains(&index))
                     })
                 },
             ),
@@ -536,28 +524,14 @@ impl Model for Limits {
                 w.result() == Some(&Err(SitFailure::NoAnswer))
             }),
         ];
-        let unprovable = match self.history {
-            History::Unanswered(1) => {
-                self.wanted[0] != self.wanted[1] && self.region == Region::SeatsThenOffers
-            }
-            History::Unanswered(_) => true,
-            _ => false,
-        };
-        if unprovable {
-            properties.push(Property::always(
-                "nothing proves a seat that late answers could be about",
-                |_, w: &World| w.result() != Some(&Ok(())),
-            ));
-            return properties;
-        }
         properties.push(Property::sometimes("she sits down", |_, w: &World| {
-            w.result() == Some(&Ok(()))
+            w.result() == Some(&Ok(THERE))
         }));
         if self.wanted.len() > 1 {
             properties.push(Property::sometimes(
                 "the last request succeeds after an earlier answer",
                 |_, w: &World| {
-                    w.result() == Some(&Ok(()))
+                    w.result() == Some(&Ok(THERE))
                         && w.region
                             .reliable_messages
                             .iter()
@@ -603,37 +577,12 @@ fn sitting_settles_once_whatever_ends_it() {
     check_with_each_region("sit once", |region| Limits {
         region,
         wanted: &[BENCH],
-        history: History::None,
+        starts_on_first: false,
         unseats: 1,
+        repeats: 1,
         log_out: true,
         closes: true,
         waits: 2,
-    });
-}
-
-#[test]
-fn a_late_answer_does_not_decide_about_another_seat() {
-    check_with_each_region("another seat", |region| Limits {
-        region,
-        wanted: &[BENCH, CHAIR],
-        history: History::Unanswered(1),
-        unseats: 1,
-        log_out: false,
-        closes: false,
-        waits: 1,
-    });
-}
-
-#[test]
-fn a_late_answer_does_not_disturb_the_same_seat() {
-    check_with_each_region("same seat again", |region| Limits {
-        region,
-        wanted: &[BENCH, BENCH],
-        history: History::Unanswered(1),
-        unseats: 1,
-        log_out: false,
-        closes: false,
-        waits: 1,
     });
 }
 
@@ -642,8 +591,9 @@ fn seats_can_be_changed() {
     check_with_each_region("change seats", |region| Limits {
         region,
         wanted: &[BENCH, CHAIR],
-        history: History::None,
+        starts_on_first: false,
         unseats: 1,
+        repeats: 1,
         log_out: false,
         closes: false,
         waits: 0,
@@ -655,21 +605,9 @@ fn a_seat_that_was_left_can_be_taken_again() {
     check_with_each_region("back to the first seat", |region| Limits {
         region,
         wanted: &[BENCH, CHAIR, BENCH],
-        history: History::SeatedOnFirst,
+        starts_on_first: true,
         unseats: 1,
-        log_out: false,
-        closes: false,
-        waits: 0,
-    });
-}
-
-#[test]
-fn late_answers_about_two_seats_do_not_decide_about_either() {
-    check_with_each_region("two unanswered", |region| Limits {
-        region,
-        wanted: &[BENCH, CHAIR, BENCH],
-        history: History::Unanswered(2),
-        unseats: 0,
+        repeats: 0,
         log_out: false,
         closes: false,
         waits: 0,

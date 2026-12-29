@@ -9,7 +9,7 @@ mod opensim;
 
 use super::SitError;
 use crate::{
-    Client, CloseReason, Conversation, Event, SendId, SitFailure, Uuid,
+    Client, CloseReason, Conversation, Event, Seated, SendId, SitFailure, Uuid,
     client::{
         crash_tests::{CRASHES, QUIET, crash_on_next_packet, log_in, until_closed},
         lock,
@@ -25,9 +25,10 @@ use std::{
 use vesper_proto::{Message, ObjectId, SceneObject};
 
 pub(crate) const CHAIR: Uuid = Uuid::from_u128(0xc4a1_12ab);
+pub(crate) const THERE: Seated = Seated { same_object: true };
 const BENCH: Uuid = Uuid::from_u128(0xbe4c_12ab);
 
-pub(crate) fn sat(request: SendId, result: Result<(), SitFailure>) -> Event {
+pub(crate) fn sat(request: SendId, result: Result<Seated, SitFailure>) -> Event {
     Event::Sat { request, result }
 }
 
@@ -116,11 +117,11 @@ fn she_sits_and_the_program_hears_when_she_no_longer_does() {
     assert_eq!(room.hears(), Message::AgentSit(AGENT));
     room.is_quiet();
     room.says(attached_to(5));
-    assert_eq!(room.next(), sat(request, Ok(())));
+    assert_eq!(room.next(), sat(request, Ok(THERE)));
     room.still_chats();
 
     let again = room.client.sit(CHAIR).unwrap();
-    assert_eq!(room.next(), sat(again, Ok(())));
+    assert_eq!(room.next(), sat(again, Ok(THERE)));
     room.says(attached_to(0));
     assert_eq!(room.next(), Event::Stood);
     room.still_chats();
@@ -144,16 +145,12 @@ fn an_unknown_object_gets_no_answer_and_a_late_one_changes_nothing() {
     let mut room = Room::enter();
     let unknown = room.ask(BENCH);
     room.ends_unanswered(unknown);
-    room.says(offer(BENCH));
-    room.is_quiet();
-
-    let request = room.ask(CHAIR);
+    for object in [BENCH, CHAIR] {
+        assert_eq!(room.client.sit(object), Err(SitError::Busy));
+    }
     room.says(offer(BENCH));
     room.says(attached_to(4));
     room.is_quiet();
-    room.says(offer(CHAIR));
-    room.says(attached_to(5));
-    assert_eq!(room.next(), sat(request, Ok(())));
     room.still_chats();
 }
 
@@ -226,7 +223,7 @@ pub(crate) fn debug_output(
     assert_eq!(receive_reliable(region).message, Message::AgentSit(AGENT));
     reply(region, 43, attached_to(5));
     let seated = next();
-    assert!(matches!(seated, Event::Sat { result: Ok(()), .. }));
+    assert!(matches!(seated, Event::Sat { result: Ok(_), .. }));
     reply(region, 44, attached_to(0));
     let stood = next();
     assert_eq!(stood, Event::Stood);

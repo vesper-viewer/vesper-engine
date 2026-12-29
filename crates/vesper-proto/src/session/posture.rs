@@ -11,6 +11,14 @@ const SIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LATE_ANSWER: Duration = Duration::from_secs(30);
 const STAND_UP: u32 = 0x0001_0000;
 
+/// The avatar sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seated {
+    /// Whether the region's offer named the object that was asked for. If it named a different
+    /// one, that is normally the root of a linked object, but it can be another seat.
+    pub same_object: bool,
+}
+
 /// Why the avatar did not sit down.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SitFailure {
@@ -44,30 +52,8 @@ pub(super) struct Posture {
     latest: Option<Report>,
     seat: Option<Seat>,
     attempt: Option<Attempt>,
-    unanswered: Vec<Unanswered>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Unanswered {
-    object: ObjectId,
-    until: Duration,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Doubt {
-    Nothing,
-    LateRefusal,
-    LateOfferOfAnotherSeat,
-    LateOfferOfAnySeat,
-}
-
-impl Doubt {
-    fn includes_offers(self) -> bool {
-        matches!(
-            self,
-            Self::LateOfferOfAnotherSeat | Self::LateOfferOfAnySeat
-        )
-    }
+    /// The region can still answer an ended attempt until then.
+    late_answer_until: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,6 +66,7 @@ struct Report {
 struct Seat {
     object: ObjectId,
     parent: u32,
+    seated: Seated,
     told_to_leave: bool,
 }
 
@@ -88,15 +75,14 @@ struct Attempt {
     request: SendId,
     object: ObjectId,
     deadline: Duration,
-    doubt: Doubt,
-    offered: bool,
+    offered: Option<Seated>,
     latest_before: i64,
-    proof_after: Option<i64>,
-    doubtful_refusal: Option<String>,
+    /// What the avatar was attached to, until the region reports her standing.
+    leaving: Option<u32>,
 }
 
 impl Attempt {
-    fn result(self, result: Result<(), SitFailure>) -> Event {
+    fn result(self, result: Result<Seated, SitFailure>) -> Event {
         Event::Sat {
             request: self.request,
             result,
@@ -114,22 +100,9 @@ impl Posture {
         Some(attempt.result(Err(SitFailure::Interrupted)))
     }
 
-    fn doubt(&self, object: ObjectId, now: Duration) -> Doubt {
-        let (same, others): (Vec<_>, Vec<_>) = self
-            .unanswered
-            .iter()
-            .filter(|earlier| now < earlier.until)
-            .partition(|earlier| earlier.object == object);
-        match (same.is_empty(), others.is_empty()) {
-            (true, true) => Doubt::Nothing,
-            (false, true) => Doubt::LateRefusal,
-            (true, false) => Doubt::LateOfferOfAnotherSeat,
-            (false, false) => Doubt::LateOfferOfAnySeat,
-        }
-    }
-
-    fn is_attached(&self) -> bool {
-        self.latest.is_some_and(|report| report.parent != 0)
+    fn attached_to(&self) -> Option<u32> {
+        let parent = self.latest.map(|report| report.parent);
+        parent.filter(|parent| *parent != 0)
     }
 }
 
@@ -138,6 +111,9 @@ impl Session {
     /// people. Exactly one [`Event::Sat`] follows within ten seconds, before any
     /// [`Event::Closed`]. If the avatar already sits there, it follows at once. An avatar who
     /// sits elsewhere stands up first.
+    ///
+    /// After [`SitFailure::NoAnswer`] this returns [`SessionError::SitUnderWay`] for 30 seconds,
+    /// because nothing would tell a late answer from a new one.
     ///
     /// Success means that the region answered with a seat and then, or just before, reported the
     /// avatar as attached to something. The avatar's reported position plays no part.
@@ -152,20 +128,20 @@ impl Session {
         if here.stage != Stage::Active {
             return Err(SessionError::NotActive);
         }
-        if here.posture.attempt.is_some() {
+        if here.posture.attempt.is_some() || now < here.posture.late_answer_until {
             return Err(SessionError::SitUnderWay);
         }
+        let object = ObjectId(object);
         let request = SendId(self.sends);
         self.sends += 1;
-        let object = ObjectId(object);
-        let seat = here.posture.seat.as_ref();
-        if seat.is_some_and(|seat| seat.object == object && !seat.told_to_leave) {
-            self.events.push_back(Event::Sat {
-                request,
-                result: Ok(()),
-            });
-        } else {
-            here.ask_to_sit(request, object, now);
+        match &here.posture.seat {
+            Some(seat) if seat.object == object && !seat.told_to_leave => {
+                self.events.push_back(Event::Sat {
+                    request,
+                    result: Ok(seat.seated),
+                });
+            }
+            _ => here.ask_to_sit(request, object, now),
         }
         Ok(request)
     }
@@ -174,35 +150,30 @@ impl Session {
         let Phase::Online(online) = &mut self.phase else {
             return;
         };
-        let posture = &mut online.here.posture;
-        let Some(attempt) = posture.attempt.as_mut().filter(|a| a.deadline <= now) else {
-            return;
-        };
-        let refused = attempt.doubtful_refusal.take();
-        let failure = refused.map_or(SitFailure::NoAnswer, SitFailure::Refused);
-        online.here.fail_to_sit(failure, &mut self.events, now);
+        if online.here.posture.deadline().is_some_and(|due| due <= now) {
+            online
+                .here
+                .fail_to_sit(SitFailure::NoAnswer, &mut self.events, now);
+        }
     }
 }
 
 impl Connection {
     fn ask_to_sit(&mut self, request: SendId, object: ObjectId, now: Duration) {
-        if self.posture.is_attached() {
+        let leaving = self.posture.attached_to();
+        if leaving.is_some() {
             self.stand_up();
         }
         let posture = &mut self.posture;
-        let doubt = posture.doubt(object, now);
-        let certain = !doubt.includes_offers() && !posture.is_attached();
         let latest_before = posture.latest.map_or(i64::MIN, |report| report.position);
         posture.asked_before = true;
         posture.attempt = Some(Attempt {
             request,
             object,
             deadline: now + SIT_TIMEOUT,
-            doubt,
-            offered: false,
+            offered: None,
             latest_before,
-            proof_after: certain.then_some(latest_before),
-            doubtful_refusal: None,
+            leaving,
         });
         self.send_control(
             Message::AgentRequestSit {
@@ -245,13 +216,8 @@ impl Connection {
             return;
         };
         self.circuit.stop_resending(Purpose::Sit);
-        if attempt.doubt != Doubt::Nothing || !matches!(failure, SitFailure::Refused(_)) {
-            let unanswered = &mut self.posture.unanswered;
-            unanswered.retain(|earlier| now < earlier.until && earlier.object != attempt.object);
-            unanswered.push(Unanswered {
-                object: attempt.object,
-                until: now + LATE_ANSWER,
-            });
+        if !matches!(failure, SitFailure::Refused(_)) {
+            self.posture.late_answer_until = now + LATE_ANSWER;
         }
         events.push_back(attempt.result(Err(failure)));
     }
@@ -267,18 +233,12 @@ impl Connection {
         let Some(attempt) = &mut self.posture.attempt else {
             return;
         };
-        let answers_this_attempt = match attempt.doubt {
-            Doubt::Nothing | Doubt::LateRefusal => true,
-            Doubt::LateOfferOfAnotherSeat => attempt.object == object,
-            Doubt::LateOfferOfAnySeat => false,
-        };
-        if attempt.offered || !answers_this_attempt {
+        if attempt.offered.is_some() || position <= attempt.latest_before {
             return;
         }
-        attempt.offered = true;
-        attempt
-            .proof_after
-            .get_or_insert(position.max(attempt.latest_before));
+        attempt.offered = Some(Seated {
+            same_object: attempt.object == object,
+        });
         self.circuit.stop_resending(Purpose::Sit);
         self.send_control(Message::AgentSit(self.agent), Purpose::Sit, now);
         self.sit_if_proven(events);
@@ -306,34 +266,34 @@ impl Connection {
             events.push_back(Event::Stood);
         }
         if parent == 0
-            && let Some(attempt) = posture
-                .attempt
-                .as_mut()
-                .filter(|a| !a.doubt.includes_offers())
+            && let Some(attempt) = &mut posture.attempt
         {
-            attempt.proof_after.get_or_insert(position);
+            attempt.leaving = None;
         }
         self.sit_if_proven(events);
     }
 
     fn sit_if_proven(&mut self, events: &mut VecDeque<Event>) {
         let posture = &mut self.posture;
-        let Some(Report { position, parent }) = posture.latest.filter(|r| r.parent != 0) else {
+        let Some(parent) = posture.attached_to() else {
             return;
         };
-        let proven = |attempt: &mut Attempt| {
-            attempt.offered && attempt.proof_after.is_some_and(|after| position > after)
-        };
+        let proven =
+            |attempt: &mut Attempt| attempt.offered.is_some() && attempt.leaving != Some(parent);
         let Some(attempt) = posture.attempt.take_if(proven) else {
+            return;
+        };
+        let Some(seated) = attempt.offered else {
             return;
         };
         posture.seat = Some(Seat {
             object: attempt.object,
             parent,
+            seated,
             told_to_leave: false,
         });
         self.circuit.stop_resending(Purpose::Sit);
-        events.push_back(attempt.result(Ok(())));
+        events.push_back(attempt.result(Ok(seated)));
     }
 
     /// Regions refuse with an alert, which does not say what it is about. Only its words can tell.
@@ -344,19 +304,9 @@ impl Connection {
         events: &mut VecDeque<Event>,
         now: Duration,
     ) {
-        let Some(attempt) = &mut self.posture.attempt else {
-            return;
-        };
-        if !std::iter::once(message)
-            .chain(notices.iter().map(String::as_str))
-            .any(is_about_sitting)
-        {
-            return;
-        }
-        let reason = without_addresses(message, self.circuit_code);
-        if attempt.doubt != Doubt::Nothing {
-            attempt.doubtful_refusal = Some(reason);
-        } else {
+        let mut texts = std::iter::once(message).chain(notices.iter().map(String::as_str));
+        if self.posture.attempt.is_some() && texts.any(is_about_sitting) {
+            let reason = without_addresses(message, self.circuit_code);
             self.fail_to_sit(SitFailure::Refused(reason), events, now);
         }
     }
@@ -373,11 +323,13 @@ fn is_about_sitting(text: &str) -> bool {
 
 fn words_and_notice_name_parts(text: &str) -> String {
     let mut words = String::new();
+    let mut after_lowercase = false;
     for c in text.chars() {
-        if !c.is_lowercase() {
+        if !c.is_alphabetic() || (c.is_uppercase() && after_lowercase) {
             words.push(' ');
         }
         words.extend(c.to_lowercase().filter(|c| c.is_alphabetic()));
+        after_lowercase = c.is_lowercase();
     }
     words
 }

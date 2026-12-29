@@ -272,7 +272,7 @@ pub enum Event {
     #[cfg(feature = "sitting")]
     Sat {
         request: SendId,
-        result: Result<(), vesper_proto::SitFailure>,
+        result: Result<vesper_proto::Seated, vesper_proto::SitFailure>,
     },
     /// The avatar no longer sits where the last successful [`Event::Sat`] put it. It may sit
     /// elsewhere. A teleport stands the avatar up when the region is asked, so this can come
