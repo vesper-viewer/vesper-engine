@@ -70,12 +70,34 @@ pub(crate) fn grant(address: &str, port: u16) -> String {
     )
 }
 
-pub(crate) fn receive_reliable(region: &UdpSocket) -> Packet {
+/// Another test's client can still send to a port that this region now has. The region hears only
+/// the client that opens a circuit with it. A resent opening belongs to another client, because its
+/// own client's first one is never lost here.
+pub(crate) fn receive(region: &UdpSocket) -> Packet {
     let mut bytes = [0; 4096];
+    let mut skipped = Vec::new();
     loop {
         let (n, peer) = region.recv_from(&mut bytes).unwrap();
-        region.connect(peer).unwrap();
+        let known = region.peer_addr().ok();
+        if known.is_some_and(|known| known != peer) {
+            continue;
+        }
         let packet = Packet::decode(&bytes[..n]).unwrap();
+        if known.is_none() {
+            if packet.resent || !matches!(packet.message, Message::UseCircuitCode { .. }) {
+                skipped.push(peer);
+                continue;
+            }
+            assert!(!skipped.contains(&peer), "a client opens its circuit first");
+            region.connect(peer).unwrap();
+        }
+        return packet;
+    }
+}
+
+pub(crate) fn receive_reliable(region: &UdpSocket) -> Packet {
+    loop {
+        let packet = receive(region);
         if packet.reliable {
             return packet;
         }

@@ -513,6 +513,29 @@ fn a_malformed_answer_does_not_stop_the_next_one() {
 }
 
 #[test]
+fn a_stray_packet_on_a_reused_port_does_not_take_the_place_of_her_arrival() {
+    let mut trip = Trip::start();
+    let (_, request) = trip.ask();
+    let stray = UdpSocket::bind("127.0.0.1:0").unwrap();
+    stray
+        .connect(trip.mesa.socket.local_addr().unwrap())
+        .unwrap();
+    let mut opening = Packet::new(
+        1,
+        Message::UseCircuitCode {
+            agent: AGENT,
+            circuit_code: 1,
+        },
+    );
+    opening.resent = true;
+    for packet in [Packet::new(3, Message::PacketAck(vec![1])), opening] {
+        stray.send(&packet.encode().unwrap()).unwrap();
+    }
+    trip.arrive();
+    while trip.next() != arrived(request, "Mesa") {}
+}
+
+#[test]
 fn teleporting_needs_a_region_a_listener_and_a_name() {
     let (client, events) = Client::new();
     assert_eq!(client.teleport("Mesa"), Err(TeleportError::NotActive));

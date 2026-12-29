@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::client::support::receive;
 use std::{cell::Cell, net::UdpSocket, time::Duration};
 use vesper_proto::{AgentData, Message, Packet};
 
@@ -331,18 +332,13 @@ fn only_the_assigned_peer_and_session_can_confirm_logout() {
             .unwrap();
         let addr = region.local_addr().unwrap();
         let peer = std::thread::spawn(move || {
-            let mut buf = [0; 4096];
-            let mut recv = || {
-                let (n, from) = region.recv_from(&mut buf).unwrap();
-                (Packet::decode(&buf[..n]).unwrap().message, from)
-            };
-            let (first, from) = recv();
-            assert!(matches!(first, Message::UseCircuitCode { .. }));
-            assert!(matches!(recv().0, Message::CompleteAgentMovement { .. }));
-            let (Message::LogoutRequest { agent }, same) = recv() else {
+            let recv = || receive(&region).message;
+            assert!(matches!(recv(), Message::UseCircuitCode { .. }));
+            assert!(matches!(recv(), Message::CompleteAgentMovement { .. }));
+            let Message::LogoutRequest { agent } = recv() else {
                 panic!("expected immediate logout")
             };
-            assert_eq!(same, from);
+            let from = region.peer_addr().unwrap();
             let reply = |agent| {
                 Packet::new(
                     1,
@@ -413,20 +409,18 @@ fn no_logout_reply_never_reports_success_and_the_socket_closes() {
     let mut grant = accepted();
     grant.simulator = local;
     let client = std::thread::spawn(move || immediate_logout(grant));
-    let mut buffer = [0; 4096];
     let mut sent_logout = false;
-    let from = loop {
-        let (n, from) = server.recv_from(&mut buffer).unwrap();
-        match Packet::decode(&buffer[..n]).unwrap().message {
+    loop {
+        match receive(&server).message {
             Message::UseCircuitCode { .. } | Message::CompleteAgentMovement { .. } => {}
             Message::LogoutRequest { .. } => sent_logout = true,
-            Message::CloseCircuit => break from,
+            Message::CloseCircuit => break,
             _ => panic!("unexpected traffic during sign-out"),
         }
-    };
+    }
     assert!(sent_logout);
     assert!(!client.join().unwrap().unwrap());
-    UdpSocket::bind(from).unwrap();
+    UdpSocket::bind(server.peer_addr().unwrap()).unwrap();
 }
 
 #[cfg(feature = "supervised-chat")]
@@ -455,18 +449,14 @@ fn a_cancelled_chat_grant_never_opens_a_chat_window() {
         let (chat, events) = Chat::enter(|| Ok(grant), peer, || fixture.cancelled()).unwrap();
         assert_eq!(chat.send_im("direct"), Err(SendError::NotActive));
         assert_eq!(chat.send_nearby("public"), Err(SendError::NotActive));
-        let mut buf = [0; 4096];
-        let mut next = || {
-            let (size, src) = socket.recv_from(&mut buf).unwrap();
-            (Packet::decode(&buf[..size]).unwrap().message, src)
-        };
-        assert!(matches!(next().0, Message::UseCircuitCode { .. }));
-        assert!(matches!(next().0, Message::CompleteAgentMovement { .. }));
-        let (Message::LogoutRequest { agent }, src) = next() else {
+        let next = || receive(&socket).message;
+        assert!(matches!(next(), Message::UseCircuitCode { .. }));
+        assert!(matches!(next(), Message::CompleteAgentMovement { .. }));
+        let Message::LogoutRequest { agent } = next() else {
             panic!("missing logout")
         };
         socket
-            .send_to(
+            .send(
                 &Packet::new(
                     1,
                     Message::LogoutReply {
@@ -476,7 +466,6 @@ fn a_cancelled_chat_grant_never_opens_a_chat_window() {
                 )
                 .encode()
                 .unwrap(),
-                src,
             )
             .unwrap();
         assert_eq!(
