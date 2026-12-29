@@ -185,7 +185,7 @@ impl State {
 
     fn answer_conference(&mut self, conference: Uuid, attempt: &Attempt, answer: Answer) {
         if let Some(conferences) = &mut self.conferences {
-            conferences.answered(conference, attempt, answer);
+            conferences.answered(conference, attempt, answer, clock::now());
             self.flush_and_wake();
         }
     }

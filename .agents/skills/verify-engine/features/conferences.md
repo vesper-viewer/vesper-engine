@@ -26,6 +26,7 @@ The [rule tests](../../../../crates/vesper-engine/src/conference/tests.rs) run w
 | The grid refuses the accept or does not answer | `Joined(Err(Unavailable))`. She can accept again. |
 | She leaves during the accept | `Joined(Err(Closed))` at once. The grid hears that she left after it answers. |
 | The conference closes, or she leaves, during a send | The send still gets its one result. |
+| The conference closes during the accept, and someone invites her again before the grid answers | She leaves the old one, then the new invitation is sorted. |
 | Logout or a crash during an accept or a send | One result for each, then one closing event |
 | A teleport | She stays in the conference. A waiting line is `Unconfirmed`. A waiting invitation is sorted in the new region. |
 
@@ -71,6 +72,6 @@ These are guesses until someone checks them on Second Life.
 | The grid keeps an avatar in a conference after logout unless she leaves | The leave at logout is not needed |
 | `ForceCloseChatterBoxSession` ends a conference. `ChatterBoxSessionEventReply` reports a failure without ending it. | `Ended` is missing, or she stays in a closed conference |
 
-After a crash or a lost connection nothing tells the grid that she left. She may still count as a member, and the grid may not invite her again until the others start a new conference.
+After a crash, a lost connection or a logout in the moment between two regions, nothing tells the grid that she left. She may still count as a member, and the grid may not invite her again until the others start a new conference.
 
 Nothing here has contacted Second Life.

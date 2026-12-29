@@ -43,21 +43,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (client, events) = Client::new();
     client.listen_for_region_events();
     client.log_in_unattended(Destination::Local(url), &login)?;
-    let mut listeners = None;
+    let mut listeners = std::collections::BTreeMap::new();
     for event in events {
         println!("{event:?}");
         match event {
             Event::Conference(event) => match event.news {
-                ConferenceNews::Invited { .. } => client.accept_conference(event.conference)?,
-                ConferenceNews::Listeners(count) => listeners = count,
+                ConferenceNews::Invited { .. } => {
+                    _ = client.accept_conference(event.conference);
+                }
+                ConferenceNews::Listeners(count) => {
+                    listeners.insert(event.conference, count);
+                }
                 ConferenceNews::Message { text, .. } if text == "leave" => {
-                    client.leave_conference(event.conference)?;
+                    _ = client.leave_conference(event.conference);
                 }
                 ConferenceNews::Message { text, .. } if text == "sign out" => client.log_out(),
                 ConferenceNews::Message { from, text } => {
-                    let count = listeners.map_or("unknown".into(), |count| count.to_string());
+                    let count = listeners.get(&event.conference).copied().flatten();
+                    let count = count.map_or("unknown".into(), |count| count.to_string());
                     let answer = format!("{} said {text} to {count}", from.name);
-                    client.send_to_conference(event.conference, &answer)?;
+                    if let Err(error) = client.send_to_conference(event.conference, &answer) {
+                        eprintln!("Not answered: {error}");
+                    }
                 }
                 _ => {}
             },

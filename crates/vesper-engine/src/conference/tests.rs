@@ -105,7 +105,7 @@ impl World {
     }
 
     fn answer(&mut self, attempt: &Attempt, answer: Answer) -> Vec<ConferenceNews> {
-        self.known.answered(ROOM, attempt, answer);
+        self.known.answered(ROOM, attempt, answer, self.now);
         self.news()
     }
 
@@ -488,6 +488,32 @@ fn without_a_list_the_count_stays_unknown_until_an_update_names_her_and_others()
 }
 
 #[test]
+fn an_invitation_during_a_pending_goodbye_is_kept_until_the_grid_answers() {
+    for withdrawn in [false, true] {
+        let mut world = World::new();
+        world.invited(BEN, "first");
+        world.list(&[]);
+        let attempt = world.accept();
+        let close =
+            |world: &mut World| world.event("ForceCloseChatterBoxSession", &about(ROOM, ""));
+        assert_eq!(close(&mut world), [Joined(Err(JoinError::Closed))]);
+        assert_eq!(world.invited(CAL, "again"), []);
+        if withdrawn {
+            assert_eq!(close(&mut world), []);
+        }
+        assert_eq!(world.admitted(&attempt, None), []);
+        assert_eq!(world.leaves(), [ROOM]);
+        let expected: &[_] = if withdrawn {
+            &[]
+        } else {
+            &[invited(CAL, "again")]
+        };
+        assert_eq!(world.list(&[]), expected);
+        assert_eq!(world.is_open(), !withdrawn);
+    }
+}
+
+#[test]
 fn an_unreadable_update_makes_the_count_unknown() {
     let ben = BEN.to_string();
     let good = moves(ROOM, &[(BEN, "LEAVE")]);
@@ -495,6 +521,7 @@ fn an_unreadable_update_makes_the_count_unknown() {
         good.replace("LEAVE", "?"),
         good.replace(&ben, "ben"),
         about(ROOM, ""),
+        about(ROOM, "<key>agent_updates</key><array/>"),
     ] {
         let mut world = World::joined(Some(&[ME, BEN]));
         let news = world.event("ChatterBoxSessionAgentListUpdates", &bad);

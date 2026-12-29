@@ -169,7 +169,10 @@ enum Stage {
         heard: Vec<(Person, String)>,
     },
     Joined(Roster),
-    LeftWhileJoining(Attempt),
+    LeftWhileJoining {
+        attempt: Attempt,
+        invited_again: Vec<Invitation>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -297,24 +300,39 @@ impl Conferences {
     }
 
     fn invited(&mut self, invitation: Invitation, now: Duration) {
-        let Invitation {
-            conference,
-            from,
-            text,
-            timestamp,
-            from_group,
-        } = invitation;
-        if from.id == self.me || self.groups.contains(&conference) {
+        let conference = invitation.conference;
+        if invitation.from.id == self.me || self.groups.contains(&conference) {
             return;
         }
         self.invitations
             .retain(|_, seen| seen.dated || seen.at + UNDATED_REPLAY_WINDOW > now);
-        let dated = timestamp.as_deref().is_some_and(|time| time != "0");
-        let this = digest((conference, from.id, &text, timestamp));
+        let dated = invitation.timestamp.as_deref();
+        let dated = dated.is_some_and(|time| time != "0");
+        let said = (&invitation.text, &invitation.timestamp);
+        let this = digest((conference, invitation.from.id, said));
         if self.invitations.contains_key(&this) {
             return;
         }
         self.invitations.insert(this, Seen { at: now, dated });
+        let stage = self
+            .known
+            .get_mut(&conference)
+            .map(|entry| &mut entry.stage);
+        if let Some(Stage::LeftWhileJoining { invited_again, .. }) = stage {
+            invited_again.push(invitation);
+        } else {
+            self.take_in(invitation, now);
+        }
+    }
+
+    fn take_in(&mut self, invitation: Invitation, now: Duration) {
+        let Invitation {
+            conference,
+            from,
+            text,
+            from_group,
+            ..
+        } = invitation;
         let inviter = from.id;
         let entry = self.known.entry(conference).or_insert_with(|| {
             if self.list == GroupList::Unneeded {
@@ -496,7 +514,7 @@ impl Conferences {
                 Ok(Some(attempt))
             }
             Stage::Joining { .. } | Stage::Joined(_) => Ok(None),
-            Stage::Unsorted { .. } | Stage::LeftWhileJoining(_) => Err(NotInvited),
+            Stage::Unsorted { .. } | Stage::LeftWhileJoining { .. } => Err(NotInvited),
         }
     }
 
@@ -505,18 +523,25 @@ impl Conferences {
         matches!(stage, Some(Stage::Joining { attempt: current, .. }) if current == attempt)
     }
 
-    pub fn answered(&mut self, conference: Uuid, attempt: &Attempt, answer: Answer) {
+    pub fn answered(&mut self, conference: Uuid, attempt: &Attempt, answer: Answer, now: Duration) {
         let Some(entry) = self.known.get_mut(&conference) else {
             return;
         };
         let (mut roster, heard) = match &mut entry.stage {
-            Stage::LeftWhileJoining(left) if left == attempt => {
+            Stage::LeftWhileJoining {
+                attempt: left,
+                invited_again,
+            } if left == attempt => {
                 let inviter = entry.inviter;
+                let invited_again = std::mem::take(invited_again);
                 self.known.remove(&conference);
                 self.leaves.push_back(Address {
                     conference,
                     inviter,
                 });
+                for invitation in invited_again {
+                    self.take_in(invitation, now);
+                }
                 return;
             }
             Stage::Joining {
@@ -578,7 +603,7 @@ impl Conferences {
             return false;
         };
         match entry.stage {
-            Stage::Unsorted { .. } | Stage::LeftWhileJoining(_) => return false,
+            Stage::Unsorted { .. } | Stage::LeftWhileJoining { .. } => return false,
             Stage::Joining { .. } => self.abandon(conference),
             Stage::Invited | Stage::Joined(_) => {
                 let inviter = entry.inviter;
@@ -596,17 +621,20 @@ impl Conferences {
         if let Some(entry) = self.known.get_mut(&conference)
             && let Stage::Joining { attempt, .. } = &entry.stage
         {
-            entry.stage = Stage::LeftWhileJoining(attempt.clone());
+            entry.stage = Stage::LeftWhileJoining {
+                attempt: attempt.clone(),
+                invited_again: Vec::new(),
+            };
             self.tell(conference, ConferenceNews::Joined(Err(JoinError::Closed)));
         }
     }
 
     fn closed(&mut self, conference: Uuid) {
-        let Some(entry) = self.known.get(&conference) else {
+        let Some(entry) = self.known.get_mut(&conference) else {
             return;
         };
-        match entry.stage {
-            Stage::LeftWhileJoining(_) => {}
+        match &mut entry.stage {
+            Stage::LeftWhileJoining { invited_again, .. } => invited_again.clear(),
             Stage::Joining { .. } => self.abandon(conference),
             Stage::Unsorted { .. } => _ = self.known.remove(&conference),
             Stage::Invited | Stage::Joined(_) => {
@@ -670,7 +698,8 @@ fn avatar(key: Option<&str>) -> Option<Uuid> {
 /// A row can also be about something else, such as a moderator.
 fn transitions(body: Node<'_, '_>) -> Option<Vec<(Uuid, bool)>> {
     let detailed = field(body, "agent_updates");
-    let rows = detailed.or_else(|| field(body, "updates"))?;
+    let rows = detailed.or_else(|| field(body, "updates"));
+    let rows = rows.filter(|rows| rows.has_tag_name("map"))?;
     let mut changes = Vec::new();
     for (key, row) in pairs(rows) {
         let transition = if detailed.is_some() {

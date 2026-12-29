@@ -188,7 +188,7 @@ With the optional `conferences` feature, a program can accept an invitation to a
 - **Group chat stays out.** A Second Life group invites in the same way as a conference. For each invitation the engine asks for the avatar's group list and waits up to a minute for it. It drops an invitation from one of her groups. If no list arrives, or the invitation claims to be from a group that is not on the list, the news is `Unclear`.
 - **Results.** Each accepted send gets one `Acknowledged` or `Unconfirmed`, even if the conference ends first. `Acknowledged` means only that the region received the text. It does not show that anyone in the conference saw it.
 - **Teleport.** The avatar stays in her conferences, and the count carries over. While she crosses, accepting and sending return `NotActive`. A line still waiting when she arrives becomes `Unconfirmed`.
-- **Logout and reconnecting.** `log_out` leaves every conference first. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
+- **Logout and reconnecting.** `log_out` leaves every conference first, unless a teleport is just moving her between regions. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
 - **Repeats.** An invitation that the region sends twice is reported once. A later conference with the same people has the same ID, so do not take a known ID for a repeat.
 - **Counting.** The count is the last word from the grid when you read it. Someone can enter before your next line arrives.
 - `Debug` output of a `ConferenceEvent` hides IDs, names and text. None of them appear in errors or logs.
