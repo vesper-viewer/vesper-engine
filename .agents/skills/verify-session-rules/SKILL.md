@@ -44,12 +44,12 @@ The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_mod
 
 | Test | Steps in any order | Waits |
 | --- | --- | --- |
-| `a_teleport_settles_chat_once` | One attempt from the map search on, with one chat each way | 2 |
+| `a_teleport_settles_chat_once` | One attempt from the map search on, with one chat each way | 0 |
 | `a_teleport_survives_losing_the_old_region` | One attempt from the request on, with one chat each way. The old region can close at any step. | 1 |
 | `a_teleport_and_a_logout_can_cross` | One attempt from the request on, one chat and a logout at any step | 1 |
 | `a_late_answer_does_not_disturb_the_next_teleport` | A second attempt after an unanswered one. The first can still be answered or refused. | 1 |
 
-"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
+"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. The first search is by far the largest. With one wait it covers 2.5 million states and takes a minute on 16 cores, so raise it only after a change to the teleport rules. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
 
 The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
 

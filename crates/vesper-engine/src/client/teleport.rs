@@ -171,12 +171,12 @@ impl State {
             .register(&mut socket, Token(0), Interest::READABLE)
             .ok()?;
         let listener = self.next_listener.take()?;
-        let source = services.event_source()?;
+        let listener = listener.start(shared, services.event_source()?)?;
         link.lines.push(Line {
             circuit,
             socket,
             simulator,
-            listener: listener.start(shared, source),
+            listener: Some(listener),
             services: Some(services),
         });
         Some(())
@@ -190,6 +190,9 @@ impl State {
         self.next_listener = None;
         if result.is_ok() {
             self.arrived();
+        }
+        if let Some(circuit) = self.session.circuit() {
+            self.inbox.keep_circuit(circuit);
         }
         lock_owed(&self.owed).sends.settle(request)?;
         Some(Event::Teleported { request, result })

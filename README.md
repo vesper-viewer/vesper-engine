@@ -133,7 +133,7 @@ With the `region-events` feature, a program can send the avatar to another regio
 1. Call `listen_for_region_events` before you log in. The region names the next one in its event queue.
 2. Compare the name in `Event::Active { region }` with the region you want, ignoring case.
 3. Call `teleport("Region name")`. It returns a request ID, or an error if nothing was asked. Only one teleport runs at a time.
-4. Read `Event::Teleported { request, result }`. It arrives once, in less than 30 seconds. `Ok` has the name of the region she is in now. She lands near its center.
+4. Read `Event::Teleported { request, result }`. It arrives once, in less than 30 seconds. `Ok` has the name of the region she is in now. She lands near its center. If she was already there, nothing is asked and she does not move.
 
 | `TeleportFailure` | What to do |
 | --- | --- |
@@ -142,7 +142,7 @@ With the `region-events` feature, a program can send the avatar to another regio
 | `UnknownRegion` | She is still where she was. Check the name. |
 | `Closed` | `Event::Closed` follows, because you logged out or the move broke halfway. Log in again unless you logged out. |
 
-Once the region agrees, `send` returns `NotActive` until the result, usually for less than a second. A message still waiting when she arrives becomes `Unconfirmed` and is not sent again. A pending profile request ends as unavailable, and pictures that had not arrived do not follow.
+Once the region agrees, `send` returns `NotActive` until the result, usually for less than a second. A message still waiting when she arrives becomes `Unconfirmed` and is not sent again. A pending profile request ends as unavailable, and a picture that has not arrived can come back empty. Ask again for either.
 
 The engine follows only the teleports that your program asks for. If someone else moves the avatar, it does not follow her, and the region she left normally closes the session.
 

@@ -8,7 +8,7 @@ use super::super::{
     support::{AGENT, WAIT, activate, admit, credentials, grant, receive_reliable, reply},
 };
 use super::{BASE64_STANDARD, TeleportError, TeleportFailure};
-use crate::{CloseReason, SendId, clock, events::tests::region_sockets};
+use crate::{CloseReason, SendId, clock, events::tests::region_sockets, inbox::Inbox};
 use base64::Engine as _;
 use std::{
     net::UdpSocket,
@@ -18,7 +18,7 @@ use std::{
 };
 use tiny_http::{Request, Response, Server};
 use uuid::Uuid;
-use vesper_proto::{MapBlock, Message};
+use vesper_proto::{MapBlock, Message, Packet, Session, SessionPass};
 
 const HANDLE: u64 = (1001 * 256) << 32 | (1000 * 256);
 const LONG_AFTER: Duration = Duration::from_secs(26);
@@ -395,6 +395,7 @@ fn a_destination_off_this_machine_or_unreadable_is_refused() {
             Some("https://simhost-1.agni.secondlife.io:12043/cap/1"),
         ),
         ([127, 0, 0, 1], Some("seed")),
+        ([127, 0, 0, 1], Some("ftp://127.0.0.1:13001/seed")),
     ];
     for (address, seed) in elsewhere {
         let mut trip = Trip::start();
@@ -509,4 +510,45 @@ fn a_logout_during_a_move_ends_it_first() {
         events.last(),
         Some(&Event::Closed(CloseReason::LogoutUnconfirmed))
     );
+}
+
+#[test]
+fn a_delayed_update_from_the_old_region_does_not_undo_a_newer_one() {
+    let mut session = Session::new();
+    let mut circuit = || {
+        let pass = SessionPass {
+            agent: AGENT,
+            circuit_code: 1,
+        };
+        session.start_login().unwrap();
+        session.login_succeeded(pass, Duration::ZERO).unwrap();
+        let circuit = session.circuit().unwrap();
+        let close = Packet::new(1, Message::CloseCircuit).encode().unwrap();
+        session.receive(circuit, &close, Duration::ZERO).unwrap();
+        circuit
+    };
+    let (old, new) = (circuit(), circuit());
+    let friend = Uuid::from_u128(3);
+    let roster = format!(
+        "<value><array><data><value><struct><member><name>buddy_id</name><value>{friend}</value>\
+         </member></struct></value></data></array></value>"
+    );
+    let roster = roxmltree::Document::parse(&roster).unwrap();
+    let (updates, _changes) = std::sync::mpsc::channel();
+    let mut inbox = Inbox::new(Uuid::nil(), Some(roster.root_element()), None);
+    let online = |inbox: &mut Inbox, circuit, position, online| {
+        inbox.presence(
+            vec![friend.into_bytes()],
+            (circuit, position),
+            online,
+            &updates,
+        );
+        inbox.snapshot().unwrap()[0].online
+    };
+    assert!(!online(&mut inbox, old, 10, false));
+    assert!(online(&mut inbox, new, 2, true));
+    assert!(online(&mut inbox, old, 11, false));
+    inbox.keep_circuit(old);
+    assert!(online(&mut inbox, old, 9, false));
+    assert!(!online(&mut inbox, old, 12, false));
 }

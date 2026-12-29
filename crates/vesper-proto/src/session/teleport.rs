@@ -278,6 +278,7 @@ impl Session {
             return false;
         };
         online.unanswered = 0;
+        online.logout_unconfirmed = false;
         let region = online.here.region.clone().unwrap_or_default();
         if let Some(left) = online.left.take() {
             self.retire(left, true);
@@ -365,12 +366,15 @@ impl Connection {
 }
 
 fn same(one: &str, other: &str) -> bool {
-    one.trim().eq_ignore_ascii_case(other)
+    one.trim().to_lowercase() == other.trim().to_lowercase()
 }
 
 /// A refusal is shown and logged by programs, so it must not carry a service address or an ID.
 fn without_addresses(reason: String) -> String {
     let private = reason.contains("://")
+        || reason
+            .split(|c: char| c.is_whitespace() || "()[]<>,;=/'\"".contains(c))
+            .any(names_a_host)
         || reason
             .split(|c: char| !(c.is_ascii_hexdigit() || matches!(c, '.' | '-')))
             .map(|word| word.trim_matches(|c| matches!(c, '.' | '-')))
@@ -382,4 +386,13 @@ fn without_addresses(reason: String) -> String {
         return "no reason given".into();
     }
     reason.chars().take(MAX_REASON).collect()
+}
+
+fn names_a_host(word: &str) -> bool {
+    let word = word.trim_end_matches(['.', ':', '!', '?']);
+    let dotted = word.trim_start_matches('.').contains('.') && word.parse::<f64>().is_err();
+    let port = word
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    dotted || port || word.parse::<std::net::Ipv6Addr>().is_ok()
 }

@@ -248,6 +248,23 @@ fn the_map_can_say_that_a_region_is_offline_or_unknown() {
 }
 
 #[test]
+fn a_name_matches_in_any_case() {
+    let mut trip = Trip::active();
+    trip.viewer.teleport("CAFÉ MESA", trip.now).unwrap();
+    trip.lose();
+    trip.old_says(map_reply(map(254, "Café Mesa")));
+    assert_eq!(trip.events(), []);
+    let mut found = map(13, "CAFÉ MESA");
+    found[1].name = "Café Mesa".into();
+    trip.old_says(map_reply(found));
+    let sent = trip.lose();
+    assert!(
+        sent.iter()
+            .any(|(_, m)| matches!(m, Message::TeleportLocationRequest { .. }))
+    );
+}
+
+#[test]
 fn a_match_overtaken_by_the_end_of_the_map_is_still_found() {
     let mut trip = Trip::active();
     trip.viewer.teleport("Mesa", trip.now).unwrap();
@@ -377,6 +394,9 @@ fn the_move_goes_on_when_only_the_old_region_is_gone() {
     trip.carry();
     assert_eq!(trip.events().last(), Some(&arrived(request, NEXT_REGION)));
     trip.still_chats_in(NEXT_REGION);
+    trip.viewer.log_out(trip.now);
+    trip.carry();
+    assert_eq!(trip.events(), [Event::Closed(CloseReason::LoggedOut)]);
 }
 
 /// The new region may have the avatar while the old one still answers, so staying is a guess.
@@ -592,6 +612,11 @@ fn a_refusal_does_not_repeat_addresses_or_ids() {
     for private in [
         "Could not reach http://sim.example:9000/",
         "Could not reach 192.0.2.7:13000.",
+        "Could not reach [2001:db8::7]:13000",
+        "Could not reach 2001:db8::7.",
+        "Could not reach sim.internal:9000",
+        "Could not reach simhost-1.agni.example, try later",
+        "Could not reach (localhost:9000)",
         "No agent 11111111-2222-3333-4444-555555555555 here",
         " ",
     ] {

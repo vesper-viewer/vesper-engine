@@ -31,7 +31,7 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/teleport.
 - A second teleport during the first returns `Busy`. Sending returns `NotActive` from the moment the region agrees until the result.
 - A crash or logout during a move reports the teleport as `Closed`, then closes once. Halfway, both regions are asked to log her out. Both must confirm it.
 - An address that is not on loopback is refused in a local session. In a Second Life session it must be a permitted grid address with a service address on the grid.
-- A region's refusal that contains a service address, IP address or ID is replaced with "no reason given".
+- A region's refusal that contains a service address, host name, IP address or ID is replaced with "no reason given".
 
 The `whole_session` test includes a teleport. Neither region's service addresses, port or codes may appear in the log or `Debug` output.
 
@@ -42,7 +42,7 @@ The [model](../../verify-session-rules/SKILL.md) explores the same rules in ever
 `scripts/test-chat --teleport` starts one OpenSimulator process with three regions. Harbor touches Welcome Area. Mesa is ten regions away. Each has its own UDP port and shares the web port. The run takes about a minute after the image is built. Check the transcript for these results.
 
 1. Ada and Ben go to Harbor, Mesa and Welcome Area. They exchange nearby chat and IMs in each.
-2. Ada goes to Harbor again and straight back. OpenSimulator refuses this once, 25 seconds later. She can still chat, and the next attempt succeeds.
+2. Ada goes to Harbor again and straight back. OpenSimulator normally refuses this once, 25 seconds later. She can still chat, and the next attempt succeeds. The check also accepts an arrival on the first attempt.
 3. The script takes Mesa offline. The request is `Refused` and chat continues. A region that never existed is `UnknownRegion` and chat continues.
 4. Both log out. The region logs both removals as in the [chat walkthrough](chat.md).
 
@@ -53,7 +53,7 @@ Each move prints the time from asking until she arrives and until her next messa
 - The [message template](https://github.com/secondlife/master-message-template/blob/master/message_template.msg) defines the map, teleport and circuit messages. None of them numbers a teleport, so the engine tracks unanswered attempts itself.
 - LibreMetaverse names map access values 254 as down and 255 as nonexistent. OpenSimulator ends a map search with a block at zero coordinates that repeats the requested name.
 - Second Life [expires a teleport](https://github.com/secondlife/viewer/issues/5569) about 17 seconds after it reports the destination.
-- After it agrees, OpenSimulator waits 25 seconds for the avatar, then refuses and keeps her. The engine waits up to 29 seconds from asking so that this refusal arrives first.
+- After it agrees, OpenSimulator waits 25 seconds for the avatar, then refuses and keeps her. The engine waits up to 29 seconds from asking, so this refusal arrives first if the region agreed within about four seconds.
 - OpenSimulator keeps a copy of an avatar in a region she left, for about a minute in a neighbor and for about a second elsewhere. The engine uses a new UDP port for each region, and [this version](https://github.com/opensim/opensim/blob/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d/OpenSim/Region/ClientStack/Linden/UDP/LLUDPServer.cs) fails while it replaces the copy. How Second Life treats a quick return is unverified.
 - The live check proves moves between regions of one server process, both neighboring and distant. Only the scripted regions cover a different web server. Neither covers a different machine.
 - The engine never follows a teleport that it did not ask for. If someone else moves the avatar, it relies on the old region to close the circuit.

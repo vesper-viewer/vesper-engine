@@ -32,8 +32,9 @@ pub(crate) struct Inbox {
 
 struct Entry {
     friend: Friend,
-    /// Positions compare within one circuit only.
-    position: Option<(CircuitId, i64)>,
+    /// The latest position on each circuit. Positions compare within one circuit only, and a
+    /// newer circuit knows better.
+    positions: BTreeMap<CircuitId, i64>,
 }
 
 /// Where one region serves names, pictures and events. Keep it out of logs.
@@ -52,7 +53,7 @@ impl Entry {
                 display_name: None,
                 account_name: None,
             },
-            position: None,
+            positions: BTreeMap::new(),
         }
     }
 }
@@ -151,6 +152,14 @@ impl Inbox {
         self.seed = Some(services.seed);
     }
 
+    /// A teleport ended. Only this circuit still reports who is online.
+    #[cfg(feature = "region-events")]
+    pub fn keep_circuit(&mut self, circuit: CircuitId) {
+        for entry in self.friends.iter_mut().flat_map(BTreeMap::values_mut) {
+            entry.positions.retain(|held, _| *held == circuit);
+        }
+    }
+
     pub fn snapshot(&self) -> Option<Vec<Friend>> {
         self.friends
             .as_ref()
@@ -171,13 +180,12 @@ impl Inbox {
             let Some(entry) = friends.get_mut(&Uuid::from_bytes(id)) else {
                 continue;
             };
-            if entry
-                .position
-                .is_some_and(|last| last.0 == position.0 && last.1 >= position.1)
-            {
+            let (circuit, order) = position;
+            let last = entry.positions.last_key_value();
+            if last.is_some_and(|(&circuit, &order)| (circuit, order) >= position) {
                 continue;
             }
-            entry.position = Some(position);
+            entry.positions.insert(circuit, order);
             if entry.friend.online != online {
                 entry.friend.online = online;
                 if self.request.is_some() {
