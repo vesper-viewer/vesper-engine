@@ -80,8 +80,9 @@ struct Attempt {
     deadline: Duration,
     /// The newest packet from the region at that time. Whatever is older cannot be an answer.
     asked_after: i64,
-    /// What the avatar was attached to, by the position of each report. The first is the newest
-    /// one known at that time.
+    /// The newest report at that time.
+    known: Option<Report>,
+    /// What the avatar was attached to, by the position of that report and of every one heard since.
     parents: BTreeMap<i64, u32>,
     offer: Option<Offer>,
 }
@@ -194,6 +195,7 @@ impl Connection {
             object,
             deadline: now + SIT_TIMEOUT,
             asked_after: self.circuit.newest_position(),
+            known,
             parents: known.map(|r| (r.position, r.parent)).into_iter().collect(),
             offer: None,
         });
@@ -284,11 +286,8 @@ impl Connection {
             posture.latest = Some(Report { position, parent });
         }
         if let Some(attempt) = &mut posture.attempt {
-            let first = attempt.parents.first_key_value();
-            is_news |= first.is_none_or(|(first, _)| *first < position);
-            if is_news {
-                attempt.parents.insert(position, parent);
-            }
+            is_news |= attempt.known.is_none_or(|r| r.position < position);
+            attempt.parents.insert(position, parent);
         }
         if is_news && posture.seat.take_if(|seat| seat.parent != parent).is_some() {
             events.push_back(Event::Stood);

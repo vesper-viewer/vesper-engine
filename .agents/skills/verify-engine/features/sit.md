@@ -78,7 +78,7 @@ Each request prints its result and how long it took.
 - OpenSimulator [seats her](https://github.com/opensim/opensim/blob/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d/OpenSim/Region/Framework/Scenes/ScenePresence.cs) as soon as it sends the offer. It names a linked object by its root and says nothing about an unknown object.
 - An alert has no field for its subject. The engine takes one as a refusal if it contains "sit", "sits", "sitting", "seat", "seats" or "seated".
 
-One false success remains possible. The region itself moves her to another seat just before the request, and that news is delayed. If nothing newer had arrived before the request, or if a repeat of the news overtakes it, it can count as proof. `Stood` follows once the region reports the seat she asked for.
+One false success remains possible. The region itself moves her to another seat just before the request, and that news is delayed. If nothing newer had arrived before the request, or if only a repeat of the news has arrived when the request is decided, it can count as proof. `Stood` follows once the region reports the seat she asked for.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 

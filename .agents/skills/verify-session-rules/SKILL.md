@@ -63,7 +63,7 @@ The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model
 | `sitting_settles_once_whatever_ends_it` | One request, a logout and the region closing the circuit |
 | `seats_can_be_changed` | Two seats, one after the other |
 | `a_seat_that_was_left_can_be_taken_again` | From the first seat to another and back |
-| `a_seat_the_region_chose_can_be_left` | From a first seat to another. Before the request the region can move her to a third by itself. A success before that news arrives is allowed. |
+| `a_seat_the_region_chose_is_not_mistaken_for_another` | The region can move her to a stool by itself before the last request. She stands first in one search and sits in the other. A false success is allowed only if nothing that has arrived can tell that news from the new seat. |
 
 A request that may still be answered blocks the next one for 30 seconds, so no search asks again after an unanswered request. The scenario tests cover the end of that wait. Every search assumes that a copy of a request does not reach the region after a later request. The model does not cover an alert about something else that mentions a seat, or an offer that names another object.
 

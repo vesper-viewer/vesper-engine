@@ -343,6 +343,20 @@ fn a_report_from_before_the_request_does_not_prove_the_seat() {
 }
 
 #[test]
+fn a_first_report_that_arrives_late_does_not_prove_the_seat() {
+    let mut trip = Trip::active();
+    let late = trip.old.send(attached_to(7));
+    trip.old_says(Message::CompletePingCheck { ping_id: 0 });
+    let request = trip.sit(CHAIR);
+    trip.old_says(attached_to(7));
+    trip.receives(&late);
+    trip.old_says(offer(CHAIR));
+    assert_eq!(trip.events(), []);
+    trip.old_says(attached_to(6));
+    assert_eq!(trip.events(), [sat(request, Ok(THERE))]);
+}
+
+#[test]
 fn a_new_parent_proves_the_seat_only_after_the_offer() {
     let mut trip = Trip::active();
     trip.seated_on(BENCH, 5);

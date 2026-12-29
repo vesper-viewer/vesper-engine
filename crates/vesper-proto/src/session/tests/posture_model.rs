@@ -107,7 +107,13 @@ struct Seen {
     repeated: u8,
     /// The news that the region moved her by itself.
     moves: Vec<Vec<u8>>,
-    /// A request succeeded before that news arrived. Nothing can tell a repeat of it from the seat.
+    /// The newest packet that reached the viewer.
+    newest_heard: u32,
+    /// At the last request that news was still on its way. The viewer had heard nothing newer and
+    /// knew of no seat.
+    asked_blind: bool,
+    /// A request succeeded without a seat, because nothing that arrived could tell that news from
+    /// the seat.
     misled: bool,
     believed: Option<Uuid>,
     told_to_stand: bool,
@@ -185,6 +191,11 @@ impl World {
         if !self.seen.told_to_stand {
             seats.extend(self.seen.believed);
         }
+        self.seen.asked_blind = self.seen.believed.is_none()
+            && self.seen.moves.iter().any(|news| {
+                let sequence = Packet::decode(news).unwrap().sequence;
+                self.to_viewer.contains(news) && sequence > self.seen.newest_heard
+            });
         self.seen.attempts.push(Attempt {
             id,
             object,
@@ -268,6 +279,8 @@ impl World {
     fn reach_viewer(&mut self, datagram: &[u8]) {
         if let Some(circuit) = self.viewer.circuit() {
             self.viewer.receive(circuit, datagram, self.now).unwrap();
+            let sequence = Packet::decode(datagram).unwrap().sequence;
+            self.seen.newest_heard = self.seen.newest_heard.max(sequence);
         }
     }
 
@@ -305,7 +318,9 @@ impl World {
                     let attempt = attempts.iter_mut().find(|a| a.id == request).unwrap();
                     if result.is_ok() {
                         let mut moves = self.seen.moves.iter();
-                        self.seen.misled |= moves.any(|news| self.to_viewer.contains(news));
+                        let is_unheard = moves.any(|news| self.to_viewer.contains(news));
+                        self.seen.misled |= !attempt.seats_since_request.contains(&attempt.object)
+                            && (is_unheard || self.seen.asked_blind);
                         self.seen.believed = Some(attempt.object);
                         self.seen.told_to_stand = false;
                     }
@@ -405,8 +420,7 @@ impl Model for Limits {
             if world.seat.is_some() && world.seen.repeated < self.repeats {
                 actions.push(Action::Repeats);
             }
-            if world.seat.is_some()
-                && !world.waiting()
+            if !world.waiting()
                 && world.seen.attempts.len() < self.wanted.len()
                 && world.seen.moves.len() < self.moves.into()
             {
@@ -602,18 +616,23 @@ const REGIONS: [Region; 3] = [
 ];
 
 #[test]
-fn a_seat_the_region_chose_can_be_left() {
-    check_with_each_region("leave a stool", |region| Limits {
-        region,
-        wanted: &[BENCH, CHAIR],
-        starts_on_first: true,
-        unseats: 0,
-        repeats: 2,
-        moves: 1,
-        log_out: false,
-        closes: false,
-        waits: 0,
-    });
+fn a_seat_the_region_chose_is_not_mistaken_for_another() {
+    for (name, wanted, starts_on_first) in [
+        ("move to a stool, then sit", &[BENCH][..], false),
+        ("move to a stool, then change seats", &[BENCH, CHAIR], true),
+    ] {
+        check_with_each_region(name, |region| Limits {
+            region,
+            wanted,
+            starts_on_first,
+            unseats: 0,
+            repeats: 2,
+            moves: 1,
+            log_out: false,
+            closes: false,
+            waits: 0,
+        });
+    }
 }
 
 fn check_with_each_region(name: &'static str, limits: impl Fn(Region) -> Limits) {
