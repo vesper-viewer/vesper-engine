@@ -212,7 +212,7 @@ fn nearby_chat() {
     sample(
         concat!(
             "400102030400ffff008b0e5a6fc3ab205265736964656e740033333333333333",
-            "333333333333333333555555555555555555555555555555550201010000f742",
+            "333333333333333333555555555555555555555555555555550200010000f742",
             "000035420000b641130048656c6c6f2c20e4b896e7958c20f09f8c9900",
         ),
         Message::ChatFromSimulator {
@@ -220,7 +220,7 @@ fn nearby_chat() {
             source_id: [0x33; 16],
             owner_id: [0x55; 16],
             source_type: 2,
-            chat_type: 1,
+            chat_type: 0,
             audible: 1,
             position: POSITION,
             message: CHAT.into(),
