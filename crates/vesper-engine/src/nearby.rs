@@ -70,8 +70,8 @@ pub struct Nearby {
 pub enum NearbyEvent {
     /// This avatar is in the region. See [`NearbyAvatar::arrived`] for whether it just came.
     Appeared(NearbyAvatar),
-    /// The avatar with this ID left. For 30 seconds, no report from the region listed it. It can be
-    /// sooner only when more than 255 others came and went in that time.
+    /// The avatar with this ID left. For 30 seconds, no report from the region listed it. It is
+    /// sooner if the list would otherwise pass 255 others, counting those missing.
     Left(Uuid),
 }
 
