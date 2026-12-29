@@ -100,6 +100,18 @@ pub(crate) fn logout_reply(region: &UdpSocket) {
 }
 
 pub(crate) fn activate(region: UdpSocket, events: &Receiver<Event>) -> UdpSocket {
+    let region = admit(region, "Harbor");
+    let next = || events.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        next(),
+        Event::Active {
+            region: "Harbor".into()
+        }
+    );
+    region
+}
+
+pub(crate) fn admit(region: UdpSocket, name: &str) -> UdpSocket {
     let open = receive_reliable(&region);
     reply(&region, 1, Message::PacketAck(vec![open.sequence]));
     let movement = receive_reliable(&region);
@@ -122,7 +134,7 @@ pub(crate) fn activate(region: UdpSocket, events: &Receiver<Event>) -> UdpSocket
         Message::RegionHandshake(Box::new(RegionHandshake {
             region_flags: 0,
             sim_access: 13,
-            sim_name: "Harbor".into(),
+            sim_name: name.into(),
             sim_owner: [0; 16],
             is_estate_manager: false,
             water_height: 20.,
@@ -143,12 +155,5 @@ pub(crate) fn activate(region: UdpSocket, events: &Receiver<Event>) -> UdpSocket
     );
     let greeting = receive_reliable(&region);
     reply(&region, 5, Message::PacketAck(vec![greeting.sequence]));
-    let next = || events.recv_timeout(WAIT).unwrap();
-    assert_eq!(
-        next(),
-        Event::Active {
-            region: "Harbor".into()
-        }
-    );
     region
 }

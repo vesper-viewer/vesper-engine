@@ -21,11 +21,11 @@ use std::{
 use tiny_http::{Request, Response, Server};
 use vesper_proto::Message;
 
-const QUIET: Duration = Duration::from_millis(300);
-const PROMPT: Duration = Duration::from_secs(1);
+pub(crate) const QUIET: Duration = Duration::from_millis(300);
+pub(crate) const PROMPT: Duration = Duration::from_secs(1);
 
 impl State {
-    pub(super) fn region_event(&mut self, event: &RegionEvent<'_>) {
+    pub(super) fn record(&mut self, event: &RegionEvent<'_>) {
         assert!(self.crash != Some(Crash::Listener));
         let text = field(event.body, "text").and_then(|text| text.text());
         self.region_events
@@ -33,9 +33,9 @@ impl State {
     }
 }
 
-struct Region {
-    socket: UdpSocket,
-    http: Server,
+pub(crate) struct Region {
+    pub socket: UdpSocket,
+    pub http: Server,
 }
 
 impl Region {
@@ -61,14 +61,14 @@ impl Region {
         Self { socket, http }
     }
 
-    fn enter(client: &Client, events: &Receiver<Event>) -> Self {
+    pub(crate) fn enter(client: &Client, events: &Receiver<Event>) -> Self {
         let mut region = Self::admit(client);
         region.open_queue();
         region.socket = activate(region.socket, events);
         region
     }
 
-    fn open_queue(&self) {
+    pub(crate) fn open_queue(&self) {
         let mut request = self.request();
         assert_eq!(request.url(), "/seed");
         let mut body = String::new();
@@ -86,17 +86,17 @@ impl Region {
         self.http.recv_timeout(WAIT).unwrap().expect("a request")
     }
 
-    fn poll(&self) -> Request {
+    pub(crate) fn poll(&self) -> Request {
         let request = self.request();
         assert_eq!(request.url(), "/queue");
         request
     }
 
-    fn quiet(&self) {
+    pub(crate) fn quiet(&self) {
         assert!(self.http.recv_timeout(QUIET).unwrap().is_none());
     }
 
-    fn acknowledge(&self, sequence: u32) {
+    pub(crate) fn acknowledge(&self, sequence: u32) {
         let packet = receive_reliable(&self.socket);
         reply(
             &self.socket,
@@ -105,7 +105,7 @@ impl Region {
         );
     }
 
-    fn finish_logout(&self, events: &Receiver<Event>) {
+    pub(crate) fn finish_logout(&self, events: &Receiver<Event>) {
         assert_eq!(
             receive_reliable(&self.socket).message,
             Message::LogoutRequest { agent: AGENT }
@@ -126,7 +126,7 @@ fn batch(id: i32, text: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     ))
 }
 
-fn listening() -> (Client, Receiver<Event>) {
+pub(crate) fn listening() -> (Client, Receiver<Event>) {
     let (client, events) = Client::new();
     client.listen_for_region_events();
     (client, events)
@@ -138,7 +138,7 @@ fn heard(client: &Client) -> Vec<String> {
     texts.map(Option::unwrap).collect()
 }
 
-fn listener_is_gone(client: &Client) {
+pub(crate) fn listener_is_gone(client: &Client) {
     let started = Instant::now();
     while std::sync::Arc::weak_count(&client.state) > 0 {
         assert!(
@@ -268,7 +268,7 @@ fn a_move_drops_the_answer_in_hand_and_listens_to_the_next_region() {
         in_hand.respond(batch(1, "old")).unwrap();
         thread::sleep(QUIET);
         let next = Listener::prepare().unwrap().start(&client.state, source);
-        state.link.as_mut().unwrap().listener = next;
+        state.link.as_mut().unwrap().lines[0].listener = next;
     }
     new.open_queue();
     new.poll().respond(batch(1, "new")).unwrap();

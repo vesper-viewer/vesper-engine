@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{Client, Shared, lock};
 use crate::{
@@ -39,7 +39,7 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    fn prepare() -> io::Result<Self> {
+    pub fn prepare() -> io::Result<Self> {
         let (line, work) = channel();
         thread::Builder::new().spawn(move || run(&work))?;
         Ok(Self { line, agent: None })
@@ -84,7 +84,7 @@ fn run(line: &Receiver<Work>) {
     }
 }
 
-fn deliver(shared: &Shared, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
+fn deliver(shared: &Arc<Shared>, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
     let mut state = lock(shared);
     #[cfg(test)]
     if state.crash == Some(super::Crash::ListenerUnlocked) {
@@ -95,17 +95,17 @@ fn deliver(shared: &Shared, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
         if state.crashed || events::stopped(line) {
             return;
         }
-        state.region_event(event);
+        #[cfg(test)]
+        state.record(event);
+        state.teleport_event(shared, event);
     }
 }
 
 impl super::State {
     pub(super) fn stop_listening(&mut self) {
-        if let Some(link) = &mut self.link {
-            link.listener = None;
+        self.next_listener = None;
+        for line in self.link.iter_mut().flat_map(|link| &mut link.lines) {
+            line.listener = None;
         }
     }
-
-    #[cfg(not(test))]
-    fn region_event(&mut self, _: &RegionEvent<'_>) {}
 }

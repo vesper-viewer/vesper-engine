@@ -90,6 +90,19 @@ pub struct AvatarProperties {
     pub flags: u32,
 }
 
+/// One region on the world map. Coordinates count regions, not meters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapBlock {
+    pub x: u16,
+    pub y: u16,
+    pub name: String,
+    pub access: u8,
+    pub region_flags: u32,
+    pub water_height: u8,
+    pub agents: u8,
+    pub image_id: Uuid,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     PacketAck(Vec<u32>),
@@ -162,6 +175,27 @@ pub enum Message {
         avatar_id: Uuid,
     },
     AvatarPropertiesReply(AvatarProperties),
+    /// The simulator fills in the request's flags, estate and god status itself.
+    MapNameRequest {
+        agent: AgentData,
+        name: String,
+    },
+    MapBlockReply {
+        agent_id: Uuid,
+        flags: u32,
+        regions: Vec<MapBlock>,
+    },
+    TeleportLocationRequest {
+        agent: AgentData,
+        region_handle: u64,
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
+    TeleportCancel(AgentData),
+    TeleportFailed {
+        agent_id: Uuid,
+        reason: String,
+    },
     /// The ID includes the frequency prefix. The payload excludes appended ACKs.
     Unknown {
         id: u32,
@@ -176,6 +210,9 @@ const VIEWER_CHAT: u32 = 0xffff_0050;
 const SIM_CHAT: u32 = 0xffff_008b;
 const HANDSHAKE: u32 = 0xffff_0094;
 const HANDSHAKE_REPLY: u32 = 0xffff_0095;
+const TELEPORT_REQUEST: u32 = 0xffff_003f;
+const TELEPORT_CANCEL: u32 = 0xffff_0048;
+const TELEPORT_FAILED: u32 = 0xffff_004a;
 const KICK: u32 = 0xffff_00a3;
 const PROFILE_REQUEST: u32 = 0xffff_00a9;
 const PROFILE_REPLY: u32 = 0xffff_00ab;
@@ -189,6 +226,8 @@ const NAME_REPLY: u32 = 0xffff_00ec;
 const RETRIEVE: u32 = 0xffff_00ff;
 const ONLINE: u32 = 0xffff_0142;
 const OFFLINE: u32 = 0xffff_0143;
+const MAP_NAME_REQUEST: u32 = 0xffff_0198;
+const MAP_BLOCK_REPLY: u32 = 0xffff_0199;
 const ACK: u32 = 0xffff_fffb;
 const CLOSE: u32 = 0xffff_fffd;
 
@@ -302,6 +341,30 @@ impl Message {
             ONLINE => Self::OnlineNotification(r.blocks(Reader::array)?),
             OFFLINE => Self::OfflineNotification(r.blocks(Reader::array)?),
             IM => Self::ImprovedInstantMessage(InstantMessage::read(&mut r)?),
+            MAP_NAME_REQUEST => {
+                let agent = AgentData::read(&mut r)?;
+                let _filled_in_by_the_simulator: [u8; 9] = r.array()?;
+                Self::MapNameRequest {
+                    agent,
+                    name: text(r.short()?)?,
+                }
+            }
+            MAP_BLOCK_REPLY => Self::MapBlockReply {
+                agent_id: r.array()?,
+                flags: r.u32()?,
+                regions: r.blocks(MapBlock::read)?,
+            },
+            TELEPORT_REQUEST => Self::TeleportLocationRequest {
+                agent: AgentData::read(&mut r)?,
+                region_handle: u64::from_le_bytes(r.array()?),
+                position: r.floats()?,
+                look_at: r.floats()?,
+            },
+            TELEPORT_CANCEL => Self::TeleportCancel(AgentData::read(&mut r)?),
+            TELEPORT_FAILED => Self::TeleportFailed {
+                agent_id: r.array()?,
+                reason: text(r.short()?)?,
+            },
             id => Self::Unknown {
                 id,
                 payload: r.0.to_vec(),
@@ -488,12 +551,54 @@ impl Message {
                 start(w, IM);
                 im.write(w)?;
             }
+            Self::MapNameRequest { agent, name } => {
+                start(w, MAP_NAME_REQUEST);
+                agent.write(w);
+                w.0.extend([0; 9]);
+                w.text(name, false)?;
+            }
+            Self::MapBlockReply {
+                agent_id,
+                flags,
+                regions,
+            } => {
+                start(w, MAP_BLOCK_REPLY);
+                w.0.extend(agent_id);
+                w.0.extend(flags.to_le_bytes());
+                w.0.push(count(regions.len())?);
+                for region in regions {
+                    region.write(w)?;
+                }
+            }
+            Self::TeleportLocationRequest {
+                agent,
+                region_handle,
+                position,
+                look_at,
+            } => {
+                start(w, TELEPORT_REQUEST);
+                agent.write(w);
+                w.0.extend(region_handle.to_le_bytes());
+                w.floats(position);
+                w.floats(look_at);
+            }
+            Self::TeleportCancel(agent) => {
+                start(w, TELEPORT_CANCEL);
+                agent.write(w);
+            }
+            Self::TeleportFailed { agent_id, reason } => {
+                start(w, TELEPORT_FAILED);
+                w.0.extend(agent_id);
+                w.text(reason, false)?;
+                w.0.push(0);
+            }
             Self::Unknown { id, payload } => {
                 match *id {
                     USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
                     | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
                     | PROFILE_REQUEST | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE
-                    | ONLINE | OFFLINE | CLOSE => {
+                    | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST | MAP_BLOCK_REPLY
+                    | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED => {
                         return Err(Error::InvalidMessageId);
                     }
                     3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),
@@ -562,6 +667,32 @@ impl InstantMessage {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+impl MapBlock {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        Ok(Self {
+            x: u16::from_le_bytes(r.array()?),
+            y: u16::from_le_bytes(r.array()?),
+            name: text(r.short()?)?,
+            access: r.byte()?,
+            region_flags: r.u32()?,
+            water_height: r.byte()?,
+            agents: r.byte()?,
+            image_id: r.array()?,
+        })
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        w.0.extend(self.x.to_le_bytes());
+        w.0.extend(self.y.to_le_bytes());
+        w.text(&self.name, false)?;
+        w.0.push(self.access);
+        w.0.extend(self.region_flags.to_le_bytes());
+        w.0.extend([self.water_height, self.agents]);
+        w.0.extend(self.image_id);
         Ok(())
     }
 }

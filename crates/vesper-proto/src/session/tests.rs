@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 mod model;
 mod simulator;
+mod teleport;
+mod teleport_model;
 
 use crate::{CloseReason, Event, InstantMessage, Message, Packet, Session, SessionError, Uuid};
 use simulator::{REGION, Simulator, agent, chat_in, chat_out, pass};
@@ -34,7 +36,9 @@ impl World {
     }
 
     fn take_outgoing(&mut self) -> Vec<Vec<u8>> {
-        std::iter::from_fn(|| self.viewer.poll_transmit()).collect()
+        std::iter::from_fn(|| self.viewer.poll_transmit())
+            .map(|(_, datagram)| datagram)
+            .collect()
     }
 
     fn events(&mut self) -> Vec<Event> {
@@ -50,7 +54,8 @@ impl World {
 
     fn give_viewer(&mut self, datagrams: &[Vec<u8>]) {
         for datagram in datagrams {
-            self.viewer.receive(datagram, self.now).unwrap();
+            let circuit = self.viewer.circuit().unwrap_or_default();
+            self.viewer.receive(circuit, datagram, self.now).unwrap();
         }
     }
 
@@ -529,7 +534,13 @@ fn the_simulator_can_end_the_session() {
 fn unreadable_datagrams_and_reserved_messages_change_nothing() {
     let mut world = World::active();
     let before = world.viewer.clone();
-    assert!(world.viewer.receive(&[0x40, 0, 0], world.now).is_err());
+    let circuit = world.viewer.circuit().unwrap();
+    assert!(
+        world
+            .viewer
+            .receive(circuit, &[0x40, 0, 0], world.now)
+            .is_err()
+    );
     for message in [
         Message::CloseCircuit,
         Message::LogoutRequest { agent: agent(1) },

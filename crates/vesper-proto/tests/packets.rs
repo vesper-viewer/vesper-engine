@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use vesper_proto::{
-    AgentData, AvatarProperties, Estate, InstantMessage, Message, Packet, RegionHandshake,
+    AgentData, AvatarProperties, Estate, InstantMessage, MapBlock, Message, Packet, RegionHandshake,
 };
 
 const AGENT: AgentData = AgentData {
@@ -34,6 +34,7 @@ fn sample(hex: &str, message: Message) -> Vec<u8> {
             Message::LogoutReply { .. } => end == wire.len() - 33,
             Message::RegionHandshake(_) => end == wire.len() - 14,
             Message::ImprovedInstantMessage(_) => end == wire.len() - 4,
+            Message::TeleportFailed { .. } => end == wire.len() - 1,
             _ => false,
         };
         assert_eq!(
@@ -334,5 +335,87 @@ fn account_name_lookup() {
     sample(
         "400102030400ffff00ec01222222222222222222222222222222220441646100095265736964656e7400",
         Message::UuidNameReply(vec![([0x22; 16], "Ada".into(), "Resident".into())]),
+    );
+}
+
+#[test]
+fn finding_a_region_by_name() {
+    sample(
+        concat!(
+            "400102030400ffff019811111111111111111111111111111111222222222222",
+            "222222222222222222220000000000000000000b4d6f6f6e20436166c3a900",
+        ),
+        Message::MapNameRequest {
+            agent: AGENT,
+            name: "Moon Café".into(),
+        },
+    );
+    sample(
+        concat!(
+            "400102030400ffff0199111111111111111111111111111111110200000002e8",
+            "03e90307486172626f72000d0403020114033333333333333333333333333333",
+            "33330000000007686172626f7200ff0000000000000000000000000000000000",
+            "0000000000",
+        ),
+        Message::MapBlockReply {
+            agent_id: AGENT.agent_id,
+            flags: 2,
+            regions: vec![
+                MapBlock {
+                    x: 1000,
+                    y: 1001,
+                    name: "Harbor".into(),
+                    access: 13,
+                    region_flags: 0x01020304,
+                    water_height: 20,
+                    agents: 3,
+                    image_id: [0x33; 16],
+                },
+                MapBlock {
+                    x: 0,
+                    y: 0,
+                    name: "harbor".into(),
+                    access: 255,
+                    region_flags: 0,
+                    water_height: 0,
+                    agents: 0,
+                    image_id: [0; 16],
+                },
+            ],
+        },
+    );
+}
+
+#[test]
+fn teleport_request_cancel_and_failure() {
+    sample(
+        concat!(
+            "400102030400ffff003f11111111111111111111111111111111222222222222",
+            "2222222222222222222200e9030000e803000000f742000035420000b6410000",
+            "803f0000000000000000",
+        ),
+        Message::TeleportLocationRequest {
+            agent: AGENT,
+            region_handle: 0x0003e800_0003e900,
+            position: POSITION,
+            look_at: [1., 0., 0.],
+        },
+    );
+    sample(
+        concat!(
+            "400102030400ffff004811111111111111111111111111111111222222222222",
+            "22222222222222222222",
+        ),
+        Message::TeleportCancel(AGENT),
+    );
+    sample(
+        concat!(
+            "400102030400ffff004a111111111111111111111111111111110c526567696f",
+            "6e2066756c6c0000",
+        ),
+        Message::TeleportFailed {
+            agent_id: AGENT.agent_id,
+            reason: "Region full".into(),
+        },
     );
 }

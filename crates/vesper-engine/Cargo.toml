@@ -16,7 +16,7 @@ ios-login-proof = []
 ios-login-fixture = ["ios-login"]
 supervised-chat = ["supervised-login", "rustix/net"]
 chat-rehearsal = []
-region-events = ["dep:log"]
+region-events = ["dep:base64", "dep:log"]
 supervised-login = []
 unattended-login = ["rustix/net", "dep:log"]
 
@@ -25,6 +25,7 @@ name = "unattended"
 required-features = ["unattended-login"]
 
 [dependencies]
+base64 = { version = "0.23", optional = true }
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"], optional = true }
 md5 = "0.8"
 mio = { version = "1", features = ["net", "os-poll"] }

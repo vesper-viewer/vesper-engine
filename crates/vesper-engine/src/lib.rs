@@ -19,7 +19,8 @@ mod events;
 #[cfg(any(
     all(feature = "supervised-login", target_os = "linux"),
     all(feature = "unattended-login", target_os = "linux"),
-    all(feature = "ios-login", unix)
+    all(feature = "ios-login", unix),
+    feature = "region-events"
 ))]
 mod grid;
 mod inbox;
@@ -46,6 +47,8 @@ pub mod supervised;
 #[cfg(all(feature = "unattended-login", target_os = "linux"))]
 pub mod unattended;
 
+#[cfg(feature = "region-events")]
+pub use client::TeleportError;
 pub use client::{
     Client, Conversation, Event, Heard, Person, PictureError, Profile, ProfileError, SendError,
     Speaker, SpeakerKind, Volume,
@@ -55,4 +58,6 @@ pub use inbox::Friend;
 pub use login::Fixture;
 pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehearse_login};
 pub use uuid::Uuid;
+#[cfg(feature = "region-events")]
+pub use vesper_proto::TeleportFailure;
 pub use vesper_proto::{CloseReason, SendId};

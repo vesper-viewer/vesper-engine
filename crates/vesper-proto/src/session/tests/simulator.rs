@@ -1,9 +1,46 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{AgentData, Message, Packet, RegionHandshake, SessionPass};
+use crate::{AgentData, MapBlock, Message, Packet, RegionHandshake, SessionPass};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const REGION: &str = "Harbor";
+pub const NEXT_REGION: &str = "Mesa";
+pub const NEXT_HANDLE: u64 = (1001 * 256) << 32 | (1000 * 256);
+
+/// How the map answers a search for [`NEXT_REGION`]. A partial match comes first and the search
+/// text comes last, as on Second Life.
+pub fn map(access: u8, wanted: &str) -> Vec<MapBlock> {
+    let block = |x, y, name: &str, access| MapBlock {
+        x,
+        y,
+        name: name.into(),
+        access,
+        region_flags: 0,
+        water_height: 20,
+        agents: 0,
+        image_id: [0; 16],
+    };
+    vec![
+        block(990, 990, "Mesa Verde", 13),
+        block(1001, 1000, NEXT_REGION, access),
+        block(0, 0, wanted, 255),
+    ]
+}
+
+pub fn map_reply(regions: Vec<MapBlock>) -> Message {
+    Message::MapBlockReply {
+        agent_id: agent(1).agent_id,
+        flags: 0,
+        regions,
+    }
+}
+
+pub fn refusal(reason: &str) -> Message {
+    Message::TeleportFailed {
+        agent_id: agent(1).agent_id,
+        reason: reason.into(),
+    }
+}
 
 pub fn agent(login: u8) -> AgentData {
     AgentData {
@@ -43,6 +80,7 @@ pub fn chat_in(text: &str) -> Message {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Simulator {
+    name: Option<&'static str>,
     pub agent: Option<AgentData>,
     pub logged_out: bool,
     pub reliable_messages: Vec<Message>,
@@ -53,6 +91,13 @@ pub struct Simulator {
 }
 
 impl Simulator {
+    pub fn named(name: &'static str) -> Self {
+        Self {
+            name: Some(name),
+            ..Self::default()
+        }
+    }
+
     pub fn send(&mut self, message: Message) -> Vec<u8> {
         self.sequence += 1;
         let mut packet = Packet::new(self.sequence, message);
@@ -94,7 +139,7 @@ impl Simulator {
         match &packet.message {
             Message::UseCircuitCode { agent, .. } => {
                 self.agent = Some(*agent);
-                replies.push(self.send(region_handshake()));
+                replies.push(self.send(region_handshake(self.name.unwrap_or(REGION))));
             }
             Message::CompleteAgentMovement { agent, .. } => {
                 replies.push(self.send(Message::AgentMovementComplete {
@@ -105,6 +150,10 @@ impl Simulator {
                     timestamp: 1,
                     channel_version: "Test".into(),
                 }));
+            }
+            Message::MapNameRequest { name, .. } => {
+                let regions = map(13, name);
+                replies.push(self.send(map_reply(regions)));
             }
             Message::LogoutRequest { agent } => {
                 replies.push(self.send(Message::LogoutReply {
@@ -120,11 +169,11 @@ impl Simulator {
     }
 }
 
-fn region_handshake() -> Message {
+fn region_handshake(name: &str) -> Message {
     Message::RegionHandshake(Box::new(RegionHandshake {
         region_flags: 0,
         sim_access: 13,
-        sim_name: REGION.into(),
+        sim_name: name.into(),
         sim_owner: [0; 16],
         is_estate_manager: false,
         water_height: 20.,

@@ -29,7 +29,6 @@ const FIRST_PAUSE: Duration = Duration::from_secs(1);
 /// Second Life gives up on a teleport about 17 seconds after it queues the result.
 const LONGEST_PAUSE: Duration = Duration::from_secs(8);
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct RegionEvent<'a> {
     pub name: &'a str,
     pub body: Node<'a, 'a>,

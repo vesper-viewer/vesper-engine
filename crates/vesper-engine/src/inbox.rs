@@ -3,7 +3,10 @@ mod picture;
 
 use crate::{Event, SendId, Uuid, login};
 use roxmltree::{Document, Node};
+#[cfg(feature = "region-events")]
+use std::net::SocketAddrV4;
 use std::{collections::BTreeMap, sync::mpsc::Sender};
+use vesper_proto::CircuitId;
 
 /// A login roster entry. Use the ID for conversations, even when two labels match.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +32,15 @@ pub(crate) struct Inbox {
 
 struct Entry {
     friend: Friend,
-    position: Option<i64>,
+    /// Positions compare within one circuit only.
+    position: Option<(CircuitId, i64)>,
+}
+
+/// Where one region serves names, pictures and events. Keep it out of logs.
+#[cfg(feature = "region-events")]
+pub(crate) struct Services {
+    origin: String,
+    seed: String,
 }
 
 impl Entry {
@@ -70,6 +81,13 @@ fn buddy(row: Node) -> Option<Uuid> {
         .filter(|id| !id.is_nil())
 }
 
+#[cfg(feature = "region-events")]
+impl Services {
+    pub fn event_source(&self) -> Option<crate::events::Source> {
+        crate::events::Source::new(&self.origin, &self.seed)
+    }
+}
+
 impl Inbox {
     pub fn new(me: Uuid, list: Option<Node>, seed: Option<&str>) -> Self {
         let friends = list
@@ -107,6 +125,32 @@ impl Inbox {
         crate::events::Source::new(self.origin.as_deref()?, self.seed.as_deref()?)
     }
 
+    /// Accepts the region a teleport leads to. A session on Second Life stays there, and a
+    /// local one stays on this machine.
+    #[cfg(feature = "region-events")]
+    pub fn next_region(&self, simulator: SocketAddrV4, seed: &str) -> Option<Services> {
+        let origin = if self.seed.as_deref().and_then(agni_origin).is_some() {
+            crate::grid::permitted(simulator).then_some(())?;
+            agni_origin(seed)?.to_owned()
+        } else {
+            simulator.ip().is_loopback().then_some(())?;
+            let (scheme, rest) = seed.split_once("://")?;
+            let origin = format!("{scheme}://{}", rest.split_once('/')?.0);
+            let agni = validate_seed(&origin, seed)?;
+            (!agni).then_some(origin)?
+        };
+        Some(Services {
+            origin,
+            seed: seed.to_owned(),
+        })
+    }
+
+    #[cfg(feature = "region-events")]
+    pub fn move_to(&mut self, services: Services) {
+        self.origin = Some(services.origin);
+        self.seed = Some(services.seed);
+    }
+
     pub fn snapshot(&self) -> Option<Vec<Friend>> {
         self.friends
             .as_ref()
@@ -116,7 +160,7 @@ impl Inbox {
     pub fn presence(
         &mut self,
         ids: Vec<[u8; 16]>,
-        position: i64,
+        position: (CircuitId, i64),
         online: bool,
         events: &Sender<Event>,
     ) {
@@ -127,7 +171,10 @@ impl Inbox {
             let Some(entry) = friends.get_mut(&Uuid::from_bytes(id)) else {
                 continue;
             };
-            if entry.position.is_some_and(|last| last >= position) {
+            if entry
+                .position
+                .is_some_and(|last| last.0 == position.0 && last.1 >= position.1)
+            {
                 continue;
             }
             entry.position = Some(position);

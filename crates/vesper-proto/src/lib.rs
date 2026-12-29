@@ -9,10 +9,12 @@ mod session;
 mod wire;
 
 pub use message::{
-    AgentData, AvatarProperties, Estate, InstantMessage, Message, RegionHandshake, Uuid,
+    AgentData, AvatarProperties, Estate, InstantMessage, MapBlock, Message, RegionHandshake, Uuid,
 };
 pub use outcomes::Outcomes;
-pub use session::{CloseReason, Event, SendId, Session, SessionError, SessionPass};
+pub use session::{
+    CircuitId, CloseReason, Event, SendId, Session, SessionError, SessionPass, TeleportFailure,
+};
 use wire::{Reader, Writer, count};
 
 const ZEROCODED: u8 = 0x80;

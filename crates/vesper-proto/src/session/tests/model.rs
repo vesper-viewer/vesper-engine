@@ -117,7 +117,7 @@ impl Hash for World {
 impl World {
     fn collect_viewer_output(&mut self, max_deliveries: u8) {
         let was_online = self.seen.login == Login::Online;
-        while let Some(datagram) = self.viewer.poll_transmit() {
+        while let Some((_, datagram)) = self.viewer.poll_transmit() {
             self.seen.sent_while_offline |= !was_online;
             match Packet::decode(&datagram).unwrap().message {
                 Message::StartPingCheck { .. } => continue,
@@ -143,7 +143,7 @@ impl World {
                     *self.seen.unconfirmed.entry(id).or_default() += 1;
                 }
                 Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
-                Event::Message(_) | Event::Presence { .. } => {}
+                Event::Message(_) | Event::Presence { .. } | Event::Teleported { .. } => {}
                 Event::Closed(reason) => {
                     self.outcomes.close(Some(reason.clone()));
                     self.seen.closed = Some(reason);
@@ -199,7 +199,7 @@ impl World {
     }
 }
 
-fn without_ignored_fields(datagram: &[u8]) -> Vec<u8> {
+pub fn without_ignored_fields(datagram: &[u8]) -> Vec<u8> {
     let mut packet = Packet::decode(datagram).unwrap();
     packet.resent = false;
     if matches!(packet.message, Message::PacketAck(_)) {
@@ -367,7 +367,8 @@ impl Model for Limits {
                         _ => {}
                     }
                 }
-                world.viewer.receive(&datagram, world.now).unwrap();
+                let circuit = world.viewer.circuit().unwrap_or_default();
+                world.viewer.receive(circuit, &datagram, world.now).unwrap();
             }
             Action::WaitForDeadline => {
                 world.now = world.viewer.deadline()?;
