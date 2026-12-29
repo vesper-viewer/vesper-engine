@@ -267,7 +267,10 @@ fn a_move_drops_the_answer_in_hand_and_listens_to_the_next_region() {
         let mut state = lock(&client.state);
         in_hand.respond(batch(1, "old")).unwrap();
         thread::sleep(QUIET);
-        let next = Listener::prepare().unwrap().start(&client.state, source);
+        let circuit = state.session.circuit().unwrap();
+        let next = Listener::prepare()
+            .unwrap()
+            .start(&client.state, circuit, source);
         state.link.as_mut().unwrap().lines[0].listener = next;
     }
     new.open_queue();

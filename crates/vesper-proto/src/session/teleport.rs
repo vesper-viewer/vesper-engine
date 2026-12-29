@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    CircuitId, Connection, Event, Message, Phase, Purpose, SEND_GRACE, SendId, Session,
+    CircuitId, Connection, Event, Message, Online, Phase, Purpose, SEND_GRACE, SendId, Session,
     SessionError, SessionPass, Stage,
 };
 use crate::{CloseReason, Error, MapBlock, Uuid};
@@ -12,6 +12,11 @@ const TELEPORT_TIMEOUT: Duration = Duration::from_secs(25);
 /// More time once the region has agreed. OpenSimulator waits 25 seconds for the avatar to arrive.
 /// Only then does it refuse and keep her, which saves the session.
 const ENTRY_GRACE: Duration = Duration::from_secs(4);
+/// A region can still refuse this long after an attempt ended without its answer.
+const LATE_REFUSAL: Duration = Duration::from_secs(30);
+/// A refusal the region has already sent can still arrive this much later. The event queue pauses
+/// for up to 8 seconds after a failure.
+const REFUSAL_ON_THE_WAY: Duration = Duration::from_secs(10);
 /// LibreMetaverse's `SimAccess.Down` and `SimAccess.NonExistent`.
 const DOWN: u8 = 254;
 const NON_EXISTENT: u8 = 255;
@@ -166,6 +171,7 @@ impl Session {
         self.circuits += 1;
         journey.step = Step::Crossing;
         journey.deadline += ENTRY_GRACE;
+        online.doubt_refusals_until = online.doubt_refusals_until.min(now + REFUSAL_ON_THE_WAY);
         online.here.circuit.stop_teleport();
         let pass = SessionPass {
             agent: online.here.agent,
@@ -178,32 +184,43 @@ impl Session {
 
     /// No socket could be opened for [`begin_move`](Self::begin_move).
     pub fn cannot_move(&mut self, now: Duration) {
-        self.fail_journey(TeleportFailure::Unreachable, now);
+        if let Phase::Online(online) = &self.phase
+            && online.is_crossing()
+        {
+            self.end(online.here.id, CloseReason::Unreachable, false, now);
+        }
     }
 
-    /// The old region refused, either on its circuit or through its event queue. A refusal does
-    /// not say which attempt it answers. While an earlier attempt could still be refused, this
-    /// one goes on and reports the refusal only if nothing better arrives in time.
-    pub fn teleport_refused(&mut self, agent_id: Uuid, reason: String, now: Duration) {
+    /// The region on this circuit refused, either there or through its event queue. Only the
+    /// region that was asked can refuse. A refusal does not say which attempt it answers. While
+    /// it could belong to an earlier attempt, this one goes on. The refusal is reported at the
+    /// time limit if the region has not agreed by then.
+    pub fn teleport_refused(
+        &mut self,
+        circuit: CircuitId,
+        agent_id: Uuid,
+        reason: String,
+        now: Duration,
+    ) {
         self.expire_journey(now);
+        if !self.answers_teleports(circuit) {
+            return;
+        }
         let Phase::Online(online) = &mut self.phase else {
             return;
         };
         if online.here.agent.agent_id != agent_id {
             return;
         }
-        let possibly_late = online.unanswered > 0;
-        online.unanswered = online.unanswered.saturating_sub(1);
+        let possibly_late = now < online.doubt_refusals_until;
         let Some(journey) = &mut online.journey else {
             return;
         };
         let reason = without_addresses(reason);
         match journey.step {
             Step::Finding { .. } => {}
-            Step::Asked { .. } | Step::Crossing if possibly_late => {
-                journey.doubtful_refusal = Some(reason);
-            }
-            Step::Crossing if online.left.is_none() => {}
+            Step::Asked { .. } if possibly_late => journey.doubtful_refusal = Some(reason),
+            Step::Crossing if possibly_late => {}
             Step::Asked { .. } | Step::Crossing => {
                 self.fail_journey(TeleportFailure::Refused(reason), now);
             }
@@ -211,16 +228,16 @@ impl Session {
     }
 
     /// The circuit that carries answers to a teleport request.
-    pub(super) fn answers_teleports(&self, circuit: CircuitId) -> bool {
+    fn answers_teleports(&self, circuit: CircuitId) -> bool {
         let Phase::Online(online) = &self.phase else {
             return false;
         };
-        match &online.journey {
-            Some(journey) if journey.step == Step::Crossing => {
-                online.left.as_ref().is_some_and(|left| left.id == circuit)
-            }
-            _ => online.here.id == circuit,
-        }
+        let region = if online.is_crossing() {
+            online.left.as_ref()
+        } else {
+            Some(&online.here)
+        };
+        region.is_some_and(|region| region.id == circuit)
     }
 
     pub(super) fn found(&mut self, regions: &[MapBlock], now: Duration) {
@@ -277,7 +294,7 @@ impl Session {
         let Some(journey) = online.journey.take() else {
             return false;
         };
-        online.unanswered = 0;
+        online.doubt_refusals_until = Duration::ZERO;
         online.logout_unconfirmed = false;
         let region = online.here.region.clone().unwrap_or_default();
         if let Some(left) = online.left.take() {
@@ -300,10 +317,11 @@ impl Session {
             .take()
             .map(|left| std::mem::replace(&mut online.here, left));
         online.here.circuit.stop_teleport();
-        if !matches!(journey.step, Step::Finding { .. })
-            && !matches!(failure, TeleportFailure::Refused(_))
-        {
-            online.unanswered = online.unanswered.saturating_add(1);
+        let asked = !matches!(journey.step, Step::Finding { .. });
+        if asked && matches!(failure, TeleportFailure::Refused(_)) && now < journey.deadline {
+            online.doubt_refusals_until = now + REFUSAL_ON_THE_WAY;
+        } else if asked {
+            online.doubt_refusals_until = now + LATE_REFUSAL;
             online.here.cancel_teleport(now);
         }
         if let Some(next) = next {
@@ -359,6 +377,14 @@ impl Session {
     }
 }
 
+impl Online {
+    pub fn is_crossing(&self) -> bool {
+        self.journey
+            .as_ref()
+            .is_some_and(|journey| journey.step == Step::Crossing)
+    }
+}
+
 impl Connection {
     fn cancel_teleport(&mut self, now: Duration) {
         self.send_control(Message::TeleportCancel(self.agent), Purpose::Teleport, now);
@@ -371,17 +397,17 @@ fn same(one: &str, other: &str) -> bool {
 
 /// A refusal is shown and logged by programs, so it must not carry a service address or an ID.
 fn without_addresses(reason: String) -> String {
+    let hexadecimal = |word: &str| word.bytes().filter(u8::is_ascii_hexdigit).count() >= 16;
     let private = reason.contains("://")
         || reason
-            .split(|c: char| c.is_whitespace() || "()[]<>,;=/'\"".contains(c))
+            .split(|c: char| !(c.is_alphanumeric() || ".:-_".contains(c)))
             .any(names_a_host)
         || reason
-            .split(|c: char| !(c.is_ascii_hexdigit() || matches!(c, '.' | '-')))
-            .map(|word| word.trim_matches(|c| matches!(c, '.' | '-')))
-            .any(|word| {
-                word.parse::<std::net::Ipv4Addr>().is_ok()
-                    || (word.len() >= 32 && word.bytes().all(|b| b != b'.'))
-            });
+            .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+            .any(hexadecimal)
+        || reason
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|digits| digits.len() >= 6);
     if private || reason.trim().is_empty() {
         return "no reason given".into();
     }
@@ -389,10 +415,22 @@ fn without_addresses(reason: String) -> String {
 }
 
 fn names_a_host(word: &str) -> bool {
-    let word = word.trim_end_matches(['.', ':', '!', '?']);
-    let dotted = word.trim_start_matches('.').contains('.') && word.parse::<f64>().is_err();
-    let port = word
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    dotted || port || word.parse::<std::net::Ipv6Addr>().is_ok()
+    let word = word.trim_end_matches(['.', ':']);
+    let abbreviation = |word: &str| {
+        word.split('.')
+            .all(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
+    };
+    let dotted = word.trim_start_matches('.').contains('.')
+        && word.parse::<f64>().is_err()
+        && !abbreviation(word);
+    let port = word.rsplit_once(':').is_some_and(|(host, port)| {
+        host.contains(char::is_alphabetic) && port.parse::<u16>().is_ok()
+    });
+    let many_colons = word.contains("::")
+        || (word.matches(':').count() > 1 && word.contains(char::is_alphabetic));
+    dotted
+        || port
+        || many_colons
+        || word.eq_ignore_ascii_case("localhost")
+        || word.parse::<std::net::Ipv6Addr>().is_ok()
 }

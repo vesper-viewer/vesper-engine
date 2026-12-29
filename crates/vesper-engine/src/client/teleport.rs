@@ -55,7 +55,7 @@ impl Client {
     ///
     /// Only one teleport runs at a time. Everything works as usual until the region agrees. Then
     /// sending returns [`SendError::NotActive`](crate::SendError::NotActive) until the result
-    /// arrives, usually well under a second later. Messages still waiting at that point become
+    /// arrives, usually well under a second later. Messages still waiting when she arrives become
     /// [`Event::Unconfirmed`] and are not sent again.
     ///
     /// If the avatar may be in either region, the session ends with [`Event::Closed`] after the
@@ -126,7 +126,12 @@ fn refusal(body: Node<'_, '_>) -> Option<(Uuid, String)> {
 
 impl State {
     /// A region can repeat an event. The session ignores one that answers no current teleport.
-    pub(super) fn teleport_event(&mut self, shared: &Arc<Shared>, event: &RegionEvent<'_>) {
+    pub(super) fn teleport_event(
+        &mut self,
+        shared: &Arc<Shared>,
+        region: CircuitId,
+        event: &RegionEvent<'_>,
+    ) {
         let now = clock::now();
         match event.name {
             "TeleportFinish" => {
@@ -148,7 +153,7 @@ impl State {
                     return;
                 };
                 self.session
-                    .teleport_refused(agent.into_bytes(), reason, now);
+                    .teleport_refused(region, agent.into_bytes(), reason, now);
             }
             _ => return,
         }
@@ -171,7 +176,7 @@ impl State {
             .register(&mut socket, Token(0), Interest::READABLE)
             .ok()?;
         let listener = self.next_listener.take()?;
-        let listener = listener.start(shared, services.event_source()?)?;
+        let listener = listener.start(shared, circuit, services.event_source()?)?;
         link.lines.push(Line {
             circuit,
             socket,

@@ -1,6 +1,6 @@
 # Verify region events
 
-A region sends teleport results and conference chat through its event queue, a long HTTP request that the region answers when it has news. A program asks for it with the `region-events` feature and `Client::listen_for_region_events`. The engine acts on teleport events only while a program's [teleport](teleport.md) is under way. It ignores the others.
+A region sends teleport results and conference chat through its event queue, a long HTTP request that the region answers when it has news. A program asks for it with the `region-events` feature and `Client::listen_for_region_events`. Teleport events have an effect only while a program's [teleport](teleport.md) is under way. The engine ignores the others.
 
 Run these commands on Linux with Python 3, Docker and Docker Compose. Use disposable accounts and local servers only.
 
@@ -27,7 +27,7 @@ The [client tests](../../../../crates/vesper-engine/src/client/region_events/tes
 - A queue failure leaves chat working.
 - A panic on the listening thread gives every pending send one outcome, then one `Closed`. The test panics while holding the session state and while not holding it. The network thread also ends at once.
 
-The `whole_session` test is described in [unattended sign-in](unattended.md#unit-checks). With this feature it also looks for the queue address and event text in the log. Remove the `max_level` features of `log` and the assertions in `events.rs` and `unattended.rs` in a scratch copy. This test must then fail.
+The `whole_session` test is described in [unattended sign-in](unattended.md#unit-checks). With this feature it also looks for each region's port, the queue address and event text in the log. Remove the `max_level` features of `log` and the assertions in `events.rs` and `unattended.rs` in a scratch copy. This test must then fail.
 
 ## The disposable region
 

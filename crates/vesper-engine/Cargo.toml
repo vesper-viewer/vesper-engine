@@ -26,7 +26,7 @@ required-features = ["unattended-login"]
 
 [dependencies]
 base64 = { version = "0.23", optional = true }
-log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"], optional = true }
+log = { version = "0.4", features = ["max_level_info", "release_max_level_info"], optional = true }
 md5 = "0.8"
 mio = { version = "1", features = ["net", "os-poll"] }
 roxmltree = "0.21"

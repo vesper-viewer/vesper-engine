@@ -82,7 +82,7 @@ The optional [`unattended-login` feature](.agents/skills/verify-engine/features/
 
 A live login sends hashed network and disk identifiers, as the Linux terminal clients do. The program must be able to read `/proc/net/route`, `/proc/sys/kernel/osrelease`, `/sys/class/net` and `/dev/disk/by-uuid` and to run `/usr/bin/getconf`. It stops if the environment replaces the TLS certificates or settings.
 
-The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there. A program that enables this feature cannot set a different `max_level` feature of `log`, such as `max_level_info`. Limit its output when it runs.
+The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes debug and trace messages of the `log` crate from the whole program, because the HTTP client would print addresses and server responses there. A program that enables this feature cannot set a different `max_level` feature of `log`, such as `max_level_debug`. Limit its output when it runs.
 
 ## Use the engine
 
@@ -120,11 +120,11 @@ If the engine's network thread panics, every pending send still gets its one out
 
 The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine uses it for [teleports](#teleport). It has not been tried on Second Life.
 
-Call `listen_for_region_events` on a new `Client` before you log in. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends. A client that does not call it never contacts the queue.
+Call `listen_for_region_events` on a new `Client` before you log in. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends, and one more of each while the avatar moves between regions. A client that does not call it never contacts the queue.
 
 A queue failure never ends the session. The engine retries, waiting up to 8 seconds between attempts. If the listening thread panics, the session ends as it does after a panic on the network thread.
 
-Service addresses and event contents never appear in errors, `Debug` output or logs. This feature removes trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
+Service addresses and event contents never appear in errors, `Debug` output or logs. The one exception is the reason for a refused teleport, without addresses or IDs. This feature removes debug and trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
 
 ## Teleport
 
@@ -137,7 +137,7 @@ With the `region-events` feature, a program can send the avatar to another regio
 
 | `TeleportFailure` | What to do |
 | --- | --- |
-| `Refused(reason)` | She is still where she was. Show or log the reason, then retry later. |
+| `Refused(reason)` | She is still where she was. Show or log the reason, then retry later. After another recent failure, a refusal can take 25 seconds to report. |
 | `Offline`, `NoAnswer`, `Unreachable` | She is still where she was. Retry later. |
 | `UnknownRegion` | She is still where she was. Check the name. |
 | `Closed` | `Event::Closed` follows, because you logged out or the move broke halfway. Log in again unless you logged out. |

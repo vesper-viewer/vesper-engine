@@ -247,7 +247,7 @@ fn endpoint<'a>(url: &'a str, origin: &str) -> Option<&'a str> {
     .then_some(url)
 }
 
-// Only login may introduce a seed. An Agni seed may delegate to another
+// Only login or a teleport may introduce a seed. An Agni seed may delegate to another
 // simulator in the same grid. A fixture must stay on its exact origin.
 fn agni_origin(url: &str) -> Option<&str> {
     let (authority, _) = url.strip_prefix("https://")?.split_once('/')?;

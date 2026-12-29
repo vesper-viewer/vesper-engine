@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::super::CircuitId;
-use super::model::without_ignored_fields;
+use super::model::{check, without_ignored_fields};
 use super::simulator::{
     NEXT_HANDLE, NEXT_REGION, REGION, Simulator, agent, chat_in, chat_out, pass, refusal,
 };
 use crate::{CloseReason, Event, Message, Outcomes, Packet, SendId, Session, TeleportFailure};
-use stateright::{Checker, HasDiscoveries, Model, Property};
+use stateright::{Model, Property};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
@@ -16,17 +16,22 @@ use std::{
 
 const RETRY: Duration = Duration::from_secs(30);
 const LIMIT: Duration = Duration::from_secs(25);
+/// The largest search here takes about half as many. This many need up to 4 GB of memory.
+const MOST_STEPS: usize = 2_000_000;
 
 struct Limits {
     attempts: usize,
     /// Start when the old region has the request. Another search covers the steps before that.
     asked: bool,
-    /// Start after a first attempt that got no answer. The region may still answer it.
-    first_unanswered: bool,
+    /// Start after attempts that got no answer in time. The region may still answer the last one.
+    /// It refused each earlier one during the next.
+    unanswered: usize,
     viewer_chats: usize,
     region_chats: usize,
     log_out: bool,
     old_region_closes: bool,
+    /// A region can refuse both on the circuit and through its event queue.
+    copies_of_a_refusal: u8,
     waits: u8,
 }
 
@@ -163,11 +168,14 @@ impl World {
     }
 
     fn deliver_all(&mut self) {
-        while let Some((place, datagram)) = self.to_region.pop_first() {
-            self.reach_region(place, &datagram);
-            while let Some((place, datagram)) = self.to_viewer.pop_first() {
+        loop {
+            if let Some((place, datagram)) = self.to_viewer.pop_first() {
                 self.reach_viewer(place, &datagram);
                 self.collect();
+            } else if let Some((place, datagram)) = self.to_region.pop_first() {
+                self.reach_region(place, &datagram);
+            } else {
+                break;
             }
         }
     }
@@ -356,13 +364,20 @@ impl Model for Limits {
 
     fn init_states(&self) -> Vec<World> {
         let mut world = World::active();
-        if self.first_unanswered {
+        // The cancellations are still on their way.
+        let mut on_the_way = BTreeSet::new();
+        for earlier in 0..self.unanswered {
             world.ask();
+            let mut expected = TeleportFailure::NoAnswer;
+            if earlier > 0 {
+                world = self.next_state(&world, Action::Refuses).unwrap();
+                world.deliver_all();
+                expected = TeleportFailure::Refused("no".into());
+            }
             world.silence();
-            assert_eq!(world.result(), Some(&Err(TeleportFailure::NoAnswer)));
+            assert_eq!(world.result(), Some(&Err(expected)));
+            on_the_way.append(&mut world.to_region);
         }
-        // The cancellation of the first attempt is still on its way.
-        let on_the_way = std::mem::take(&mut world.to_region);
         if self.asked {
             world.ask();
         }
@@ -457,8 +472,10 @@ impl Model for Limits {
                         .insert(world.seen.attempts.len());
                     world.withdraw();
                 }
-                let datagram = world.old.send(refusal("no"));
-                world.to_viewer.insert((Place::Old, datagram));
+                for _ in 0..self.copies_of_a_refusal {
+                    let datagram = world.old.send(refusal("no"));
+                    world.to_viewer.insert((Place::Old, datagram));
+                }
             }
             Action::GrantArrives => {
                 world.grants_on_the_way -= 1;
@@ -667,29 +684,15 @@ impl Model for Limits {
     }
 }
 
-fn check(name: &str, limits: Limits) {
-    let checker = limits
-        .checker()
-        .threads(std::thread::available_parallelism().map_or(1, usize::from))
-        .finish_when(HasDiscoveries::AnyFailures)
-        .spawn_bfs()
-        .join();
-    println!(
-        "{name}: {} states, depth {}",
-        checker.unique_state_count(),
-        checker.max_depth()
-    );
-    checker.assert_properties();
-}
-
 const ONE_ATTEMPT: Limits = Limits {
     attempts: 1,
     asked: false,
-    first_unanswered: false,
+    unanswered: 0,
     viewer_chats: 0,
     region_chats: 0,
     log_out: false,
     old_region_closes: false,
+    copies_of_a_refusal: 1,
     waits: 0,
 };
 
@@ -697,6 +700,7 @@ const ONE_ATTEMPT: Limits = Limits {
 fn a_teleport_settles_chat_once() {
     check(
         "teleport with chat",
+        MOST_STEPS,
         Limits {
             viewer_chats: 1,
             region_chats: 1,
@@ -709,6 +713,7 @@ fn a_teleport_settles_chat_once() {
 fn a_teleport_survives_losing_the_old_region() {
     check(
         "teleport with a closing region",
+        MOST_STEPS,
         Limits {
             viewer_chats: 1,
             region_chats: 1,
@@ -724,6 +729,7 @@ fn a_teleport_survives_losing_the_old_region() {
 fn a_teleport_and_a_logout_can_cross() {
     check(
         "teleport with logout",
+        MOST_STEPS,
         Limits {
             viewer_chats: 1,
             log_out: true,
@@ -738,10 +744,28 @@ fn a_teleport_and_a_logout_can_cross() {
 fn a_late_answer_does_not_disturb_the_next_teleport() {
     check(
         "second teleport",
+        MOST_STEPS,
         Limits {
             attempts: 2,
             asked: true,
-            first_unanswered: true,
+            unanswered: 1,
+            copies_of_a_refusal: 2,
+            waits: 1,
+            ..ONE_ATTEMPT
+        },
+    );
+}
+
+#[test]
+fn a_late_refusal_does_not_disturb_any_later_teleport() {
+    check(
+        "third teleport",
+        MOST_STEPS,
+        Limits {
+            attempts: 3,
+            asked: true,
+            unanswered: 2,
+            copies_of_a_refusal: 2,
             waits: 1,
             ..ONE_ATTEMPT
         },

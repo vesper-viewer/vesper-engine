@@ -16,8 +16,9 @@ use std::{
     },
     thread,
 };
+use vesper_proto::CircuitId;
 
-type Work = (Weak<Shared>, ureq::Agent, Source);
+type Work = (Weak<Shared>, ureq::Agent, CircuitId, Source);
 
 impl Client {
     /// Call before logging in to listen to each region's event queue from then on. It uses one
@@ -45,11 +46,16 @@ impl Listener {
         Ok(Self { line, agent: None })
     }
 
-    pub fn start(mut self, shared: &Arc<Shared>, source: Source) -> Option<Self> {
+    pub fn start(
+        mut self,
+        shared: &Arc<Shared>,
+        circuit: CircuitId,
+        source: Source,
+    ) -> Option<Self> {
         let agent = login::agent(source.scheme()).ok()?;
         self.agent = Some(agent.clone());
         self.line
-            .send((Arc::downgrade(shared), agent, source))
+            .send((Arc::downgrade(shared), agent, circuit, source))
             .expect("listening thread waiting");
         Some(self)
     }
@@ -64,13 +70,13 @@ impl Drop for Listener {
 }
 
 fn run(line: &Receiver<Work>) {
-    let Ok((shared, agent, source)) = line.recv() else {
+    let Ok((shared, agent, circuit, source)) = line.recv() else {
         return;
     };
     let listening = AssertUnwindSafe(|| {
         events::listen(&agent, &source, line, |batch| {
             if let Some(shared) = shared.upgrade() {
-                deliver(&shared, line, batch);
+                deliver(&shared, line, circuit, batch);
             }
         });
     });
@@ -84,7 +90,12 @@ fn run(line: &Receiver<Work>) {
     }
 }
 
-fn deliver(shared: &Arc<Shared>, line: &Receiver<Work>, batch: &[RegionEvent<'_>]) {
+fn deliver(
+    shared: &Arc<Shared>,
+    line: &Receiver<Work>,
+    circuit: CircuitId,
+    batch: &[RegionEvent<'_>],
+) {
     let mut state = lock(shared);
     #[cfg(test)]
     if state.crash == Some(super::Crash::ListenerUnlocked) {
@@ -97,7 +108,7 @@ fn deliver(shared: &Arc<Shared>, line: &Receiver<Work>, batch: &[RegionEvent<'_>
         }
         #[cfg(test)]
         state.record(event);
-        state.teleport_event(shared, event);
+        state.teleport_event(shared, circuit, event);
     }
 }
 

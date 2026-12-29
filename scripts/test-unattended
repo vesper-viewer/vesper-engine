@@ -123,7 +123,8 @@ def check(program, root, tls, case):
         dump = bytes.fromhex(re.sub("[ -]", "", "".join(dumps))).decode()
         for secret in (password, digest, SESSION, seed):
             assert secret not in output and secret not in dump, name
-        assert "Wrapped TLS" in output or last is None, "the program logged nothing"
+        assert "INFO The logger works." in output, "the program logged nothing"
+        assert "DEBUG" not in output, "the HTTP client logged addresses"
         assert not select.select([server], [], [], 0)[0], name
     return name
 

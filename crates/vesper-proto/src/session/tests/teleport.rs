@@ -207,11 +207,16 @@ fn a_refusal_through_the_event_queue_counts_too() {
     let mut trip = Trip::active();
     let (_, request) = trip.ask();
     let reason = || "Region full".to_owned();
-    trip.viewer.teleport_refused([9; 16], reason(), trip.now);
+    let here = trip.old_circuit;
+    trip.viewer
+        .teleport_refused(here, [9; 16], reason(), trip.now);
     assert_eq!(trip.events(), []);
     let me = agent(1).agent_id;
-    trip.viewer.teleport_refused(me, reason(), trip.now);
-    trip.viewer.teleport_refused(me, reason(), trip.now);
+    trip.viewer
+        .teleport_refused(NOWHERE, me, reason(), trip.now);
+    assert_eq!(trip.events(), []);
+    trip.viewer.teleport_refused(here, me, reason(), trip.now);
+    trip.viewer.teleport_refused(here, me, reason(), trip.now);
     let refused = TeleportFailure::Refused(reason());
     assert_eq!(trip.events(), [failed(request, refused)]);
 }
@@ -323,21 +328,74 @@ fn a_late_refusal_does_not_end_the_next_attempt() {
 }
 
 #[test]
-fn a_refusal_after_an_unanswered_attempt_is_reported_in_time() {
+fn a_refusal_that_may_be_late_is_reported_only_at_the_limit() {
     let mut trip = Trip::active();
     trip.ask();
     trip.wait_for(2);
     let refused = |text: &str| TeleportFailure::Refused(text.into());
+    for reason in ["for the first attempt", "for the second attempt"] {
+        let (_, request) = trip.ask();
+        let asked_at = trip.now;
+        trip.old_says(refusal(reason));
+        trip.old_says(refusal(reason));
+        assert_eq!(trip.events(), []);
+        assert_eq!(trip.wait_for(2)[1], failed(request, refused(reason)));
+        assert!((SECOND * 25..RETRY).contains(&(trip.now - asked_at)));
+    }
 
-    let (_, second) = trip.ask();
-    let asked_at = trip.now;
+    trip.now += RETRY;
+    let (_, request) = trip.ask();
     trip.old_says(refusal("full"));
-    assert_eq!(trip.wait_for(2)[1], failed(second, refused("full")));
-    assert!(trip.now - asked_at < RETRY);
+    assert_eq!(trip.events(), [failed(request, refused("full"))]);
+}
 
-    let (_, third) = trip.ask();
-    trip.old_says(refusal("still full"));
-    assert_eq!(trip.events(), [failed(third, refused("still full"))]);
+#[test]
+fn a_repeated_refusal_does_not_end_the_next_attempt() {
+    let mut trip = Trip::active();
+    let (_, first) = trip.ask();
+    trip.old_says(refusal("full"));
+    let refused = TeleportFailure::Refused("full".into());
+    assert_eq!(trip.events(), [failed(first, refused)]);
+    let (_, second) = trip.ask();
+    trip.now += SECOND * 9;
+    trip.old_says(refusal("full"));
+    let ended = |event: &Event| matches!(event, Event::Teleported { .. });
+    assert!(!trip.events().iter().any(ended));
+    trip.granted().unwrap();
+    trip.carry();
+    assert_eq!(trip.events().last(), Some(&arrived(second, NEXT_REGION)));
+}
+
+/// OpenSimulator refuses 25 seconds after it agreed if the avatar did not arrive.
+#[test]
+fn a_refusal_long_after_a_retry_was_granted_keeps_the_session() {
+    let mut trip = Trip::active();
+    trip.ask();
+    trip.wait_for(2);
+    let (waiting, request) = trip.ask();
+    let new = trip.granted().unwrap();
+    let opening = trip.viewer.poll_transmit().unwrap().1;
+    let ack = trip.new.receive(&opening).remove(0);
+    trip.viewer.receive(new, &ack, trip.now).unwrap();
+    trip.now += SECOND * 25;
+    trip.old_says(refusal("Problems connecting to destination."));
+    let refused = TeleportFailure::Refused("Problems connecting to destination.".into());
+    assert_eq!(trip.events(), [failed(request, refused)]);
+    trip.lose();
+    assert_eq!(trip.wait_for(1), [Event::Unconfirmed(waiting)]);
+    trip.still_chats_in(REGION);
+}
+
+#[test]
+fn a_refusal_that_may_be_late_does_not_stop_a_move() {
+    let mut trip = Trip::active();
+    trip.ask();
+    trip.wait_for(2);
+    let (_, request) = trip.ask();
+    trip.granted().unwrap();
+    trip.old_says(refusal("for the first attempt"));
+    trip.carry();
+    assert_eq!(trip.events().last(), Some(&arrived(request, NEXT_REGION)));
 }
 
 #[test]
@@ -361,6 +419,23 @@ fn a_socket_that_cannot_open_leaves_the_session_in_the_old_region() {
     let unreachable = failed(request, TeleportFailure::Unreachable);
     assert_eq!(trip.events(), [unreachable]);
     trip.still_chats_in(REGION);
+}
+
+#[test]
+fn a_socket_that_cannot_open_after_the_old_region_closed_ends_the_session() {
+    let mut trip = Trip::active();
+    let (waiting, request) = trip.ask();
+    trip.granted().unwrap();
+    trip.old_says(Message::CloseCircuit);
+    trip.viewer.cannot_move(trip.now);
+    assert_eq!(
+        trip.events(),
+        [
+            Event::Unconfirmed(waiting),
+            failed(request, TeleportFailure::Closed),
+            Event::Closed(CloseReason::Unreachable)
+        ]
+    );
 }
 
 #[test]
@@ -388,9 +463,10 @@ fn the_move_goes_on_when_only_the_old_region_is_gone() {
     let (_, request) = trip.ask();
     trip.granted().unwrap();
     trip.old_says(Message::CloseCircuit);
-    let me = agent(1).agent_id;
+    assert_eq!(trip.viewer.region(), None);
+    let (me, old) = (agent(1).agent_id, trip.old_circuit);
     trip.viewer
-        .teleport_refused(me, "no longer matters".into(), trip.now);
+        .teleport_refused(old, me, "no longer matters".into(), trip.now);
     trip.carry();
     assert_eq!(trip.events().last(), Some(&arrived(request, NEXT_REGION)));
     trip.still_chats_in(NEXT_REGION);
@@ -617,7 +693,17 @@ fn a_refusal_does_not_repeat_addresses_or_ids() {
         "Could not reach sim.internal:9000",
         "Could not reach simhost-1.agni.example, try later",
         "Could not reach (localhost:9000)",
+        "Could not reach localhost",
+        "Could not reach {simhost:13000}",
+        "Could not reach `simhost:13000`",
+        "Could not reach “simhost:13000”",
+        "Could not reach simhost:13000?x",
+        "Could not reach fe80::1%eth0",
+        "Could not reach host:2001:db8:0:0:0:0:0:7",
+        "Capability /CAPS/a123b456c789def0 failed",
         "No agent 11111111-2222-3333-4444-555555555555 here",
+        "No agent aaaaaaaabbbbccccddddeeeeeeeeeeee.5 here",
+        "Circuit code 3141592653 is not valid",
         " ",
     ] {
         let mut trip = Trip::active();
@@ -626,4 +712,44 @@ fn a_refusal_does_not_repeat_addresses_or_ids() {
         let refused = TeleportFailure::Refused("no reason given".into());
         assert_eq!(trip.events(), [failed(request, refused)], "{private}");
     }
+}
+
+#[test]
+fn an_ordinary_refusal_is_repeated_as_it_is() {
+    for reason in [
+        "Region full. Limit is 100, e.g. try at 12:30!",
+        "Try again later: the region (a.k.a. Mesa) is version 0.9.",
+    ] {
+        let mut trip = Trip::active();
+        let (_, request) = trip.ask();
+        trip.old_says(refusal(reason));
+        let refused = TeleportFailure::Refused(reason.into());
+        assert_eq!(trip.events(), [failed(request, refused)]);
+    }
+}
+
+/// A program can retry every 30 seconds for days.
+#[test]
+fn thousands_of_teleports_leave_nothing_behind() {
+    let mut trip = Trip::active();
+    let round = |trip: &mut Trip| {
+        for reason in [None, Some("full"), None] {
+            let (_, request) = trip.ask();
+            if let Some(reason) = reason {
+                trip.old_says(refusal(reason));
+            }
+            let results = trip.wait_for(2);
+            assert!(results.iter().any(
+                |event| matches!(event, Event::Teleported { request: r, .. } if *r == request)
+            ));
+            trip.now += RETRY;
+            trip.viewer.tick(trip.now);
+            trip.carry();
+            trip.events();
+        }
+        format!("{:?}", trip.viewer).len()
+    };
+    let early = (0..20).map(|_| round(&mut trip)).max().unwrap();
+    let late = (0..2_000).map(|_| round(&mut trip)).max().unwrap();
+    assert!(late < early + 200, "{early} grew to {late}");
 }

@@ -12,6 +12,7 @@ use std::{
 
 const SETTLE: Duration = Duration::from_secs(4);
 const LOGOUT_REPLY: Duration = Duration::from_secs(5);
+const MOST_STEPS: usize = 5_000_000;
 
 struct Limits {
     start_active: bool,
@@ -584,17 +585,29 @@ impl Model for Limits {
     }
 }
 
-fn check(name: &str, limits: Limits) {
+/// A search keeps every state in memory, so one that takes more than `most_steps` is stopped.
+pub(super) fn check<M>(name: &str, most_steps: usize, limits: M)
+where
+    M: Model + Send + Sync + 'static,
+    M::State: Clone + fmt::Debug + Hash + PartialEq + Send + Sync,
+    M::Action: Clone + fmt::Debug + PartialEq + Send + Sync,
+{
     let checker = limits
         .checker()
         .threads(std::thread::available_parallelism().map_or(1, usize::from))
         .finish_when(HasDiscoveries::AnyFailures)
+        .target_state_count(most_steps)
         .spawn_bfs()
         .join();
     println!(
-        "{name}: {} states, depth {}",
+        "{name}: {} states, {} steps, depth {}",
         checker.unique_state_count(),
+        checker.state_count(),
         checker.max_depth()
+    );
+    assert!(
+        checker.state_count() < most_steps,
+        "{name} is too large, so it was stopped to protect the memory. Lower its limits."
     );
     checker.assert_properties();
 }
@@ -603,6 +616,7 @@ fn check(name: &str, limits: Limits) {
 fn sends_survive_loss_repeats_and_reordering() {
     check(
         "sends",
+        MOST_STEPS,
         Limits {
             start_active: true,
             logins: 1,
@@ -622,6 +636,7 @@ fn sends_survive_loss_repeats_and_reordering() {
 fn incoming_chat_survives_loss_repeats_and_reordering() {
     check(
         "incoming",
+        MOST_STEPS,
         Limits {
             start_active: true,
             logins: 1,
@@ -641,6 +656,7 @@ fn incoming_chat_survives_loss_repeats_and_reordering() {
 fn logout_settles_sends_first() {
     check(
         "logout",
+        MOST_STEPS,
         Limits {
             start_active: true,
             logins: 1,
@@ -660,6 +676,7 @@ fn logout_settles_sends_first() {
 fn logins_never_overlap() {
     check(
         "logins",
+        MOST_STEPS,
         Limits {
             start_active: false,
             logins: 2,
@@ -679,6 +696,7 @@ fn logins_never_overlap() {
 fn single_send_settles_without_retransmission() {
     check(
         "single send",
+        MOST_STEPS,
         Limits {
             start_active: true,
             logins: 1,
@@ -698,6 +716,7 @@ fn single_send_settles_without_retransmission() {
 fn failed_chat_entry_keeps_the_grant_until_logout() {
     check(
         "chat entry",
+        MOST_STEPS,
         Limits {
             start_active: false,
             logins: 1,

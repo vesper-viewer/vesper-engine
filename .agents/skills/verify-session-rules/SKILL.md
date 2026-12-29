@@ -8,7 +8,7 @@ description: Model-check resending, duplicate suppression, session ownership, te
 Three promises are easy to break and hard to notice in ordinary tests.
 
 - **Messages.** Each chat or instant message is delivered at most once, and each send ends as acknowledged or unconfirmed. A break shows a message twice, drops it, or tells the user it arrived when it did not.
-- **Ownership.** One [`Session`](../../../crates/vesper-proto/src/session.rs) holds at most one login or circuit. A break leaves the avatar online after a cancelled login, or lets two sessions run together.
+- **Ownership.** One [`Session`](../../../crates/vesper-proto/src/session.rs) holds at most one login or circuit, and a second circuit only during a teleport or the logout that ends it. A break leaves the avatar online after a cancelled login, or lets two sessions run together.
 - **Teleports.** The session is in the region that has the avatar, or it closes. Each attempt ends once, in less than 30 seconds. A break leaves the program talking to a region the avatar left, or signs her out for a refusal.
 
 ## When to run it
@@ -23,7 +23,9 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib model -- --nocapture
 ```
 
-Expect ten passing tests, six for one region and four for teleports. Each prints how many states it explored. The searches use the available cores.
+Expect eleven passing tests, six for one region and five for teleports. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each.
+
+A search keeps every state in memory, so a small change to its limits can use up the machine. A second free teleport attempt did that once. `MOST_STEPS` in each model file stops a search that grows too large and fails the test. For teleports that is at about 4 GB. Lower the limits instead of raising it. Start from a fixed history, as the later teleport searches do. On a shared machine also run `ulimit -v 16000000` first in the same shell.
 
 [Stateright](https://github.com/stateright/stateright) explores every order of steps. It calls the real `Session` and the real packet codec, so there is no second description of the rules to keep in step. The simulator is [scripted](../../../crates/vesper-proto/src/session/tests/simulator.rs) to follow OpenSimulator.
 
@@ -47,17 +49,18 @@ The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_mod
 | `a_teleport_settles_chat_once` | One attempt from the map search on, with one chat each way | 0 |
 | `a_teleport_survives_losing_the_old_region` | One attempt from the request on, with one chat each way. The old region can close at any step. | 1 |
 | `a_teleport_and_a_logout_can_cross` | One attempt from the request on, one chat and a logout at any step | 1 |
-| `a_late_answer_does_not_disturb_the_next_teleport` | A second attempt after an unanswered one. The first can still be answered or refused. | 1 |
+| `a_late_answer_does_not_disturb_the_next_teleport` | A second attempt after an unanswered one. The first can still be answered or refused, and each refusal arrives up to twice. | 1 |
+| `a_late_refusal_does_not_disturb_any_later_teleport` | A third attempt after an unanswered one and one that got a late refusal. The second can still be answered or refused. | 1 |
 
-"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. The first search is by far the largest. With one wait it covers 2.5 million states and takes a minute on 16 cores, so raise it only after a change to the teleport rules. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
+"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. With one wait, the first search grows from 150,000 states to 2.5 million. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
 
-The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
+The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs) and [teleport_model.rs](../../../crates/vesper-proto/src/session/tests/teleport_model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
 
 At every state, the model compares `can_answer_challenge` with its own record of a pending, uncancelled login. It does not simulate the prompt or TLS. See [login verification](../verify-engine/features/login.md) for those checks.
 
 The engine throws a `Session` away if the thread that drives it panics. [`Outcomes`](../../../crates/vesper-proto/src/outcomes.rs) survives and names what the app is still owed. At every state, the model asks what losing the session there would report. The answer must be each send without an outcome, then one closing reason. Without an open session it must be nothing. The model does not panic a real thread. The [crash tests](../verify-engine/features/chat.md) do that.
 
-The model checks that a confirmed logout follows a matching logout reply. It can deliver a circuit close first. The scenario tests also cover `DisableSimulator` during logout.
+The one-region model checks that a confirmed logout follows a matching logout reply. The teleport model checks that the region with the avatar received the request. Both can deliver a circuit close first. The scenario tests also cover `DisableSimulator` during logout.
 
 The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
 
@@ -98,6 +101,8 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Close when a region-entry packet runs out of resends | Lost acknowledgements never end an active session |
 | Stay in the old region when the deadline passes after a request to enter | The region it names is the one that has the avatar |
 | Treat every refusal as an answer to the current teleport | A refusal of an earlier attempt does not end this one |
+| Trust the next refusal after one that may be late | A refusal of an earlier attempt does not end this one |
+| Trust refusals after a late one was reported at the limit | A refusal of an earlier attempt does not end this one |
 | Forget the old region's sends on arrival | Each send gets one outcome before the session closes |
 | Allow a teleport 35 seconds | Each attempt gets one result within 30 seconds |
 | Log out only the new region halfway | Logout is confirmed only by the region that has the avatar |

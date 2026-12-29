@@ -25,6 +25,7 @@ impl log::Log for Stderr {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     log::set_logger(&Stderr).expect("no other logger");
     log::set_max_level(log::LevelFilter::Trace);
+    log::info!("The logger works.");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [url, first_name, last_name, file] = args.as_slice() else {
         return Err("Usage: unattended <loopback URL> <first> <last> <hash file>".into());

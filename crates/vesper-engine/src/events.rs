@@ -13,8 +13,8 @@ use std::{
 use ureq::Agent;
 
 const _: () = assert!(
-    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Debug as usize,
-    "trace logging in the HTTP client would expose service addresses and private chat"
+    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Info as usize,
+    "debug and trace logging in the HTTP client would expose service addresses and private chat"
 );
 
 const CAPABILITY: &str = "EventQueueGet";

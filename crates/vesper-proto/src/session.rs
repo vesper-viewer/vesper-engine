@@ -214,8 +214,8 @@ struct Online {
     /// The region the avatar is leaving, until it has arrived.
     left: Option<Connection>,
     journey: Option<Journey>,
-    /// Earlier teleport requests that a refusal may still answer.
-    unanswered: u32,
+    /// Until then, a refusal may answer an earlier teleport request.
+    doubt_refusals_until: Duration,
     logout_unconfirmed: bool,
 }
 
@@ -335,7 +335,7 @@ impl Session {
             here,
             left: None,
             journey: None,
-            unanswered: 0,
+            doubt_refusals_until: Duration::ZERO,
             logout_unconfirmed: false,
         }));
         Ok(())
@@ -366,12 +366,16 @@ impl Session {
         matches!(&self.phase, Phase::Online(online) if online.held().any(|c| c.id == circuit))
     }
 
-    /// The name of the region the avatar is in. It changes when a teleport arrives.
+    /// The name of the region the avatar is in. It changes when a teleport arrives. Nothing is
+    /// certain if the old region closes before that.
     pub fn region(&self) -> Option<&str> {
         let Phase::Online(online) = &self.phase else {
             return None;
         };
-        let current = online.left.as_ref().unwrap_or(&online.here);
+        let current = match &online.left {
+            None if online.is_crossing() => return None,
+            left => left.as_ref().unwrap_or(&online.here),
+        };
         current.region.as_deref()
     }
 
@@ -487,10 +491,10 @@ impl Session {
             Some(Turn::Entered) => self.entered(),
             Some(Turn::Ended(reason)) => self.end(circuit, reason, false, now),
             Some(Turn::Map(regions)) => self.found(&regions, now),
-            Some(Turn::TeleportFailed(reason)) if self.answers_teleports(circuit) => {
-                self.teleport_refused(agent_id, reason, now);
+            Some(Turn::TeleportFailed(reason)) => {
+                self.teleport_refused(circuit, agent_id, reason, now);
             }
-            Some(Turn::TeleportFailed(_)) | None => {}
+            None => {}
         }
         if let Some(connection) = self.phase.connection(circuit) {
             connection.finish_if_settled(now);

@@ -12,11 +12,14 @@ use crate::{CloseReason, SendId, clock, events::tests::region_sockets, inbox::In
 use base64::Engine as _;
 use std::{
     net::UdpSocket,
-    sync::mpsc::{Receiver, RecvTimeoutError},
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError},
+    },
     thread,
     time::Duration,
 };
-use tiny_http::{Request, Response, Server};
+use tiny_http::{Response, Server};
 use uuid::Uuid;
 use vesper_proto::{MapBlock, Message, Packet, Session, SessionPass};
 
@@ -172,6 +175,10 @@ impl Finish {
 }
 
 fn map(access: u8) -> Message {
+    map_of("Mesa", access)
+}
+
+fn map_of(name: &str, access: u8) -> Message {
     let block = |x, y, name: &str, access| MapBlock {
         x,
         y,
@@ -185,17 +192,18 @@ fn map(access: u8) -> Message {
     Message::MapBlockReply {
         agent_id: AGENT.agent_id,
         flags: 0,
-        regions: vec![block(1001, 1000, "Mesa", access), block(0, 0, "mesa", 255)],
+        regions: vec![block(1001, 1000, name, access), block(0, 0, name, 255)],
     }
 }
 
 /// Takes a client from one region to a new one. `held` is the first region's waiting queue
 /// request.
+#[cfg(all(feature = "unattended-login", target_os = "linux"))]
 pub(crate) fn travel(
     client: &Client,
     events: &Receiver<Event>,
     region: &UdpSocket,
-    held: Request,
+    held: tiny_http::Request,
     seed: &str,
 ) -> (UdpSocket, Server) {
     let (socket, http) = region_sockets();
@@ -284,12 +292,73 @@ fn an_event_from_the_region_she_left_is_ignored() {
     trip.mesa.socket = admit(socket, "Mesa");
     while !matches!(trip.next(), Event::Teleported { .. }) {}
     let request = trip.client.teleport("Harbor").unwrap();
+    let mesa = &trip.mesa.socket;
+    while !matches!(
+        receive_reliable(mesa).message,
+        Message::MapNameRequest { .. }
+    ) {}
+    reply(mesa, 60, map_of("Harbor", 13));
+    while !matches!(
+        receive_reliable(mesa).message,
+        Message::TeleportLocationRequest { .. }
+    ) {}
     _ = late.respond(queued(2, "TeleportFailed", &refused_info("late")));
     trip.harbor.quiet();
-    let events = trip.events.try_iter().collect::<Vec<_>>();
-    assert!(!events.iter().any(
-        |event| matches!(event, Event::Teleported { request: ended, .. } if *ended == request)
-    ));
+    let ended =
+        |event: &Event| matches!(event, Event::Teleported { request: r, .. } if *r == request);
+    assert!(!trip.events.try_iter().any(|event| ended(&event)));
+
+    reply(
+        mesa,
+        61,
+        Message::TeleportFailed {
+            agent_id: AGENT.agent_id,
+            reason: "Region full".into(),
+        },
+    );
+    let refused = failed(request, TeleportFailure::Refused("Region full".into()));
+    while trip.next() != refused {}
+}
+
+#[test]
+fn only_the_old_region_can_refuse_a_move() {
+    let mut trip = Trip::start();
+    let (_, request) = trip.ask();
+    trip.agree();
+    trip.mesa.open_queue();
+    let refusal = queued(1, "TeleportFailed", &refused_info("not yours to refuse"));
+    trip.mesa.poll().respond(refusal).unwrap();
+    trip.mesa.poll();
+    let socket = trip.mesa.socket.try_clone().unwrap();
+    trip.mesa.socket = admit(socket, "Mesa");
+    while trip.next() != arrived(request, "Mesa") {}
+    trip.still_in("Mesa");
+}
+
+/// The listening thread can be the first to notice that a move ran out of time.
+#[test]
+fn a_close_on_the_listening_thread_ends_the_network_thread() {
+    let mut trip = Trip::start();
+    let (waiting, request) = trip.ask();
+    trip.agree();
+    let open = receive_reliable(&trip.mesa.socket);
+    reply(
+        &trip.mesa.socket,
+        1,
+        Message::PacketAck(vec![open.sequence]),
+    );
+    receive_reliable(&trip.mesa.socket);
+    let _held = trip.harbor.poll();
+    {
+        let mut state = lock(&trip.client.state);
+        state.session.tick(clock::now() + LONG_AFTER * 2);
+        state.flush_and_wake();
+    }
+    assert_eq!(trip.next(), Event::Unconfirmed(waiting));
+    assert_eq!(trip.next(), failed(request, TeleportFailure::Closed));
+    assert_eq!(trip.next(), Event::Closed(CloseReason::TimedOut));
+    thread::sleep(PROMPT);
+    assert_eq!(Arc::strong_count(&trip.client.state), 1);
 }
 
 fn refused_info(reason: &str) -> String {

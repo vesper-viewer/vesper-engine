@@ -6,7 +6,12 @@ mod loudness_tests;
 mod picture;
 #[cfg(feature = "region-events")]
 mod region_events;
-#[cfg(all(test, feature = "region-events"))]
+#[cfg(all(
+    test,
+    feature = "region-events",
+    feature = "unattended-login",
+    target_os = "linux"
+))]
 pub(crate) use teleport::tests as teleport_tests;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
@@ -231,7 +236,8 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendError {
-    /// Sending works only between [`Event::Active`] and logout.
+    /// Sending works only between [`Event::Active`] and logout, and not while a teleport moves
+    /// the avatar between regions.
     NotActive,
     /// The text takes more than 1023 bytes as UTF-8.
     TooLong,
@@ -749,14 +755,15 @@ impl Client {
             state.session.login_succeeded_with_cleanup(grant.pass, now)
         }
         .expect("login was started");
+        let circuit = state.session.circuit().expect("login succeeded");
         #[cfg(feature = "region-events")]
         let listener = listener
             .filter(|_| wanted)
             .zip(state.inbox.event_source())
-            .and_then(|(listener, source)| listener.start(&self.state, source));
+            .and_then(|(listener, source)| listener.start(&self.state, circuit, source));
         state.link = Some(Link {
             lines: vec![Line {
-                circuit: state.session.circuit().expect("login succeeded"),
+                circuit,
                 socket,
                 simulator: grant.simulator.into(),
                 #[cfg(feature = "region-events")]
@@ -1099,9 +1106,9 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     let (start, ready) = channel::<Arc<Shared>>();
     thread::Builder::new().spawn(move || {
         // Linux drops a wake whose descriptor closes before the thread runs.
-        let _kept = kept;
+        let kept = kept;
         if let Ok(shared) = ready.recv()
-            && catch_unwind(AssertUnwindSafe(|| run(&shared, poll))).is_err()
+            && catch_unwind(AssertUnwindSafe(|| run(&shared, poll, &kept))).is_err()
         {
             shared.discard();
         }
@@ -1114,7 +1121,8 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     })
 }
 
-fn run(shared: &Shared, mut poll: Poll) {
+/// Serves the link with this waker until the link is gone, even if a later login has another.
+fn run(shared: &Shared, mut poll: Poll, waker: &Arc<Waker>) {
     let mut ready = mio::Events::with_capacity(2);
     let mut buffer = vec![0; MAX_DATAGRAM];
     let mut deadline = clock::now();
@@ -1132,7 +1140,10 @@ fn run(shared: &Shared, mut poll: Poll) {
                 drop(state);
                 panic!("the test crashes the network thread");
             }
-            let Some(link) = &state.link else { return };
+            let own = |link: &&Link| Arc::ptr_eq(&link.waker, waker);
+            let Some(link) = state.link.as_ref().filter(own) else {
+                return;
+            };
             let now = clock::now();
             let data = link
                 .receive(&mut buffer)
@@ -1343,7 +1354,9 @@ impl State {
             Proto::Closed(reason) => {
                 self.pictures.clear();
                 self.inbox = Inbox::default();
-                self.link = None;
+                if let Some(link) = self.link.take() {
+                    _ = link.waker.wake();
+                }
                 lock_owed(&self.owed).close(Some(reason));
                 None
             }
