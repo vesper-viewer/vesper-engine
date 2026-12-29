@@ -4,7 +4,7 @@ mod teleport;
 mod tests;
 
 use crate::{
-    AgentData, Error, MapBlock, Message, Packet, Uuid,
+    AgentData, CoarseLocations, Error, MapBlock, Message, Packet, Uuid,
     circuit::{Circuit, Purpose, Receipt},
 };
 use std::{collections::VecDeque, time::Duration};
@@ -48,6 +48,15 @@ pub enum Event {
         position: i64,
         online: bool,
         avatars: Vec<crate::Uuid>,
+    },
+    /// Where the avatars in the region of this circuit are. The position orders these reports as it
+    /// does for [`Presence`](Self::Presence). None arrives once logout has begun. During a
+    /// teleport either region can report, so compare the circuit with
+    /// [`Session::residence`].
+    Locations {
+        circuit: CircuitId,
+        position: i64,
+        locations: CoarseLocations,
     },
     /// The simulator received this send. It says nothing about the recipient.
     Acknowledged(SendId),
@@ -377,6 +386,13 @@ impl Session {
     pub fn region_id(&self) -> Option<Uuid> {
         let current = self.current()?;
         current.region.as_ref().map(|_| current.region_id)
+    }
+
+    /// The circuit of the region that has admitted the avatar, until logout begins. During a
+    /// teleport this is still the region the avatar is leaving.
+    pub fn residence(&self) -> Option<CircuitId> {
+        let current = self.current()?;
+        (current.stage == Stage::Active).then_some(current.id)
     }
 
     fn current(&self) -> Option<&Connection> {
@@ -845,14 +861,25 @@ impl Connection {
         {
             return None;
         }
+        let leaving = matches!(
+            self.stage,
+            Stage::Finishing { .. } | Stage::LoggingOut { .. }
+        );
+        if let Message::CoarseLocationUpdate(locations) = message {
+            if !leaving {
+                events.push_back(Event::Locations {
+                    circuit: self.id,
+                    position: self.circuit.position(sequence),
+                    locations,
+                });
+            }
+            return None;
+        }
         let online = matches!(message, Message::OnlineNotification(_));
         if let Message::OnlineNotification(avatars) | Message::OfflineNotification(avatars) =
             message
         {
-            if !matches!(
-                self.stage,
-                Stage::Finishing { .. } | Stage::LoggingOut { .. }
-            ) {
+            if !leaving {
                 events.push_back(Event::Presence {
                     circuit: self.id,
                     position: self.circuit.position(sequence),
@@ -871,12 +898,7 @@ impl Connection {
             false
         };
         events.push_back(Event::Message(message));
-        if greeting
-            && !matches!(
-                self.stage,
-                Stage::Finishing { .. } | Stage::LoggingOut { .. }
-            )
-        {
+        if greeting && !leaving {
             self.send_control(
                 Message::RegionHandshakeReply {
                     agent: self.agent,

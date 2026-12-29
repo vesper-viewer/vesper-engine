@@ -4,6 +4,8 @@
 mod conferences;
 #[cfg(feature = "display-names")]
 mod names;
+#[cfg(feature = "nearby-avatars")]
+mod nearby;
 #[cfg(feature = "display-names")]
 mod opensim;
 

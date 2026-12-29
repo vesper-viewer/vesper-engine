@@ -144,7 +144,10 @@ impl World {
                     *self.seen.unconfirmed.entry(id).or_default() += 1;
                 }
                 Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
-                Event::Message(_) | Event::Presence { .. } | Event::Teleported { .. } => {}
+                Event::Message(_)
+                | Event::Presence { .. }
+                | Event::Locations { .. }
+                | Event::Teleported { .. } => {}
                 Event::Closed(reason) => {
                     self.outcomes.close(Some(reason.clone()));
                     self.seen.closed = Some(reason);

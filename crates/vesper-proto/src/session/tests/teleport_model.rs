@@ -302,7 +302,10 @@ impl World {
                     attempt.ended = Some((now, result));
                 }
                 Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
-                Event::Active | Event::Message(_) | Event::Presence { .. } => {}
+                Event::Active
+                | Event::Message(_)
+                | Event::Presence { .. }
+                | Event::Locations { .. } => {}
                 Event::Closed(reason) => {
                     self.outcomes.close(Some(reason.clone()));
                     self.seen.closed.push(reason);
@@ -599,6 +602,22 @@ impl Model for Limits {
                     };
                     w.viewer.region() == Some(name)
                         && w.viewer.circuit() == w.circuits.get(&w.holder).copied()
+                },
+            ),
+            Property::always(
+                "who is nearby comes from the region that admitted the avatar",
+                |_, w: &World| {
+                    if !w.open() || w.seen.logging_out {
+                        return w.viewer.residence().is_none();
+                    }
+                    let place = match w.result() {
+                        Some(Ok(_)) => Place::New,
+                        _ => Place::Old,
+                    };
+                    match w.viewer.residence() {
+                        Some(circuit) => Some(&circuit) == w.circuits.get(&place),
+                        None => w.attempt_is_open() && w.old.logged_out,
+                    }
                 },
             ),
             Property::always(

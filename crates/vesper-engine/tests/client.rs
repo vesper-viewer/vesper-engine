@@ -9,8 +9,8 @@ use vesper_proto::{AgentData, AvatarProperties, Message};
 
 mod support;
 use support::{
-    AGENT, WAIT, activate, credentials, enter_opensim, grant, logout_reply, receive_reliable,
-    region_password, reply,
+    AGENT, WAIT, activate, credentials, enter_opensim, grant, logout_reply, receive,
+    receive_reliable, region_password, reply,
 };
 
 fn login(client: &Client, cancel: bool) -> UdpSocket {
@@ -284,6 +284,66 @@ fn delivery_time_in_region() {
         "Delivered 400 messages. Typical {typical:?}, 95% within {slow:?}, slowest {slowest:?}"
     );
     assert!(slow <= LIMIT, "95% of messages took up to {slow:?}");
+}
+
+/// Built by hand so that an engine without this message can run the same measurement.
+#[cfg(unix)]
+fn full_region_report(sequence: u32) -> Vec<u8> {
+    const AVATARS: u8 = 100;
+    let mut datagram = vec![0];
+    datagram.extend(sequence.to_be_bytes());
+    datagram.extend([0, 0xff, 6, AVATARS]);
+    for avatar in 0..AVATARS {
+        datagram.extend([avatar, sequence as u8, 6]);
+    }
+    datagram.extend([0, 0, 0xff, 0xff, AVATARS]);
+    datagram.extend(AGENT.agent_id);
+    for avatar in 1..AVATARS {
+        datagram.extend([100 + avatar; 16]);
+    }
+    datagram
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "run it alone, with and without the nearby-avatars feature"]
+fn processor_time_in_a_full_region() {
+    use rustix::time::{ClockId, clock_gettime};
+    const REPORTS: u32 = 2000;
+    let engine_time = || {
+        let [all, this_thread] = [ClockId::ProcessCPUTime, ClockId::ThreadCPUTime]
+            .map(|clock| Duration::try_from(clock_gettime(clock)).unwrap());
+        all.checked_sub(this_thread).unwrap()
+    };
+    let (client, events, region) = enter();
+    let before = engine_time();
+    for number in 0..REPORTS {
+        region.send(&full_region_report(100 + number)).unwrap();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let used = engine_time().checked_sub(before).unwrap();
+    let each = used / REPORTS;
+    let share = each.as_secs_f64() * 2.2 * 100.;
+    println!("{each:?} per report, {share:.4}% of one core at 2.2 reports per second");
+    assert!(share < 1.);
+
+    let last = Message::StartPingCheck {
+        ping_id: 7,
+        oldest_unacked: 0,
+    };
+    reply(&region, 100 + REPORTS, last);
+    while receive(&region).message != (Message::CompletePingCheck { ping_id: 7 }) {}
+    #[cfg(feature = "nearby-avatars")]
+    {
+        let nearby = client.nearby_avatars().unwrap();
+        assert_eq!(nearby.others.len(), 99);
+        let row = (99 + REPORTS) as u8;
+        assert!(nearby.others.iter().all(|other| other.position.y == row));
+        assert_eq!(events.try_iter().count(), 99);
+    }
+    #[cfg(not(feature = "nearby-avatars"))]
+    assert_eq!(events.try_iter().count(), 0);
+    drop(client);
 }
 
 fn properties(avatar: Uuid, about: &str, born_on: &str) -> AvatarProperties {

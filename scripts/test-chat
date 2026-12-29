@@ -198,6 +198,14 @@ def teleport(region, probe, password, ids):
         check_removal(region, name, id, start)
 
 
+def nearby(region, probe, password, ids):
+    start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
+    name = "client::nearby::tests::opensim::come_and_go_in_region"
+    run_probe(region, probe, name, password)
+    for name, id in ids.items():
+        check_removal(region, name, id, start)
+
+
 def run_probe(region, probe, name, password, env=(), timeout=80):
     subprocess.run(["docker", "cp", probe, region + ":/tmp/client-test"], check=True)
     subprocess.run(
@@ -273,6 +281,8 @@ def test(region, binary, probe, unit_probe, program):
         )
     if "--teleport" in sys.argv:
         return teleport(region, unit_probe, password, pair)
+    if "--nearby" in sys.argv:
+        return nearby(region, unit_probe, password, pair)
     if "--events" in sys.argv:
         seconds = int(sys.argv[sys.argv.index("--events") + 1])
         deaf = "--deaf" in sys.argv
@@ -332,6 +342,7 @@ def test(region, binary, probe, unit_probe, program):
     run_probe(region, unit_probe, name, password)
     run_probe(region, unit_probe, "client::crash_tests::crash_in_region", password)
     hold_events(region, unit_probe, password, pair, 0)
+    nearby(region, unit_probe, password, pair)
 
 
 def executable(*args):
@@ -350,7 +361,7 @@ def main():
             COMPOSE.extend(["-f", f"tools/opensim/compose.{overlay}.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
-    features = "unattended-login,region-events,display-names"
+    features = "unattended-login,region-events,display-names,nearby-avatars"
     engine = ["-p", "vesper-engine", "--features", features]
     unit_probe = executable("test", "--no-run", *engine, "--lib")
     program = executable("build", *engine, "--example", "unattended")

@@ -183,6 +183,8 @@ impl State {
             simulator,
             listener: Some(listener),
             services: Some(services),
+            #[cfg(feature = "nearby-avatars")]
+            crowd: crate::nearby::Crowd::new(Uuid::from_bytes(link.agent.agent_id)),
         });
         Some(())
     }
