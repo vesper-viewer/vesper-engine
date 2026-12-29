@@ -226,13 +226,14 @@ fn the_map_can_say_that_a_region_is_offline_or_unknown() {
     };
 
     let mut trip = Trip::active();
-    let (_, request) = search(&mut trip);
+    let (waiting, request) = search(&mut trip);
     trip.old_says(map_reply(map(254, "Mesa")));
     assert_eq!(trip.events(), [failed(request, TeleportFailure::Offline)]);
     trip.now += SECOND * 2;
     trip.viewer.tick(trip.now);
     let search_again = |(_, m): &(_, Message)| matches!(m, Message::MapNameRequest { .. });
     assert!(!trip.lose().iter().any(search_again));
+    assert_eq!(trip.wait_for(1), [Event::Unconfirmed(waiting)]);
 
     let mut trip = Trip::active();
     let (waiting, request) = search(&mut trip);
