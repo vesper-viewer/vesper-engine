@@ -9,9 +9,9 @@ use std::{collections::BTreeMap, sync::mpsc::Sender};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Friend {
     pub id: Uuid,
-    /// Account-name fallback for local clients. Absent with the iOS login API.
+    /// Account-name fallback for local clients. Absent on Second Life.
     pub account_name: Option<String>,
-    /// With the iOS login API, show the full display name or a placeholder.
+    /// On Second Life, show the full display name or a placeholder.
     /// Keep the ID out of the label.
     pub display_name: Option<String>,
     /// True only while the region reports the friend online.
@@ -214,7 +214,10 @@ fn agni_origin(url: &str) -> Option<&str> {
     Some(origin)
 }
 
-#[cfg(all(feature = "ios-login", unix))]
+#[cfg(any(
+    all(feature = "unattended-login", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 impl Inbox {
     pub fn use_agni_directory(&mut self) {
         self.display_only = true;

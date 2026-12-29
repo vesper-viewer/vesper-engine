@@ -3,13 +3,13 @@ use super::{Client, Credentials, Event, LoginError, Uuid};
 use std::{net::UdpSocket, sync::mpsc::Receiver, time::Duration};
 use vesper_proto::{AgentData, Message, Packet, RegionHandshake};
 
-pub(super) const WAIT: Duration = Duration::from_secs(5);
-pub(super) const AGENT: AgentData = AgentData {
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
+pub(crate) const AGENT: AgentData = AgentData {
     agent_id: [0x11; 16],
     session_id: [0x22; 16],
 };
 
-pub(super) fn credentials() -> Credentials {
+pub(crate) fn credentials() -> Credentials {
     Credentials {
         first_name: "A&B".into(),
         last_name: "Resident".into(),
@@ -17,13 +17,13 @@ pub(super) fn credentials() -> Credentials {
     }
 }
 
-pub(super) fn region_password() -> String {
+pub(crate) fn region_password() -> String {
     let mut password = String::new();
     std::io::stdin().read_line(&mut password).unwrap();
     password.trim_end().into()
 }
 
-pub(super) fn enter_opensim(
+pub(crate) fn enter_opensim(
     name: &str,
     password: &str,
 ) -> Result<(Client, Receiver<Event>, Uuid), LoginError> {
@@ -45,7 +45,7 @@ pub(super) fn enter_opensim(
     }
 }
 
-pub(super) fn grant(address: &str, port: u16) -> String {
+pub(crate) fn grant(address: &str, port: u16) -> String {
     format!(
         r#"<methodResponse><params><param><value><struct>
           <member><name>login</name><value>true</value></member>
@@ -60,7 +60,7 @@ pub(super) fn grant(address: &str, port: u16) -> String {
     )
 }
 
-pub(super) fn receive_reliable(region: &UdpSocket) -> Packet {
+pub(crate) fn receive_reliable(region: &UdpSocket) -> Packet {
     let mut bytes = [0; 4096];
     loop {
         let (n, peer) = region.recv_from(&mut bytes).unwrap();
@@ -72,13 +72,13 @@ pub(super) fn receive_reliable(region: &UdpSocket) -> Packet {
     }
 }
 
-pub(super) fn reply(region: &UdpSocket, sequence: u32, message: Message) {
+pub(crate) fn reply(region: &UdpSocket, sequence: u32, message: Message) {
     region
         .send(&Packet::new(sequence, message).encode().unwrap())
         .unwrap();
 }
 
-pub(super) fn logout_reply(region: &UdpSocket) {
+pub(crate) fn logout_reply(region: &UdpSocket) {
     reply(
         region,
         10,
@@ -89,7 +89,7 @@ pub(super) fn logout_reply(region: &UdpSocket) {
     );
 }
 
-pub(super) fn activate(region: UdpSocket, events: &Receiver<Event>) -> UdpSocket {
+pub(crate) fn activate(region: UdpSocket, events: &Receiver<Event>) -> UdpSocket {
     let open = receive_reliable(&region);
     reply(&region, 1, Message::PacketAck(vec![open.sequence]));
     let movement = receive_reliable(&region);

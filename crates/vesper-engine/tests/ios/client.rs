@@ -166,7 +166,7 @@ fn region(client: &Client, cancel: bool) -> UdpSocket {
                     false,
                 )?;
                 result.new_trust = Some("fixture".into());
-                Ok(result)
+                Ok::<_, LoginError>(result)
             },
         )
         .unwrap();

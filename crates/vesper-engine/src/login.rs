@@ -8,6 +8,8 @@ use vesper_proto::{AgentData, CloseReason, SessionPass};
 pub const VIEWER_CHANNEL: &str = "Vesper Offline Test";
 pub const VIEWER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".1");
 
+pub(crate) const BUDDY_LIST: &str = "<member><name>options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>";
+
 /// Used for one login attempt, including its challenge. Never passed to the session.
 pub struct Credentials {
     pub first_name: String,
@@ -71,23 +73,10 @@ pub(crate) fn request(
     credentials: &Credentials,
     prompt: impl FnOnce() -> Result<String, LoginError>,
 ) -> Result<Grant, LoginError> {
-    let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
-    let address = host
-        .trim_end_matches('/')
-        .parse::<SocketAddrV4>()
-        .ok()
-        .filter(|address| address.ip().is_loopback())
-        .ok_or(LoginError::LocalOnly)?;
-    let endpoint = format!("{scheme}://{address}/");
+    let (scheme, endpoint) = local_endpoint(url)?;
     let agent = agent(scheme)?;
     let mut grant = authenticate(scheme, prompt, |token| {
-        let body = request_body(
-            credentials,
-            token,
-            "",
-            VIEWER_CHANNEL,
-            "<member><name>options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>",
-        );
+        let body = request_body(credentials, token, "", VIEWER_CHANNEL, BUDDY_LIST);
         post(&agent, &endpoint, body)
     })?;
     if !grant.simulator.ip().is_loopback() {
@@ -95,6 +84,17 @@ pub(crate) fn request(
     }
     grant.inbox.origin = Some(format!("{scheme}://{}", grant.simulator));
     Ok(grant)
+}
+
+pub(crate) fn local_endpoint(url: &str) -> Result<(&str, String), LoginError> {
+    let (scheme, host) = url.split_once("://").ok_or(LoginError::LocalOnly)?;
+    let address = host
+        .trim_end_matches('/')
+        .parse::<SocketAddrV4>()
+        .ok()
+        .filter(|address| address.ip().is_loopback())
+        .ok_or(LoginError::LocalOnly)?;
+    Ok((scheme, format!("{scheme}://{address}/")))
 }
 
 /// Rehearse one login on a disposable HTTPS server at 127.0.0.1 using
@@ -204,6 +204,14 @@ pub(crate) fn submit(
     request: String,
     request_trust: bool,
 ) -> Result<Grant, LoginError> {
+    parse_response(&exchange(agent, endpoint, request)?, request_trust)
+}
+
+pub(crate) fn exchange(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    request: String,
+) -> Result<String, LoginError> {
     let mut response = agent
         .post(endpoint)
         .content_type("text/xml")
@@ -212,11 +220,10 @@ pub(crate) fn submit(
     if response.status() != 200 {
         return Err(LoginError::Request("unexpected HTTP status".into()));
     }
-    let body = response
+    response
         .body_mut()
         .read_to_string()
-        .map_err(|_| LoginError::Request("could not read the response".into()))?;
-    parse_response(&body, request_trust)
+        .map_err(|_| LoginError::Request("could not read the response".into()))
 }
 
 pub(crate) fn authenticate(
@@ -255,25 +262,32 @@ pub(crate) fn request_body(
     extra: &str,
 ) -> String {
     let password = format!("$1${:x}", md5::compute(&credentials.password));
-    let members: String = [
-        ("first", credentials.first_name.as_str()),
-        ("last", &credentials.last_name),
-        ("passwd", &password),
-        ("start", "last"),
-        ("channel", channel),
-        ("version", VIEWER_VERSION),
-        ("token", token),
-        ("mfa_hash", remembered),
-    ]
-    .into_iter()
-    .map(|(name, value)| {
-        let value = value
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        format!("<member><name>{name}</name><value><string>{value}</string></value></member>")
-    })
-    .collect();
+    method_call(
+        [
+            ("first", credentials.first_name.as_str()),
+            ("last", &credentials.last_name),
+            ("passwd", &password),
+            ("start", "last"),
+            ("channel", channel),
+            ("version", VIEWER_VERSION),
+            ("token", token),
+            ("mfa_hash", remembered),
+        ],
+        extra,
+    )
+}
+
+pub(crate) fn method_call(members: [(&str, &str); 8], extra: &str) -> String {
+    let members: String = members
+        .into_iter()
+        .map(|(name, value)| {
+            let value = value
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            format!("<member><name>{name}</name><value><string>{value}</string></value></member>")
+        })
+        .collect();
     format!(
         "<?xml version=\"1.0\"?><methodCall><methodName>login_to_simulator</methodName>\
          <params><param><value><struct>{members}{extra}</struct></value></param></params></methodCall>"
@@ -288,6 +302,15 @@ fn linux_fixture() -> String {
         64,
         [0x02, 0, 0, 0, 0, 1],
         "57f0033c-a110-48cd-813c-9bd6916f7551",
+    ) + &consent(false, false)
+}
+
+pub(crate) fn consent(terms: bool, notice: bool) -> String {
+    format!(
+        "<member><name>agree_to_tos</name><value><int>{}</int></value></member>\
+         <member><name>read_critical</name><value><int>{}</int></value></member>",
+        u8::from(terms),
+        u8::from(notice)
     )
 }
 
@@ -307,19 +330,70 @@ pub(crate) fn linux_fields(
          <member><name>address_size</name><value><int>{bits}</int></value></member>\
          <member><name>mac</name><value><string>{mac:x}</string></value></member>\
          <member><name>id0</name><value><string>{id0:x}</string></value></member>\
-         <member><name>host_id</name><value><string></string></value></member>\
-         <member><name>agree_to_tos</name><value><int>0</int></value></member>\
-         <member><name>read_critical</name><value><int>0</int></value></member>"
+         <member><name>host_id</name><value><string></string></value></member>"
     )
 }
 
+#[cfg_attr(
+    not(all(feature = "unattended-login", target_os = "linux")),
+    expect(dead_code)
+)]
+pub(crate) struct Denial {
+    pub reason: String,
+    pub message_id: String,
+    pub message: String,
+}
+
+pub(crate) enum Failure {
+    Denied(Denial),
+    Login(LoginError),
+}
+
+impl From<LoginError> for Failure {
+    fn from(error: LoginError) -> Self {
+        Self::Login(error)
+    }
+}
+
+impl From<Failure> for LoginError {
+    fn from(failure: Failure) -> Self {
+        let (reason, message) = match failure {
+            Failure::Login(error) => return error,
+            Failure::Denied(denial) => match denial.reason.as_str() {
+                "mfa_challenge" => return Self::MfaRequired,
+                "key" => (
+                    "key",
+                    "check the account name, password and verification code",
+                ),
+                "tos" => (
+                    "tos",
+                    "review the terms in an official viewer before trying again",
+                ),
+                "critical" => (
+                    "critical",
+                    "review the required notice in an official viewer before trying again",
+                ),
+                _ => ("rejected", "the server declined this login"),
+            },
+        };
+        Self::Rejected {
+            reason: reason.into(),
+            message: message.into(),
+        }
+    }
+}
+
 pub(crate) fn parse_response(body: &str, request_trust: bool) -> Result<Grant, LoginError> {
+    read_response(body, request_trust).map_err(Into::into)
+}
+
+pub(crate) fn read_response(body: &str, request_trust: bool) -> Result<Grant, Failure> {
     let document =
         roxmltree::Document::parse(body).map_err(|_| LoginError::InvalidResponse("not XML"))?;
     let mut result = document.root_element();
     for name in ["methodResponse", "params", "param", "value", "struct"] {
         if !result.has_tag_name(name) || result.next_sibling_element().is_some() {
-            return Err(LoginError::InvalidResponse("unexpected login envelope"));
+            return Err(LoginError::InvalidResponse("unexpected login envelope").into());
         }
         if name != "struct" {
             result = result
@@ -330,7 +404,7 @@ pub(crate) fn parse_response(body: &str, request_trust: bool) -> Result<Grant, L
     let mut members = HashMap::new();
     for member in result.children().filter(|n| n.is_element()) {
         if !member.has_tag_name("member") {
-            return Err(LoginError::InvalidResponse("expected a struct member"));
+            return Err(LoginError::InvalidResponse("expected a struct member").into());
         }
         let child = |name: &'static str| {
             let mut children = member.children().filter(|node| node.has_tag_name(name));
@@ -345,11 +419,11 @@ pub(crate) fn parse_response(body: &str, request_trust: bool) -> Result<Grant, L
             .ok_or(LoginError::InvalidResponse("empty name"))?;
         let value = child("value")?;
         if members.insert(name, value).is_some() {
-            return Err(LoginError::InvalidResponse("duplicate member"));
+            return Err(LoginError::InvalidResponse("duplicate member").into());
         }
     }
     if members.contains_key("next_url") || members.contains_key("next_method") {
-        return Err(LoginError::InvalidResponse("login handoff blocked"));
+        return Err(LoginError::InvalidResponse("login handoff blocked").into());
     }
     let text = |name: &'static str| {
         let value = members.get(name).ok_or(LoginError::InvalidResponse(name))?;
@@ -361,30 +435,17 @@ pub(crate) fn parse_response(body: &str, request_trust: bool) -> Result<Grant, L
     };
     match text("login")? {
         "true" => {}
-        "false" if text("reason")? == "mfa_challenge" => return Err(LoginError::MfaRequired),
         "false" => {
-            let (reason, message) = match text("reason")? {
-                "key" => (
-                    "key",
-                    "check the account name, password and verification code",
-                ),
-                "tos" => (
-                    "tos",
-                    "review the terms in an official viewer before trying again",
-                ),
-                "critical" => (
-                    "critical",
-                    "review the required notice in an official viewer before trying again",
-                ),
-                _ => ("rejected", "the server declined this login"),
-            };
-            return Err(LoginError::Rejected {
-                reason: reason.into(),
-                message: message.into(),
-            });
+            return Err(Failure::Denied(Denial {
+                reason: text("reason")?.to_owned(),
+                message_id: text("message_id").unwrap_or_default().to_owned(),
+                message: text("message").unwrap_or_default().to_owned(),
+            }));
         }
-        "indeterminate" => return Err(LoginError::InvalidResponse("login handoff blocked")),
-        _ => return Err(LoginError::InvalidResponse("unsupported login result")),
+        "indeterminate" => {
+            return Err(LoginError::InvalidResponse("login handoff blocked").into());
+        }
+        _ => return Err(LoginError::InvalidResponse("unsupported login result").into()),
     }
     let id = |name| {
         Uuid::parse_str(text(name)?)

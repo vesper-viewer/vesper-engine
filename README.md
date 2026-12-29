@@ -4,7 +4,7 @@ Vesper Engine is the Rust core for [Vesper Viewer](https://github.com/vesper-vie
 
 ## Status
 
-Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. The local client also reads friends, presence, display names and stored IMs. These features and chat remain unverified on Second Life. The engine keeps no message history on disk and does not support group chat.
+Two clients can sign in to a local OpenSimulator region, exchange nearby chat and instant messages, show typing, look up a nearby avatar’s profile and log out. The default client accepts IPv4 loopback addresses only. Use disposable test accounts. Login supports HTTPS with a trusted certificate. Plain HTTP is available for local OpenSimulator tests and cannot answer verification challenges. A separate Linux client completed one supervised Second Life sign-in with a verification code and confirmed immediate logout. The project owner has confirmed that the iPhone app signs in and chats on Second Life. Chat with the Linux terminal client is untested there, and so is [unattended sign-in](#unattended-linux-sign-in). The local client also reads friends, presence, display names and stored IMs, which have no recorded check on Second Life. The engine keeps no message history on disk and does not support group chat.
 
 - `vesper-proto` encodes and decodes UDP packets. Its `Session` handles region entry, acknowledgements, retransmission, duplicate packets and logout without network I/O.
 - `vesper-engine` runs login and the UDP connection. It delivers events in arrival order. Only explicit picture requests for friends or direct conversations fetch images.
@@ -38,7 +38,7 @@ The local channel is `Vesper Offline Test`. Run `vesper --version` to see the ch
 
 ## iPhone sign-in
 
-The optional [`ios-login` feature](.agents/skills/verify-engine/features/ios-login.md) adds `Client::log_in_ios` for a physical iPhone. It connects to Second Life using system certificate verification. The app supplies an app-specific digest of the current vendor identifier and handles at most one verification challenge. Use `log_in_ios_with_trust` for optional remembered verification. The app owns consent and device-only storage. After region entry, use the same chat, inbox and logout API as the local client. The offline checks do not establish live iOS compatibility.
+The optional [`ios-login` feature](.agents/skills/verify-engine/features/ios-login.md) adds `Client::log_in_ios` for a physical iPhone. It connects to Second Life using system certificate verification. The app supplies an app-specific digest of the current vendor identifier and handles at most one verification challenge. Use `log_in_ios_with_trust` for optional remembered verification. The app owns consent and device-only storage. After region entry, use the same chat, inbox and logout API as the local client. The project owner has confirmed live sign-in and chat on an iPhone. The offline checks cover only the exchange with synthetic servers.
 
 ## Private Linux sign-in check
 
@@ -48,7 +48,41 @@ Before it reads device identifiers or asks for credentials, the client shows the
 
 ## Private Linux chat check
 
-The optional [private chat candidate](.agents/skills/verify-engine/features/supervised-chat.md) requires a separate `supervised-chat` build. It fixes one peer, previews each public or direct message and sends it once on explicit confirmation. Build it only for private evaluation. A human session requires separate approval. Live chat remains unverified.
+The optional [private chat candidate](.agents/skills/verify-engine/features/supervised-chat.md) requires a separate `supervised-chat` build. It fixes one peer, previews each public or direct message and sends it once on explicit confirmation. Build it only for private evaluation. A human session requires separate approval. Chat with this Linux client is untested on Second Life.
+
+## Unattended Linux sign-in
+
+The optional [`unattended-login` feature](.agents/skills/verify-engine/features/unattended.md) adds `Client::log_in_unattended` for a Linux program that runs an avatar with nobody at the keyboard. It has not been tried on Second Life.
+
+**Who accepts terms.** In the iPhone app and the Linux terminal clients, a person reviews new Second Life terms and required notices, and the engine never accepts them. A program that calls `log_in_unattended` chooses otherwise. The engine then accepts both on the account owner's behalf, only when the login server asks, and reports what it accepted. The owner is responsible for reading them.
+
+1. Make a hash once with `PasswordHash::of(password)`. Store the text from `to_stored()` as a secret, because it is enough to sign in. It is `$1$` and the 32 lowercase hexadecimal digits of the password's MD5. Read it back with `PasswordHash::from_stored`. The hash covers the whole text you pass, so shorten the password first if the account needs that.
+2. Fill in `Login` with the avatar's names, the hash and your program's version as four numbers. The channel is always `Vesper Linux Bot`.
+3. Call `log_in_unattended` off the UI thread with `Destination::SecondLife`, or with `Destination::Local(url)` for a test server on IPv4 loopback. It can take three minutes, because it makes up to three requests.
+4. Record `accepted` from the result. `SignedIn` and `Refused` both have it, because a login can fail after it accepted new terms.
+5. After `SignedIn`, continue as with any login. Read events until `Closed`. Each send goes out once.
+
+| `Refused.reason` | What to do |
+| --- | --- |
+| `StillOnline` | Wait, then retry. The grid still counts the avatar as online. |
+| `Unavailable` | Retry later. The grid or region is not taking this login. |
+| `Unreachable` | Retry later. The login server gave no usable HTTP answer, its certificate failed or the region did not connect. The avatar may be online. |
+| `InvalidResponse` | Wait before retrying, because the avatar may be online. Report it if it repeats. |
+| `WrongPassword` | Stop. The name or password is wrong. |
+| `PasswordReset` | Stop until the owner sets a new password. |
+| `AccountBlocked` | Stop. The account or computer is suspended or barred. |
+| `ProgramBlocked` | Stop. The grid does not admit this program or version. |
+| `CodeRequired` | Stop. The account uses verification codes. |
+| `AcceptanceIgnored` | Stop. The server asked again for terms or a notice that the login had accepted. |
+| `Unrecognized` | Stop and report the code, if there is one. |
+| `ClientFailed` | Create a new `Client`, then retry. |
+| `Busy`, `Cancelled` | This client is already in use, or your program called `log_out`. |
+| `Socket` | Retry later. The system could not open a UDP socket. |
+| `CustomTls`, `ComputerUnidentified`, `LocalOnly` | Fix the setup. Nothing was sent. |
+
+A live login sends hashed network and disk identifiers, as the Linux terminal clients do. The program must be able to read `/proc/net/route`, `/proc/sys/kernel/osrelease`, `/sys/class/net` and `/dev/disk/by-uuid` and to run `/usr/bin/getconf`. It stops if the environment replaces the TLS certificates or settings.
+
+The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there. A program that enables this feature cannot set a different `max_level` feature of `log`, such as `max_level_info`. Limit its output when it runs.
 
 ## Use the engine
 
@@ -65,7 +99,7 @@ A nearby `Event::Message` also has `heard`, which is `None` for an IM. `heard.vo
 After each `Event::Active`, call `start_inbox()` to load friends and request stored IMs. Repeated calls have no effect during that login. The terminal client does this automatically.
 
 - Replace the roster on `Event::Friends`. An empty vector means no friends. `None` means no list was available. Apply each `Event::FriendChanged` by `Friend.id`, the same UUID used in `Conversation::Im`. Clear the roster on `Closed`. Membership is a login snapshot.
-- On iOS show the full `display_name` or a neutral placeholder if unavailable. The ordinary local CLI can fall back to `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
+- On Second Life show the full `display_name` or a neutral placeholder if unavailable. The ordinary local CLI can fall back to `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
 - Route `Event::OfflineMessage` by `from.id`, preserving the speaker kind, text and Unix timestamp (zero means unknown). Do not collapse identical lines. `OfflineRequestUnconfirmed` means the request lacked an acknowledgement. The protocol has no end-of-inbox marker.
 
 After starting the inbox, call `request_friend_picture(avatar)` for a visible roster entry. For a visible direct conversation, verify the peer against the current account’s one-to-one avatar conversations and call `request_im_picture(peer)`. This includes restored history. The engine has no conversation history and trusts the caller to select the peer. Exclude groups, objects, system messages and arbitrary IDs.

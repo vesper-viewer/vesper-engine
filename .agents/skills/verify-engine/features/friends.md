@@ -27,7 +27,7 @@ Run the [ordinary chat check](chat.md) and then `scripts/test-chat --friends`. E
 2. Ben signs in, leaves and returns. Check Ada's online and offline events. Two identical IMs sent while Ben is away each produce a system storage notice. Neither notice changes the roster.
 3. Ben receives both stored messages from Ada with nonzero timestamps. Sign in again and check for an empty retrieval and no replay. Verify all four sessions went offline and Compose removed its resources.
 
-This checks the local protocol and an ephemeral backing store. It does not establish durable grid storage, live name behavior or Second Life delivery. Those require separately authorized supervised accounts.
+This checks the local protocol and an ephemeral backing store. It does not establish durable grid storage, live name behavior or delivery of stored IMs on Second Life.
 
 ## Visible friend pictures
 

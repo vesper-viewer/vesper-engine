@@ -9,8 +9,14 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 mod client;
 mod clock;
+#[cfg(all(
+    any(feature = "supervised-login", feature = "unattended-login"),
+    target_os = "linux"
+))]
+mod device;
 #[cfg(any(
     all(feature = "supervised-login", target_os = "linux"),
+    all(feature = "unattended-login", target_os = "linux"),
     all(feature = "ios-login", unix)
 ))]
 mod grid;
@@ -35,6 +41,8 @@ mod logout;
 
 #[cfg(all(feature = "supervised-login", target_os = "linux"))]
 pub mod supervised;
+#[cfg(all(feature = "unattended-login", target_os = "linux"))]
+pub mod unattended;
 
 pub use client::{
     Client, Conversation, Event, Heard, Person, PictureError, Profile, ProfileError, SendError,

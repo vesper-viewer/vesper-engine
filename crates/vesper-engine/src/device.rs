@@ -5,13 +5,25 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(super) trait Source {
+pub(crate) fn custom_tls() -> bool {
+    [
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "OPENSSL_CONF",
+        "OPENSSL_MODULES",
+        "SSLKEYLOGFILE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+}
+
+pub(crate) trait Source {
     fn text(&self, path: &str) -> io::Result<String>;
     fn disks(&self) -> io::Result<Vec<String>>;
     fn libc(&self) -> io::Result<String>;
 }
 
-pub(super) struct Linux;
+pub(crate) struct Linux;
 
 impl Source for Linux {
     fn text(&self, path: &str) -> io::Result<String> {
@@ -75,7 +87,7 @@ fn version(value: &str, include_patch: bool) -> Option<String> {
     Some(format!("{major}.{minor}.{patch}"))
 }
 
-pub(super) fn fields(source: &impl Source) -> Option<String> {
+pub(crate) fn fields(source: &impl Source) -> Option<String> {
     let routes = source.text("/proc/net/route").ok()?;
     let name = interface(&routes)?;
     let raw = source

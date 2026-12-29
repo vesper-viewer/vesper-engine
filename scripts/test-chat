@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Exercise the terminal clients inside one disposable OpenSimulator region."""
 
+import hashlib
 import json
 import re
 import secrets
@@ -200,7 +201,39 @@ def run_probe(region, probe, name, password):
     )
 
 
-def test(region, binary, probe, unit_probe):
+def unattended(region, program, password, client):
+    subprocess.run(["docker", "cp", program, region + ":/tmp/unattended"], check=True)
+
+    def attempt(password):
+        digest = hashlib.md5(password.encode()).hexdigest()
+        store = ["docker", "exec", "-i", region, "sh", "-c", "cat > /tmp/hash"]
+        subprocess.run(store, input=f"$1${digest}\n", text=True, check=True)
+        result = subprocess.run(
+            ["docker", "exec", region, "/tmp/unattended"]
+            + [LOGIN, client.name, "Resident", "/tmp/hash"],
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            timeout=40,
+        )
+        print(result.stdout, end="", flush=True)
+        return result
+
+    start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
+    result = attempt(password)
+    assert result.returncode == 0
+    assert f"Signed in as {client.name} Resident" in result.stdout
+    assert "In Welcome Area" in result.stdout
+    client.check_removal(region, start)
+    assert "Refused: WrongPassword" in attempt("wrong").stdout
+    online = Client(region, client.name, password)
+    online.enter()
+    assert "Refused: StillOnline" in attempt(password).stdout
+    online.process.wait(timeout=20)
+    assert attempt(password).returncode == 0
+
+
+def test(region, binary, probe, unit_probe, program):
     subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
     password = secrets.token_hex(16)
     names = ("Ada", "Ben")
@@ -209,6 +242,10 @@ def test(region, binary, probe, unit_probe):
         return friends(region, password, *ids[:2])
     if "--delivery" in sys.argv:
         return run_probe(region, probe, "delivery_time_in_region", password)
+    if "--sign-in" in sys.argv:
+        return run_probe(
+            region, unit_probe, "unattended::tests::sign_in_time_in_region", password
+        )
     a = Client(region, names[0], password)
     a.enter()
     b = Client(region, names[1], password)
@@ -253,6 +290,7 @@ def test(region, binary, probe, unit_probe):
     assert again.id == cal.id
     print("The cancelled account signed back in on its first attempt")
     again.quit(region)
+    unattended(region, program, password, again)
     start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
     run_probe(
         region, unit_probe, "client::loudness_tests::loudness_in_region", password
@@ -276,13 +314,15 @@ def main():
         COMPOSE.extend(["-f", "tools/opensim/compose.friends.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
-    unit_probe = executable("test", "--no-run", "-p", "vesper-engine", "--lib")
+    engine = ["-p", "vesper-engine", "--features", "unattended-login"]
+    unit_probe = executable("test", "--no-run", *engine, "--lib")
+    program = executable("build", *engine, "--example", "unattended")
     try:
         subprocess.run(
             COMPOSE + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],
             check=True,
         )
-        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe, unit_probe)
+        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe, unit_probe, program)
     finally:
         subprocess.run(COMPOSE + ["down", "--volumes", "--rmi", "local"], check=True)
 

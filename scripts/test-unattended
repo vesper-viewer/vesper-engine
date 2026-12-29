@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Run the unattended sign-in example against disposable HTTPS and UDP peers, with no terminal."""
+
+import hashlib
+import os
+import re
+import runpy
+import secrets
+import select
+import socket
+import ssl
+import subprocess
+import tempfile
+import xmlrpc.client
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+rehearsal = runpy.run_path("scripts/test-chat-rehearsal")
+login = rehearsal["login"]
+chat = rehearsal["chat"]
+HOST = login["HOST"]
+WAIT = login["WAIT"]
+SESSION = "22222222-2222-2222-2222-222222222222"
+
+
+def exchange(server, tls, response):
+    raw, _ = server.accept()
+    raw.settimeout(WAIT)
+    with raw, tls.wrap_socket(raw, server_side=True) as conn:
+        with conn.makefile("rb") as stream:
+            assert stream.readline().startswith(b"POST / HTTP/")
+            headers = {}
+            while line := stream.readline().strip():
+                key, value = line.split(b":", 1)
+                headers[key.lower()] = value.strip()
+            body = stream.read(int(headers[b"content-length"]))
+        (fields,), method = xmlrpc.client.loads(body)
+        assert method == "login_to_simulator"
+        answer = xmlrpc.client.dumps((response,), methodresponse=True).encode()
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
+            % len(answer)
+            + answer
+        )
+        return fields
+
+
+def refusal(reason, message=""):
+    return dict(login="false", reason=reason, message=message)
+
+
+def check(program, root, tls, case):
+    name, demands, last, expected = case
+    password = secrets.token_hex(8)
+    digest = hashlib.md5(password.encode()).hexdigest()
+    seed = secrets.token_hex(12)
+    with (
+        tempfile.NamedTemporaryFile("w") as stored,
+        socket.create_server((HOST, 0)) as server,
+        socket.socket(type=socket.SOCK_DGRAM) as udp,
+    ):
+        stored.write(f"$1${digest}\n")
+        stored.flush()
+        server.settimeout(WAIT)
+        udp.bind((HOST, 0))
+        udp.settimeout(WAIT)
+        url = f"https://{HOST}:{server.getsockname()[1]}/"
+        env = dict(os.environ, SSL_CERT_FILE=str(root))
+        env.pop("SSL_CERT_DIR", None)
+        # A new session has no controlling terminal.
+        process = subprocess.Popen(
+            [program, url, "Ada", "Resident", stored.name],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            if last is None:
+                try:
+                    exchange(server, tls, {})
+                    raise AssertionError("sent a login to an untrusted server")
+                except ssl.SSLError:
+                    pass
+            else:
+                if last == "grant":
+                    last = login["answer"]("success", udp, seed, "")
+                    last["seed_capability"] = f"https://{HOST}/{seed}"
+                consent = {"agree_to_tos": 0, "read_critical": 0}
+                for response in [refusal(d, digest) for d in demands] + [last]:
+                    sent = exchange(server, tls, response)
+                    assert {key: sent[key] for key in consent} == consent
+                    assert sent["channel"] == "Vesper Linux Bot"
+                    assert sent["version"] == "0.1.0.1"
+                    assert sent["extended_errors"] == 1
+                    numbers = [*consent, "extended_errors"]
+                    assert {type(sent[key]) for key in numbers} == {int}
+                    assert sent["passwd"] == "$1$" + digest
+                    if response["login"] == "false":
+                        flag = {"tos": "agree_to_tos", "critical": "read_critical"}
+                        if response["reason"] in flag:
+                            consent[flag[response["reason"]]] = 1
+                if last["login"] == "true":
+                    addr = rehearsal["activate"](udp)
+                    data, _ = rehearsal["packet"](udp)
+                    agent = bytes([0x11]) * 16 + bytes([0x22]) * 16
+                    assert data[6:] == bytes.fromhex("ffff00fc") + agent
+                    udp.sendto(
+                        bytes.fromhex("000000001700ffff00fd") + agent + b"\0", addr
+                    )
+            output = process.communicate(timeout=WAIT)[0].decode()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        for line in expected:
+            assert line in output, (name, line, output[-300:])
+        assert process.returncode == (0 if "Signed in" in output else 1), name
+        # At trace level the HTTP client would dump bytes in hexadecimal.
+        dumps = re.findall(r"TRACE ((?:[0-9a-f-]{4} ){8})", output)
+        dump = bytes.fromhex(re.sub("[ -]", "", "".join(dumps))).decode()
+        for secret in (password, digest, SESSION, seed):
+            assert secret not in output and secret not in dump, name
+        assert "Wrapped TLS" in output or last is None, "the program logged nothing"
+        assert not select.select([server], [], [], 0)[0], name
+    return name
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with Python assertions enabled")
+    program = chat["executable"](
+        "build",
+        "-p",
+        "vesper-engine",
+        "--example",
+        "unattended",
+        "--features",
+        "unattended-login",
+    )
+    both = "Accepted { terms: true, notice: true }"
+    neither = "Accepted { terms: false, notice: false }"
+    signed_in = ["Signed in as Ada Resident", "In Île", "Closed: LoggedOut"]
+    cases = [
+        ("plain", [], "grant", [*signed_in, neither]),
+        ("terms, then a notice", ["tos", "critical"], "grant", [*signed_in, both]),
+        ("a notice, then terms", ["critical", "tos"], "grant", [*signed_in, both]),
+        (
+            "terms, then still online",
+            ["tos"],
+            refusal("presence", "You appear to be already logged in."),
+            ["Refused: StillOnline. Accepted { terms: true, notice: false }"],
+        ),
+        (
+            "wrong password",
+            [],
+            refusal("key", "Could not authenticate your avatar."),
+            ["Refused: WrongPassword. " + neither],
+        ),
+        ("terms twice", ["tos"], refusal("tos"), ["Refused: AcceptanceIgnored. "]),
+        ("a code", [], refusal("mfa_challenge"), ["Refused: CodeRequired. "]),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        root, tls = login["certificate"](Path(tmp), HOST)
+        other, _ = login["certificate"](Path(tmp), "127.0.0.2")
+        with ThreadPoolExecutor() as pool:
+            runs = [pool.submit(check, program, root, tls, case) for case in cases]
+            untrusted = ("untrusted certificate", [], None, ["Refused: Unreachable. "])
+            runs.append(pool.submit(check, program, other, tls, untrusted))
+            for run in runs:
+                print(f"Passed {run.result()}")
+
+
+if __name__ == "__main__":
+    main()
