@@ -25,7 +25,7 @@ The [client tests](../../../../crates/vesper-engine/src/client/names/tests.rs) u
 | The service stays silent | Chat continues. An HTTP request stops after 10 seconds. A name request ends within 60. |
 | Logout, a closed circuit or a crash | `Closed` for each waiting request, before the closing event |
 
-- 46 waiting names, most asked for twice, take three lookups of 1, 40 and 5 different avatars. Nobody is looked up twice.
+- 46 waiting names, most asked for twice, take three lookups of 1, 40 and 5 different avatars. Nobody is looked up twice. After a teleport the new region can be asked while the old one still holds its lookup.
 - A friend and a request for the same avatar share one lookup. A failed request does not end the lookup of friends.
 - An answer that arrives after a new login is dropped. If a logout or a teleport comes between finding the service and asking it, it is not asked.
 - A name is remembered only until the earlier of `display_name_expires` and the HTTP `max-age`, less the `Age` of the answer. It is not remembered if neither is given, the date is unreadable or the answer says `no-store` or `no-cache`. At most 1,000 names of up to 255 bytes are kept, for one session.
