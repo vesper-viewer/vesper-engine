@@ -19,6 +19,7 @@ fn report(listed: &[(Uuid, [u8; 3])]) -> CoarseLocations {
     }
 }
 
+#[cfg(feature = "region-events")]
 impl Crowd {
     /// Moves every absence so far into the past.
     pub fn age(&mut self, time: Duration) {
