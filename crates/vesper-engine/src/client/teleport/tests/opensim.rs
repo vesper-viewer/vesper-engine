@@ -66,19 +66,22 @@ impl Resident {
         let ask = || ask_uncached(&self.client, other.id).ok();
         let mut waiting = ask();
         let mut place = None;
-        let mut names = 0;
+        let mut answered = std::collections::BTreeSet::new();
         let place = self.wait_for(RETRY, |event| {
             match event {
                 Event::Teleported { request, result } if request == asked => place = Some(result),
-                Event::DisplayName { request, result } if Some(request) == waiting => {
+                Event::DisplayName { request, result } => {
+                    assert_eq!(Some(request), waiting, "an answer that nobody waits for");
                     assert!(matches!(result, Ok(DisplayName::NotSet { .. })));
-                    names += 1;
+                    assert!(answered.insert(request));
                     waiting = if place.is_none() { ask() } else { None };
                 }
                 _ => {}
             }
             place.take_if(|_| waiting.is_none())
         });
+        assert!(!answered.is_empty());
+        let names = answered.len();
         println!("{names} names looked up on the way, each answered once");
         place
     }

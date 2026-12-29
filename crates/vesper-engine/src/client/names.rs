@@ -3,7 +3,10 @@
 pub(crate) mod tests;
 
 use super::{Event, Message, SendKind, Shared, State, Uuid, lock};
-use crate::inbox::{self, Directory, Query, Reply, Row, Worker};
+use crate::{
+    clock,
+    inbox::{self, Directory, Query, Reply, Row, Worker},
+};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Weak},
@@ -29,7 +32,11 @@ struct Lookup {
 }
 
 enum Answer {
-    Rows(Directory, Vec<Row>),
+    Rows {
+        directory: Directory,
+        rows: Vec<Row>,
+        asked_at: Duration,
+    },
     Failed(Directory),
     NoService,
 }
@@ -59,8 +66,13 @@ impl Lookup {
         let Some(directory) = opened else {
             return Answer::NoService;
         };
+        let asked_at = clock::now();
         match directory.lookup(&self.batch, &mut fetch) {
-            Some(rows) => Answer::Rows(directory, rows),
+            Some(rows) => Answer::Rows {
+                directory,
+                rows,
+                asked_at,
+            },
             None => Answer::Failed(directory),
         }
     }
@@ -118,7 +130,7 @@ impl State {
         if !names.is_run_by(worker) {
             return;
         }
-        let failed = !matches!(answer, Answer::Rows(..));
+        let failed = !matches!(answer, Answer::Rows { .. });
         if failed && (lookup.during_teleport || teleporting) {
             names.directory = None;
             if teleporting {
@@ -127,7 +139,7 @@ impl State {
             }
             return;
         }
-        let rows = match answer {
+        let (rows, asked_at) = match answer {
             Answer::NoService if lookup.for_friends => return self.no_name_service(),
             Answer::NoService => {
                 names.directory = None;
@@ -135,11 +147,15 @@ impl State {
             }
             Answer::Failed(directory) => {
                 names.directory = lookup.for_friends.then_some(directory);
-                Vec::new()
+                (Vec::new(), Duration::ZERO)
             }
-            Answer::Rows(directory, rows) => {
+            Answer::Rows {
+                directory,
+                rows,
+                asked_at,
+            } => {
                 names.directory = Some(directory);
-                rows
+                (rows, asked_at)
             }
         };
         if let Some(friends) = &mut names.unanswered_friends
@@ -154,7 +170,7 @@ impl State {
                 _ = self.events.send(Event::FriendChanged(friend));
             }
         }
-        self.answer_requests(&lookup.batch, rows);
+        self.answer_requests(&lookup.batch, rows, asked_at);
     }
 
     fn no_name_service(&mut self) {
@@ -184,7 +200,7 @@ impl State {
         None
     }
 
-    fn answer_requests(&self, _: &[Uuid], _: Vec<Row>) {}
+    fn answer_requests(&self, _: &[Uuid], _: Vec<Row>, _: Duration) {}
 
     fn refuse_requests(&self) {}
 }
@@ -319,7 +335,12 @@ mod requests {
             (!batch.is_empty()).then_some((batch, REQUESTED_TIMEOUT))
         }
 
-        pub(super) fn answer_requests(&mut self, batch: &[Uuid], rows: Vec<Row>) {
+        pub(super) fn answer_requests(
+            &mut self,
+            batch: &[Uuid],
+            rows: Vec<Row>,
+            asked_at: Duration,
+        ) {
             let now = clock::now();
             let mut found = BTreeMap::new();
             for row in rows {
@@ -330,7 +351,7 @@ mod requests {
                 } else {
                     DisplayName::Chosen(row.name)
                 };
-                let until = now.saturating_add(row.keep_for.unwrap_or_default());
+                let until = asked_at.saturating_add(row.keep_for.unwrap_or_default());
                 let known = &mut self.inbox.names.known;
                 known.keep(row.id, name.clone(), until, now);
                 found.insert(row.id, name);

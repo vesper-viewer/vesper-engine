@@ -96,9 +96,7 @@ impl Directory {
                 ..row
             };
             if let Some((_, prior)) = rows.iter_mut().find(|(seen, _)| *seen == row.id) {
-                if prior.as_ref().is_some_and(|prior| prior.name != row.name) {
-                    *prior = None;
-                }
+                *prior = prior.take().and_then(|prior| prior.agree(row));
             } else {
                 rows.push((row.id, Some(row)));
             }
@@ -108,6 +106,20 @@ impl Directory {
 }
 
 impl Row {
+    #[cfg(not(feature = "display-names"))]
+    fn agree(self, other: Self) -> Option<Self> {
+        (self.name == other.name).then_some(self)
+    }
+
+    #[cfg(feature = "display-names")]
+    fn agree(self, other: Self) -> Option<Self> {
+        let same = (&self.name, self.is_default) == (&other.name, other.is_default);
+        same.then(|| Self {
+            keep_for: self.keep_for.min(other.keep_for),
+            ..self
+        })
+    }
+
     fn read(node: Node<'_, '_>) -> Option<Self> {
         let id = Uuid::parse_str(field(node, "id")?.text()?).ok()?;
         let name = field(node, "display_name")
@@ -171,15 +183,16 @@ fn time_until(date: &str) -> Option<Duration> {
     let date = date.strip_suffix('Z').unwrap_or(date);
     let date = date.strip_suffix("+00:00").unwrap_or(date);
     let (day, time) = date.split_once('T').unwrap_or((date, "00:00:00"));
-    let time = time.split_once('.').map_or(time, |(whole, _)| whole);
+    let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
     let [year, month, day] = numbers(day, '-')?;
     let [hour, minute, second] = numbers(time, ':')?;
     if !(1970..10_000).contains(&year)
         || !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || !(1..=days_in_month(year, month)).contains(&day)
         || hour > 23
         || minute > 59
         || second > 60
+        || !is_number(fraction)
     {
         return None;
     }
@@ -202,10 +215,21 @@ fn days_since_1970(year: u64, month: u64, day: u64) -> u64 {
 }
 
 #[cfg(feature = "display-names")]
+fn days_in_month(year: u64, month: u64) -> u64 {
+    let next = days_since_1970(year + month / 12, month % 12 + 1, 1);
+    next - days_since_1970(year, month, 1)
+}
+
+#[cfg(feature = "display-names")]
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[cfg(feature = "display-names")]
 fn numbers(text: &str, separator: char) -> Option<[u64; 3]> {
     let parts: Option<Vec<_>> = text
         .split(separator)
-        .map(|part| part.parse().ok())
+        .map(|part| is_number(part).then(|| part.parse().ok())?)
         .collect();
     parts?.try_into().ok()
 }
@@ -256,6 +280,11 @@ mod tests {
             "soon",
             "",
             "2030-13-01",
+            "9999-02-29",
+            "9999-04-31T00:00:00Z",
+            "9999-01-00",
+            "9999-01-01T00:00:00.invalid",
+            "+9999-01-01",
         ] {
             assert_eq!(
                 expires(&date(past), Some(day)),
@@ -265,6 +294,8 @@ mod tests {
         }
         for far in [
             "9999-02-28T00:00:00Z",
+            "9996-02-29T00:00:00Z",
+            "9999-12-31",
             "9999-02-28T00:00:00.142178+00:00Z",
             "9999-02-28T00:00:00+00:00",
         ] {
@@ -273,6 +304,35 @@ mod tests {
                 expires(&date(far), None).unwrap() > day * 365 * 7000,
                 "{far}"
             );
+        }
+    }
+
+    #[test]
+    fn repeated_rows_count_only_if_they_agree_and_then_for_the_shorter_time() {
+        let id = Uuid::from_u128(7);
+        let read = |rows: [(&str, &str); 2]| {
+            let rows = rows.map(|(default, expires)| {
+                format!(
+                    "<map><key>id</key><uuid>{id}</uuid><key>display_name</key>\
+                     <string>Ada</string><key>is_display_name_default</key>\
+                     <boolean>{default}</boolean><key>display_name_expires</key>\
+                     <date>{expires}</date></map>"
+                )
+            });
+            let mut reply = Some(Reply {
+                body: format!(
+                    "<llsd><map><key>agents</key><array>{}</array></map></llsd>",
+                    rows.concat()
+                ),
+                keep_for: None,
+            });
+            let rows = Directory(String::new()).lookup(&[id], &mut |_| reply.take());
+            rows.unwrap().pop().map(|row| row.keep_for)
+        };
+        let [later, past] = ["9999-01-01", "2010-01-01"];
+        assert_eq!(read([("0", later), ("1", later)]), None);
+        for rows in [[("0", later), ("0", past)], [("0", past), ("0", later)]] {
+            assert_eq!(read(rows), Some(Some(Duration::ZERO)));
         }
     }
 
