@@ -48,6 +48,8 @@ The [model](../../verify-session-rules/SKILL.md) explores the same rules in ever
 3. The script takes Mesa offline. The request is `Refused` and chat continues. A region that never existed is `UnknownRegion` and chat continues.
 4. Both log out. The region logs both removals as in the [chat walkthrough](chat.md).
 
+The avatar who moves also asks for the other's [display name](names.md) over and over on the way. Every accepted request must get one answer.
+
 Each move prints the time from asking until she arrives and until her next message reaches the other avatar and is acknowledged. The check fails above 5 seconds. Half a second is typical.
 
 ## Protocol evidence and limits
@@ -60,6 +62,6 @@ Each move prints the time from asking until she arrives and until her next messa
 - The live check proves moves between regions of one server process, both neighboring and distant. Only the scripted regions cover a different web server. Neither covers a different machine.
 - The engine never follows a teleport that it did not ask for. If someone else moves the avatar, it relies on the old region to close the circuit.
 - While the move is under way, the new region's chat and presence updates are already shown.
-- A friend-name lookup or picture transfer that is under way when she arrives finishes with the region she left. A name can be missing afterward.
+- A name lookup that is under way when she arrives is asked again in the new region. A picture transfer finishes with the region she left and can come back empty.
 
 Nothing here has contacted Second Life. How the live service behaves is unverified.

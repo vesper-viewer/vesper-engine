@@ -43,7 +43,7 @@ impl Region {
         Self::admit_with(|url| _ = client.log_in(url, credentials()).unwrap())
     }
 
-    fn admit_with(log_in: impl FnOnce(&str) + Send) -> Self {
+    pub(crate) fn admit_with(log_in: impl FnOnce(&str) + Send) -> Self {
         let (socket, http) = region_sockets();
         let port = socket.local_addr().unwrap().port();
         let login = Server::http("127.0.0.1:0").unwrap();

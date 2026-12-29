@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(feature = "display-names")]
+mod names;
+#[cfg(feature = "display-names")]
 mod opensim;
 
 use super::super::{

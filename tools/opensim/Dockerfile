@@ -44,6 +44,18 @@ RUN --network=none set -eu; \
 FROM friends AS pictures
 COPY --from=picture-build --chown=app:app /opensim/bin/OpenSim.Region.CoreModules.dll /opensim/bin/
 
+# OpenSimulator has no display names and always reports the account name as the default.
+FROM build AS names-build
+RUN --network=none set -eu; \
+    caps=OpenSim/Region/ClientStack/Linden/Caps/BunchOfCaps/BunchOfCaps.cs; \
+    sed -i -e 's/AddElem("display_name", fullname, lsl)/AddElem("display_name", ud.FirstName == "Cal" ? "Calliope 海" : fullname, lsl)/' \
+        -e 's/AddElem("is_display_name_default", true, lsl)/AddElem("is_display_name_default", ud.FirstName != "Cal", lsl)/' "$caps"; \
+    test "$(grep -c 'ud.FirstName [!=]= "Cal"' "$caps")" = 2; \
+    dotnet build --no-restore --configuration Release OpenSim.sln
+
+FROM runtime AS names
+COPY --from=names-build --chown=app:app /opensim/bin/OpenSim.Region.ClientStack.LindenCaps.dll /opensim/bin/
+
 # A neighbor of Welcome Area and a distant region. The map keeps listing Mesa after it goes offline.
 FROM runtime AS travel
 COPY Travel.ini Regions/
