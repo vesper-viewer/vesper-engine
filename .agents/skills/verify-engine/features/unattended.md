@@ -12,7 +12,7 @@ scripts/test-chat
 
 The [tests](../../../../crates/vesper-engine/src/unattended/tests.rs) answer the login in memory or on loopback.
 
-- The first request sends integer zero in both consent flags. A flag changes to one only after the server asks for terms or for the notice, and stays that way. Asking again for the same thing ends the login. A cancellation after the demand accepts nothing.
+- The first request sends integer zero in both consent flags. A flag changes to one only after the server asks for terms or for the notice, and stays that way. Asking again for the same thing ends the login. Canceling before the next request leaves the latest demand unaccepted.
 - Each request to the fixed Second Life address carries the channel `Vesper Linux Bot`, the caller's version and the Linux fields. A local server receives no device fields.
 - Every refusal gets its own reason. An unknown code appears only if it has no digits, because a hash, session ID or seed that the server echoed has digits.
 - A whole session over loopback runs with a logger that records every level. The password, hash, session ID and seed must not appear in the log, the errors or `Debug` output. Remove both `max_level` features of `log` and the assertion in `unattended.rs` in a scratch copy. This test must then fail.

@@ -60,7 +60,7 @@ The optional [`unattended-login` feature](.agents/skills/verify-engine/features/
 2. Fill in `Login` with the avatar's names, the hash and your program's version as four numbers. The channel is always `Vesper Linux Bot`.
 3. Call `log_in_unattended` off the UI thread with `Destination::SecondLife`, or with `Destination::Local(url)` for a test server on IPv4 loopback. It can take three minutes, because it makes up to three requests.
 4. Record `accepted` from the result. `SignedIn` and `Refused` both have it, because a login can fail after it accepted new terms.
-5. Continue as with any login. Read events until `Closed`. Each send goes out once.
+5. After `SignedIn`, continue as with any login. Read events until `Closed`. Each send goes out once.
 
 | `Refused.reason` | What to do |
 | --- | --- |

@@ -235,13 +235,8 @@ impl Route {
     }
 
     fn refusal(&self, denial: &Denial) -> Refusal {
-        match denial.reason.as_str() {
-            "mfa_challenge" => return Refusal::CodeRequired,
-            // OpenSimulator reports region and inventory problems with the password code.
-            "key" if !self.live && !denial.message.starts_with("Could not authenticate") => {
-                return Refusal::Unavailable;
-            }
-            _ => {}
+        if denial.reason == "mfa_challenge" {
+            return Refusal::CodeRequired;
         }
         match denial.message_id.as_str() {
             "LoginFailedAuthenticationFailed" => return Refusal::WrongPassword,
@@ -252,9 +247,15 @@ impl Route {
             "LoginFailedAlreadyLoggedIn"
             | "LoginFailedPendingLogout"
             | "LoginFailedLoggingOutSession"
-            | "LoginFailedPendingLogoutFault" => return Refusal::StillOnline,
+            | "LoginFailedPendingLogoutFault"
             // The grid sends these, even `LogoutSucceeded`, while an earlier session closes.
-            id if id.starts_with("Logout") => return Refusal::StillOnline,
+            | "LogoutFailedAgentNotInRegion"
+            | "LogoutFailedLoggingOut"
+            | "LogoutFailedLogoutBegun"
+            | "LogoutFailedPendingLogin"
+            | "LogoutFailedRegionGoingOffline"
+            | "LogoutFailedStillLoggingOut"
+            | "LogoutSucceeded" => return Refusal::StillOnline,
             "LoginFailedAcountSuspended"
             | "LoginFailedAccountDisabled"
             | "LoginFailedComputerProhibited" => return Refusal::AccountBlocked,
@@ -273,6 +274,10 @@ impl Route {
         }
         match denial.reason.as_str() {
             "presence" => Refusal::StillOnline,
+            // OpenSimulator reports region and inventory problems with the password code.
+            "key" if !self.live && !denial.message.starts_with("Could not authenticate") => {
+                Refusal::Unavailable
+            }
             "key" if denial.message_id.is_empty() => Refusal::WrongPassword,
             "update" | "optional" => Refusal::ProgramBlocked,
             "connect" | "Internal Error" => Refusal::Unavailable,

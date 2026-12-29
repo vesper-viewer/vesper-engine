@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Signs in to a local test server without a terminal, then signs out.
 
+#[cfg(target_os = "linux")]
 use vesper_engine::{
     Client, Event,
     unattended::{Destination, Login, PasswordHash},
 };
 
+#[cfg(target_os = "linux")]
 struct Stderr;
 
+#[cfg(target_os = "linux")]
 impl log::Log for Stderr {
     fn enabled(&self, _: &log::Metadata) -> bool {
         true
@@ -18,6 +21,7 @@ impl log::Log for Stderr {
     fn flush(&self) {}
 }
 
+#[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     log::set_logger(&Stderr).expect("no other logger");
     log::set_max_level(log::LevelFilter::Trace);
@@ -46,9 +50,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Signed in as {}. {:?}",
         signed_in.person.name, signed_in.accepted
     );
+    let mut entered = false;
     for event in events {
         match event {
             Event::Active { region } => {
+                entered = true;
                 println!("In {region}");
                 client.log_out();
             }
@@ -59,5 +65,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         }
     }
+    if !entered {
+        return Err("The avatar never entered the region.".into());
+    }
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("Unattended sign-in requires Linux.");
+    std::process::exit(1);
 }

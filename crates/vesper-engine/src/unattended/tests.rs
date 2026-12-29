@@ -209,6 +209,7 @@ fn each_refusal_has_its_own_reason() {
         "presence", "LoginFailedAlreadyLoggedIn" => StillOnline,
         "key", "LoginFailedPendingLogout" => StillOnline,
         "key", "LogoutFailedStillLoggingOut" => StillOnline,
+        "key", "LogoutSucceeded" => StillOnline,
         "key", "" => WrongPassword,
         "key", "LoginFailedAuthenticationFailed" => WrongPassword,
         "key", "LoginFailedPasswordReset" => PasswordReset,
@@ -224,6 +225,7 @@ fn each_refusal_has_its_own_reason() {
     for (reason, id, code) in [
         ("brand_new", "", Some("brand_new")),
         ("key", "LoginFailedBrandNew", Some("LoginFailedBrandNew")),
+        ("other", "LogoutBrandNew", Some("LogoutBrandNew")),
         (HASH, SESSION, None),
     ] {
         let Unrecognized(got) = refusal(&live(), reason, id, "") else {
@@ -252,6 +254,10 @@ fn a_local_region_problem_is_not_a_wrong_password() {
     assert!(matches!(
         refusal(&local(), "key", "", "The region is not responding."),
         Refusal::Unavailable
+    ));
+    assert!(matches!(
+        refusal(&local(), "key", "LoginFailedAuthenticationFailed", ""),
+        Refusal::WrongPassword
     ));
 }
 
