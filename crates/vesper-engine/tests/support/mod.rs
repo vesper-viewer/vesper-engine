@@ -75,6 +75,7 @@ pub(crate) fn grant(address: &str, port: u16) -> String {
 /// own client's first one is never lost here.
 pub(crate) fn receive(region: &UdpSocket) -> Packet {
     let mut bytes = [0; 4096];
+    let mut skipped = Vec::new();
     loop {
         let (n, peer) = region.recv_from(&mut bytes).unwrap();
         let known = region.peer_addr().ok();
@@ -84,8 +85,10 @@ pub(crate) fn receive(region: &UdpSocket) -> Packet {
         let packet = Packet::decode(&bytes[..n]).unwrap();
         if known.is_none() {
             if packet.resent || !matches!(packet.message, Message::UseCircuitCode { .. }) {
+                skipped.push(peer);
                 continue;
             }
+            assert!(!skipped.contains(&peer), "a client opens its circuit first");
             region.connect(peer).unwrap();
         }
         return packet;
