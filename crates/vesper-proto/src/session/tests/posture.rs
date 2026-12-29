@@ -216,6 +216,20 @@ fn unanswered_requests_for_two_seats_leave_only_a_third_provable() {
 }
 
 #[test]
+fn each_unanswered_seat_is_forgotten_in_its_own_time() {
+    let mut trip = Trip::active();
+    trip.sit(BENCH);
+    trip.wait(SECOND * 25);
+    trip.sit(CHAIR);
+    trip.wait(SECOND * 15);
+    trip.events();
+    let request = trip.sit(BENCH);
+    trip.old_says(offer(BENCH));
+    trip.old_says(attached_to(5));
+    assert_eq!(trip.events(), [sat(request, Ok(()))]);
+}
+
+#[test]
 fn a_refusal_that_may_be_late_waits_for_the_limit() {
     let mut trip = Trip::active();
     trip.sit(BENCH);

@@ -20,7 +20,7 @@ A request succeeds only when the region has done both of these.
 1. It answered with `AvatarSitResponse`, which offers the seat.
 2. It sent an `ObjectUpdate` that lists the avatar with a parent object. The report must be newer than the request.
 
-The report normally may come just before the offer. It has to follow the offer in two cases, because it could otherwise be about another seat. The avatar was attached to something when the program asked, or a request for a different object went unanswered in the last 30 seconds. A report that she stands, after the request, also clears the first case. If requests for several different objects went unanswered in that time, asking for one of them again proves nothing and ends as `NoAnswer`. Her reported position is never used.
+The report normally may come just before the offer. It has to follow the offer in two cases, because it could otherwise be about another seat. The avatar was attached to something when the program asked, or a request for a different object went unanswered in the last 30 seconds. A report that she stands, after the request, also clears the first case. If requests for several different objects went unanswered in that time, asking for one of them again cannot succeed. It ends as `NoAnswer`, or as `Refused` if a refusal arrives. The 30 seconds run separately for each object. Her reported position is never used.
 
 ## Unit checks
 

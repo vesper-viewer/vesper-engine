@@ -44,13 +44,13 @@ pub(super) struct Posture {
     latest: Option<Report>,
     seat: Option<Seat>,
     attempt: Option<Attempt>,
-    unanswered: Option<Unanswered>,
+    unanswered: Vec<Unanswered>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Unanswered {
+    object: ObjectId,
     until: Duration,
-    objects: Vec<ObjectId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,15 +115,16 @@ impl Posture {
     }
 
     fn doubt(&self, object: ObjectId, now: Duration) -> Doubt {
-        match &self.unanswered {
-            Some(earlier) if now < earlier.until => {
-                match (earlier.objects.contains(&object), earlier.objects.len()) {
-                    (true, 1) => Doubt::LateRefusal,
-                    (true, _) => Doubt::LateOfferOfAnySeat,
-                    (false, _) => Doubt::LateOfferOfAnotherSeat,
-                }
-            }
-            _ => Doubt::Nothing,
+        let (same, others): (Vec<_>, Vec<_>) = self
+            .unanswered
+            .iter()
+            .filter(|earlier| now < earlier.until)
+            .partition(|earlier| earlier.object == object);
+        match (same.is_empty(), others.is_empty()) {
+            (true, true) => Doubt::Nothing,
+            (false, true) => Doubt::LateRefusal,
+            (true, false) => Doubt::LateOfferOfAnotherSeat,
+            (false, false) => Doubt::LateOfferOfAnySeat,
         }
     }
 
@@ -245,16 +246,11 @@ impl Connection {
         };
         self.circuit.stop_resending(Purpose::Sit);
         if attempt.doubt != Doubt::Nothing || !matches!(failure, SitFailure::Refused(_)) {
-            let earlier = self.posture.unanswered.take();
-            let mut objects = earlier
-                .filter(|_| attempt.doubt != Doubt::Nothing)
-                .map_or_else(Vec::new, |earlier| earlier.objects);
-            if !objects.contains(&attempt.object) {
-                objects.push(attempt.object);
-            }
-            self.posture.unanswered = Some(Unanswered {
+            let unanswered = &mut self.posture.unanswered;
+            unanswered.retain(|earlier| now < earlier.until && earlier.object != attempt.object);
+            unanswered.push(Unanswered {
+                object: attempt.object,
                 until: now + LATE_ANSWER,
-                objects,
             });
         }
         events.push_back(attempt.result(Err(failure)));
