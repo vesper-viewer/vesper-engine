@@ -55,7 +55,7 @@ impl std::error::Error for ConferenceError {}
 impl From<SendError> for ConferenceError {
     fn from(error: SendError) -> Self {
         match error {
-            SendError::NotActive => Self::NotActive,
+            SendError::NotActive | SendError::LeftRegion => Self::NotActive,
             SendError::TooLong => Self::TooLong,
             SendError::InvalidText => Self::InvalidText,
         }

@@ -9,6 +9,7 @@ cargo test --locked -p vesper-proto --lib teleport
 cargo test --locked -p vesper-engine --lib --all-features teleport
 cargo test --locked -p vesper-engine --lib --all-features whole_session
 scripts/test-chat --teleport
+scripts/test-chat --answers
 ```
 
 ## Unit checks
@@ -35,6 +36,24 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/teleport.
 - An address that is not on loopback is refused in a local session. In a Second Life session it must be a public address on a simulator port, as for a login, with a service address on the grid.
 - A region's refusal keeps its plain words and numbers of up to three digits. `[hidden]` replaces everything else, because it could be an address, a code or an ID. A host name made only of letters and hyphens still shows, as does a port of up to three digits.
 
+### Answers that name a visit
+
+A program can name the visit its nearby answer belongs to with `Client::send_in`. The [scenario tests](../../../../crates/vesper-proto/src/session/tests/visits.rs) and [client tests](../../../../crates/vesper-engine/src/client/teleport/tests/visits.rs) cover these moments.
+
+| When | Result for an answer from the old region |
+| --- | --- |
+| Before the region agrees to the teleport | Sent there. If she arrives before it is confirmed, it is `Unconfirmed`. |
+| Between the regions | `NotActive` |
+| After a refusal | Sent there. The visit went on. |
+| After she arrives | `LeftRegion` |
+| After she comes back | `LeftRegion`. This is another visit. |
+| While she logs out | `NotActive` |
+| After the session closes, after the next login, or on another client | `LeftRegion` |
+
+- Every part of a long answer names the same visit. Check that no part, and no later copy of one, goes to the new region.
+- A line that arrives from the new region before she does names the new visit. An answer to it is `NotActive` until she arrives.
+- `send` without a visit behaves as before.
+
 The `whole_session` test includes a teleport. Neither region's service path or port may appear in the log or `Debug` output, nor may the session ID or circuit code.
 
 The [model](../../verify-session-rules/SKILL.md) explores the same rules in every order.
@@ -51,6 +70,15 @@ The [model](../../verify-session-rules/SKILL.md) explores the same rules in ever
 The avatar who moves also asks for the other's [display name](names.md) over and over on the way. Every accepted request must get one answer.
 
 Each move prints the time from asking until she arrives and until her next message reaches the other avatar and is acknowledged. The check fails above 5 seconds. Half a second is typical.
+
+### Answers during a move
+
+`scripts/test-chat --answers` starts the same regions. Ben stays in Welcome Area and Cal in Mesa. Ada travels between them 20 times. Each time she answers someone where she was, from the moment she asks for the teleport until the engine returns `LeftRegion`. While she is between the regions she tries again every tenth of a millisecond, so one attempt comes right after she arrives. Check the transcript for these results.
+
+1. Neither listener ever hears an answer meant for the other region. Each hears a line meant for their own on every trip.
+2. On one more trip she sends without naming a visit. That line must be heard in the wrong region. This proves that the listeners would notice.
+
+Ada waits two seconds between trips, because OpenSimulator refuses her while it still has a copy of her there. With `send` alone, every trip puts a line in the wrong region.
 
 ## Protocol evidence and limits
 

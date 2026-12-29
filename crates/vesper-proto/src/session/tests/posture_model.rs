@@ -336,7 +336,7 @@ impl World {
                     self.seen.closed.push(reason);
                 }
                 Event::Active
-                | Event::Message(_)
+                | Event::Message { .. }
                 | Event::Presence { .. }
                 | Event::Locations { .. }
                 | Event::Acknowledged(_)

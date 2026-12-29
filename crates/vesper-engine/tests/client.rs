@@ -120,8 +120,9 @@ fn accepted_sends_have_individual_outcomes_before_close() {
 
 #[test]
 fn nearby_chat_says_how_loud_it_was_and_whether_it_was_fully_heard() {
-    let (_client, events, region) = enter();
+    let (client, events, region) = enter();
     let speaker = Uuid::from_u128(3);
+    let visit = client.visit().unwrap();
     let cases = [
         (0, 1, Volume::Whisper, true),
         (1, 1, Volume::Say, true),
@@ -161,7 +162,11 @@ fn nearby_chat_says_how_loud_it_was_and_whether_it_was_fully_heard() {
                     kind: SpeakerKind::Avatar,
                 },
                 text: line,
-                heard: Some(Heard { volume, fully }),
+                heard: Some(Heard {
+                    volume,
+                    fully,
+                    visit
+                }),
             }
         );
     }

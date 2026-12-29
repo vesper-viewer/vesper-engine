@@ -174,7 +174,10 @@ fn a_refusal_says_why_without_naming_anything() {
     trip.old_says(chat_in("You cannot sit here"));
     assert_eq!(
         trip.events(),
-        [Event::Message(chat_in("You cannot sit here"))]
+        [Event::Message {
+            circuit: trip.old_circuit,
+            message: chat_in("You cannot sit here")
+        }]
     );
     trip.old_says(alert(
         " No room to sit on b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0, try another spot.",

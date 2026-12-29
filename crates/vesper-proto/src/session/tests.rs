@@ -7,6 +7,7 @@ mod received;
 mod simulator;
 mod teleport;
 mod teleport_model;
+mod visits;
 
 use crate::{
     CloseReason, CoarseLocations, Event, InstantMessage, Message, Packet, Session, SessionError,
@@ -98,7 +99,10 @@ fn chats(events: &[Event]) -> Vec<&str> {
     events
         .iter()
         .filter_map(|event| match event {
-            Event::Message(Message::ChatFromSimulator { message, .. }) => Some(message.as_str()),
+            Event::Message {
+                message: Message::ChatFromSimulator { message, .. },
+                ..
+            } => Some(message.as_str()),
             _ => None,
         })
         .collect()
@@ -123,7 +127,7 @@ fn entering_a_region_reports_its_name_then_allows_sending() {
     let events = world.events();
     assert!(events.iter().any(|event| matches!(
         event,
-        Event::Message(Message::RegionHandshake(region)) if region.sim_name == REGION
+        Event::Message { message: Message::RegionHandshake(region), .. } if region.sim_name == REGION
     )));
     assert_eq!(events.last(), Some(&Event::Active));
 
@@ -164,7 +168,13 @@ fn instant_messages_reach_both_sides() {
     world.give_viewer(&[datagram]);
     assert_eq!(
         world.events(),
-        [Event::Acknowledged(id), Event::Message(reply)]
+        [
+            Event::Acknowledged(id),
+            Event::Message {
+                circuit: world.viewer.circuit().unwrap(),
+                message: reply
+            }
+        ]
     );
 }
 
@@ -587,12 +597,13 @@ fn check_missing_greeting(cleanup: bool) {
     });
     world.give_viewer(&replies);
     world.deliver_all();
-    assert!(
-        world
-            .events()
-            .iter()
-            .any(|event| matches!(event, Event::Message(Message::AgentMovementComplete { .. })))
-    );
+    assert!(world.events().iter().any(|event| matches!(
+        event,
+        Event::Message {
+            message: Message::AgentMovementComplete { .. },
+            ..
+        }
+    )));
     world.now = 60 * SECOND;
     world.viewer.tick(world.now);
     if !cleanup {
@@ -681,7 +692,10 @@ fn locations_are_reported_once_until_logout_begins() {
     assert!(matches!(answer, Message::PacketAck(acks) if acks.len() == 1));
     assert!(matches!(
         world.events()[..],
-        [Event::Message(Message::Unknown { .. })]
+        [Event::Message {
+            message: Message::Unknown { .. },
+            ..
+        }]
     ));
 
     world.viewer.send(chat_out(1, "wait"), world.now).unwrap();

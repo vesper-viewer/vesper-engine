@@ -143,8 +143,11 @@ impl World {
                     self.outcomes.settle(id);
                     *self.seen.unconfirmed.entry(id).or_default() += 1;
                 }
-                Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
-                Event::Message(_)
+                Event::Message {
+                    message: Message::ChatFromSimulator { .. },
+                    ..
+                } => self.seen.chats_shown += 1,
+                Event::Message { .. }
                 | Event::Presence { .. }
                 | Event::Locations { .. }
                 | Event::Teleported { .. }

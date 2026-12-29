@@ -110,6 +110,8 @@ Call `request_profile(avatar)` only when the user chooses to view a profile. Use
 
 A successful lookup returns optional About and Born On text. An empty field means the region supplied no value. A newer selection supersedes a pending request. Logout ends it. The engine reports an unavailable profile if the region returns its unknown-avatar placeholder, the request goes unconfirmed or no matching reply arrives within a minute. The protocol identifies the requesting agent and the selected avatar. It carries no session ID or request number. Each login uses a new socket. Within the same process, the engine avoids reusing a closed circuit’s port for one minute, the profile reply window. It cannot distinguish successive replies about the same avatar on one circuit, or an older reply that arrives after the port is reused.
 
+`send` with `Conversation::Nearby` speaks in whichever region the avatar is in now. To answer someone, call `send_in(heard.visit, text)` instead. It [sends nothing](#answer-in-the-same-region) once she has left the region where the line was heard.
+
 Each accepted chat send gets one outcome. `Acknowledged` means the region received the packet. An offline recipient can still produce a system message in the same conversation. `Unconfirmed` means the acknowledgement never arrived. Retrying can create a duplicate.
 
 Call `log_out` to cancel a login or end a session. A late success queues circuit setup, movement completion and logout together. OpenSimulator briefly registers the avatar so it can clear the online status. The canceled client never becomes active. An active session allows up to four seconds for pending sends and five more for the logout reply. Keep reading until `Closed` after any successful login. Only a matching logout reply confirms logout. If the circuit closes while waiting for that reply, the client reports an unconfirmed logout. A failed login returns an error without a closing event.
@@ -147,6 +149,23 @@ Once the region agrees, `send` returns `NotActive` until the result, usually for
 If she sits on something your program asked for, she [stands up first](#sitting).
 
 The engine follows only the teleports that your program asks for. If someone else moves the avatar, it does not follow her, and the region she left normally closes the session.
+
+### Answer in the same region
+
+An answer can be ready just as a teleport finishes. Name the [visit](GLOSSARY.md) it belongs to, and it cannot be said to people in the next region.
+
+1. Keep `heard.visit` from the nearby `Event::Message` you are answering. For something that answers nobody, use `client.visit()`.
+2. Send each part of the answer with `send_in(visit, text)`. A long answer names the same visit for every part.
+
+| Result | Meaning |
+| --- | --- |
+| `Ok(id)` | The text is on its way to that region and no other. `Acknowledged` or `Unconfirmed` follows, as for `send`. |
+| `LeftRegion` | Nothing was sent. She has left, or that login has ended. This is final, so drop the rest of the answer. |
+| `NotActive` | Nothing was sent. A teleport is moving her or she is logging out. If the teleport fails, the visit goes on. Try again after `Event::Teleported`. |
+
+Coming back to a region is another visit, because the people there may have changed. An answer from the earlier one gives `LeftRegion`.
+
+The engine never holds text back for later. Text accepted before the region agrees to a teleport stays with that region. If she leaves before the region confirms it, it becomes `Unconfirmed`.
 
 ## Display names
 

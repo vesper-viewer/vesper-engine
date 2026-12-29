@@ -42,9 +42,12 @@ pub enum Event {
     /// The avatar is in the region. [`Session::send`] works from here until
     /// logout or [`Event::Closed`].
     Active,
-    /// A message from the simulator, once per packet, in arrival order. Packets can arrive out of
-    /// order.
-    Message(Message),
+    /// A message from the simulator of this circuit, once per packet, in arrival order. Packets
+    /// can arrive out of order.
+    Message {
+        circuit: CircuitId,
+        message: Message,
+    },
     /// Compare positions within one circuit only, separately for each avatar.
     Presence {
         circuit: CircuitId,
@@ -107,6 +110,9 @@ pub enum SessionError {
     /// Sending works only between [`Event::Active`] and logout or [`Event::Closed`], and not
     /// while the avatar is between two regions.
     NotActive,
+    /// The avatar has left the region this send was only for, or the session with it has ended.
+    /// Nothing was sent. Coming back opens another circuit, so this answer never changes.
+    LeftRegion,
     /// One teleport at a time.
     TeleportUnderWay,
     /// One request to sit at a time. After one that the region did not answer, the next has to
@@ -123,6 +129,7 @@ impl std::fmt::Display for SessionError {
             Self::Busy => f.write_str("a login or session is already under way"),
             Self::NoLogin => f.write_str("no login is under way"),
             Self::NotActive => f.write_str("the session is not active"),
+            Self::LeftRegion => f.write_str("the avatar has left that region"),
             Self::TeleportUnderWay => f.write_str("a teleport is already under way"),
             Self::SitUnderWay => f.write_str("an earlier request to sit can still be answered"),
             Self::Reserved => f.write_str("the session sends this message itself"),
@@ -451,13 +458,41 @@ impl Session {
     /// Sends a message reliably. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`]
     /// follows. Sending the same message again is a new send.
     pub fn send(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
-        self.send_tracked(message, now, None)
+        self.send_tracked(None, message, now, None)
+    }
+
+    /// Like [`send`](Self::send), but only into the region on this circuit. While a teleport is
+    /// between regions this is [`SessionError::NotActive`], because the avatar may still stay.
+    /// Once the session no longer [holds](Self::holds) the circuit it is
+    /// [`SessionError::LeftRegion`].
+    ///
+    /// A packet belongs to one circuit from the moment this returns. A teleport that starts later
+    /// never takes it along. It gets its outcome in the old region if the avatar stays there, and
+    /// becomes unconfirmed when the avatar arrives elsewhere.
+    pub fn send_in(
+        &mut self,
+        circuit: CircuitId,
+        message: Message,
+        now: Duration,
+    ) -> Result<SendId, SessionError> {
+        self.send_tracked(Some(circuit), message, now, None)
     }
 
     /// Request an acknowledgement but never transmit this message twice.
     /// An unanswered send becomes unconfirmed after the normal logout grace period.
     pub fn send_once(&mut self, message: Message, now: Duration) -> Result<SendId, SessionError> {
-        self.send_tracked(message, now, Some(now + SEND_GRACE))
+        self.send_tracked(None, message, now, Some(now + SEND_GRACE))
+    }
+
+    /// Like [`send_once`](Self::send_once), but only into one region, as [`send_in`](Self::send_in)
+    /// does.
+    pub fn send_once_in(
+        &mut self,
+        circuit: CircuitId,
+        message: Message,
+        now: Duration,
+    ) -> Result<SendId, SessionError> {
+        self.send_tracked(Some(circuit), message, now, Some(now + SEND_GRACE))
     }
 
     /// Allocate an ID for a capability request without queuing a UDP packet.
@@ -471,15 +506,19 @@ impl Session {
 
     fn send_tracked(
         &mut self,
+        only: Option<CircuitId>,
         message: Message,
         now: Duration,
         no_retry_deadline: Option<Duration>,
     ) -> Result<SendId, SessionError> {
+        if only.is_some_and(|circuit| !self.holds(circuit)) {
+            return Err(SessionError::LeftRegion);
+        }
         let Phase::Online(online) = &mut self.phase else {
             return Err(SessionError::NotActive);
         };
         let connection = &mut online.here;
-        if connection.stage != Stage::Active {
+        if connection.stage != Stage::Active || only.is_some_and(|only| only != connection.id) {
             return Err(SessionError::NotActive);
         }
         if matches!(
@@ -946,7 +985,10 @@ impl Connection {
         } else {
             false
         };
-        events.push_back(Event::Message(message));
+        events.push_back(Event::Message {
+            circuit: self.id,
+            message,
+        });
         if greeting && !leaving {
             self.send_control(
                 Message::RegionHandshakeReply {

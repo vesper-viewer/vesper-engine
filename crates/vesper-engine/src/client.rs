@@ -73,6 +73,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread,
@@ -153,12 +154,26 @@ pub enum Volume {
     Other,
 }
 
-/// What the region reported about a line of nearby chat.
+/// One stay of the avatar in one region, from arriving to leaving. Coming back is another visit,
+/// because the people there may have changed. So is the next login. No region or avatar can be
+/// told from it.
+///
+/// Get one from [`Heard::visit`] or [`Client::visit`] and pass it to [`Client::send_in`]. The
+/// default is over from the start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Visit {
+    client: u64,
+    circuit: CircuitId,
+}
+
+/// How a line of nearby chat reached the avatar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Heard {
     pub volume: Volume,
     /// True only if the region said the avatar could fully hear it. An unknown answer is false.
     pub fully: bool,
+    /// Where the line was heard. Answer with [`Client::send_in`] so that nobody else hears it.
+    pub visit: Visit,
 }
 
 /// Text supplied by the region. Empty fields are absent.
@@ -310,6 +325,9 @@ pub enum SendError {
     /// Sending works only between [`Event::Active`] and logout, and not while a teleport moves
     /// the avatar between regions.
     NotActive,
+    /// Only from [`Client::send_in`]. The avatar has left the region the text was meant for, or
+    /// that session has ended. Nothing was sent, and no later attempt with this visit can succeed.
+    LeftRegion,
     /// The text takes more than 1023 bytes as UTF-8.
     TooLong,
     /// The text contains a zero character.
@@ -320,6 +338,7 @@ impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::NotActive => "not in a region",
+            Self::LeftRegion => "no longer in that region",
             Self::TooLong => "the text is longer than 1023 bytes",
             Self::InvalidText => "the text contains a zero character",
         })
@@ -462,8 +481,12 @@ impl Owed {
     }
 }
 
+/// Every client numbers its circuits from one, so a [`Visit`] also names its client.
+static CLIENTS: AtomicU64 = AtomicU64::new(1);
+
 struct State {
     session: Session,
+    number: u64,
     inbox: Inbox,
     link: Option<Link>,
     owed: Arc<Mutex<Owed>>,
@@ -934,17 +957,49 @@ impl Client {
 
     /// Sends text once. Exactly one [`Event::Acknowledged`] or [`Event::Unconfirmed`] with this ID
     /// follows. Show the text when this returns, because it never comes back as an event.
+    ///
+    /// Nearby text goes to whichever region the avatar is in now. To answer someone, use
+    /// [`send_in`](Self::send_in).
     pub fn send(&self, to: Conversation, text: &str) -> Result<SendId, SendError> {
         if text.len() > MAX_TEXT {
             return Err(SendError::TooLong);
         }
         let mut state = lock(&self.state);
         let id = match to {
-            Conversation::Nearby => state.send_chat(SAY, text, SendKind::Message),
+            Conversation::Nearby => state.send_chat(SAY, text, SendKind::Message, None),
             Conversation::Im(peer) => state.send_im(peer, IM_FROM_AVATAR, text, SendKind::Message),
         }?;
         state.flush_and_wake();
         Ok(id)
+    }
+
+    /// Like [`send`](Self::send) with [`Conversation::Nearby`], but only if the avatar is still on
+    /// this visit. Otherwise nothing is sent.
+    ///
+    /// - [`SendError::LeftRegion`] is final. She has left, even if she has come back since.
+    /// - [`SendError::NotActive`] can change. A teleport is moving her and may still fail. Try
+    ///   again after its result.
+    ///
+    /// The engine never holds text back for later. Accepted text is already on its way to that
+    /// region and no other. If she leaves before the region confirms it, it becomes
+    /// [`Event::Unconfirmed`]. Name the same visit for each part of a long answer.
+    pub fn send_in(&self, visit: Visit, text: &str) -> Result<SendId, SendError> {
+        if text.len() > MAX_TEXT {
+            return Err(SendError::TooLong);
+        }
+        let mut state = lock(&self.state);
+        let id = state.send_chat(SAY, text, SendKind::Message, Some(visit))?;
+        state.flush_and_wake();
+        Ok(id)
+    }
+
+    /// The visit the avatar is on, to say something nearby that answers nobody. None before
+    /// [`Event::Active`] and once logout begins. During a teleport it is the one she is leaving,
+    /// until she arrives.
+    pub fn visit(&self) -> Option<Visit> {
+        let state = lock(&self.state);
+        let circuit = state.session.residence()?;
+        Some(state.visit_on(circuit))
     }
 
     /// Call after each [`Event::Active`] to receive [`Event::Friends`], subsequent
@@ -1000,8 +1055,12 @@ impl Client {
     pub fn set_typing(&self, to: Conversation, typing: bool) -> Result<(), SendError> {
         let mut state = lock(&self.state);
         match (to, typing) {
-            (Conversation::Nearby, true) => state.send_chat(START_TYPING, "", SendKind::Silent),
-            (Conversation::Nearby, false) => state.send_chat(STOP_TYPING, "", SendKind::Silent),
+            (Conversation::Nearby, true) => {
+                state.send_chat(START_TYPING, "", SendKind::Silent, None)
+            }
+            (Conversation::Nearby, false) => {
+                state.send_chat(STOP_TYPING, "", SendKind::Silent, None)
+            }
             (Conversation::Im(peer), true) => {
                 state.send_im(peer, IM_START_TYPING, "typing", SendKind::Silent)
             }
@@ -1269,6 +1328,7 @@ impl State {
         let events = lock_owed(&owed).events.clone();
         Self {
             session: Session::new(),
+            number: CLIENTS.fetch_add(1, Ordering::Relaxed),
             inbox: Inbox::default(),
             link: None,
             pictures: HashMap::new(),
@@ -1321,20 +1381,37 @@ impl State {
         Some(owed.map_or(deadline, |owed| owed.min(deadline)))
     }
 
+    fn visit_on(&self, circuit: CircuitId) -> Visit {
+        Visit {
+            client: self.number,
+            circuit,
+        }
+    }
+
     fn send_chat(
         &mut self,
         chat_type: u8,
         text: &str,
         kind: SendKind,
+        visit: Option<Visit>,
     ) -> Result<SendId, SendError> {
-        let link = self.link.as_ref().ok_or(SendError::NotActive)?;
+        let (circuit, offline) = match visit {
+            None => (self.session.circuit(), SendError::NotActive),
+            Some(Visit { client, circuit }) if client == self.number => {
+                (Some(circuit), SendError::LeftRegion)
+            }
+            Some(_) => return Err(SendError::LeftRegion),
+        };
+        let (Some(circuit), Some(link)) = (circuit, &self.link) else {
+            return Err(offline);
+        };
         let message = Message::ChatFromViewer {
             agent: link.agent,
             message: text.to_owned(),
             chat_type,
             channel: 0,
         };
-        self.send(message, kind)
+        self.send_on(circuit, message, kind)
     }
 
     fn send_im(
@@ -1353,20 +1430,32 @@ impl State {
     }
 
     fn send(&mut self, message: Message, kind: SendKind) -> Result<SendId, SendError> {
+        let circuit = self.session.circuit().ok_or(SendError::NotActive)?;
+        self.send_on(circuit, message, kind)
+    }
+
+    /// The session checks the circuit as it commits the packet to it.
+    fn send_on(
+        &mut self,
+        circuit: CircuitId,
+        message: Message,
+        kind: SendKind,
+    ) -> Result<SendId, SendError> {
         let now = clock::now();
         let result = match self.link.as_ref().ok_or(SendError::NotActive)?.mode {
-            Mode::Local => self.session.send(message, now),
+            Mode::Local => self.session.send_in(circuit, message, now),
             #[cfg(feature = "chat-rehearsal")]
-            Mode::Rehearsal => self.session.send_once(message, now),
+            Mode::Rehearsal => self.session.send_once_in(circuit, message, now),
             #[cfg(any(
                 all(feature = "supervised-chat", target_os = "linux"),
                 all(feature = "unattended-login", target_os = "linux"),
                 all(feature = "ios-login", unix)
             ))]
-            Mode::Grid => self.session.send_once(message, now),
+            Mode::Grid => self.session.send_once_in(circuit, message, now),
         };
         let id = result.map_err(|error| match error {
             SessionError::Packet(_) => SendError::InvalidText,
+            SessionError::LeftRegion => SendError::LeftRegion,
             _ => SendError::NotActive,
         })?;
         lock_owed(&self.owed).sends.accepted(id, kind);
@@ -1476,7 +1565,10 @@ impl State {
                 lock_owed(&self.owed).close(Some(reason));
                 None
             }
-            Proto::Message(Message::UuidNameReply(names)) => {
+            Proto::Message {
+                message: Message::UuidNameReply(names),
+                ..
+            } => {
                 for (id, first, last) in names {
                     if let Some(friend) = self.inbox.account(Uuid::from_bytes(id), first, last) {
                         _ = self.events.send(Event::FriendChanged(friend));
@@ -1484,7 +1576,10 @@ impl State {
                 }
                 None
             }
-            Proto::Message(Message::AvatarPropertiesReply(reply)) => {
+            Proto::Message {
+                message: Message::AvatarPropertiesReply(reply),
+                ..
+            } => {
                 if reply.agent_id != self.link.as_ref()?.agent.agent_id {
                     return None;
                 }
@@ -1502,17 +1597,18 @@ impl State {
                 None
             }
             #[cfg(feature = "conferences")]
-            Proto::Message(Message::ImprovedInstantMessage(im))
-                if im.dialog == conferences::SAY =>
-            {
+            Proto::Message {
+                message: Message::ImprovedInstantMessage(im),
+                ..
+            } if im.dialog == conferences::SAY => {
                 self.conference_line(im);
                 None
             }
-            Proto::Message(message) => self.translate_message(message),
+            Proto::Message { circuit, message } => self.translate_message(circuit, message),
         }
     }
 
-    fn translate_message(&self, message: Message) -> Option<Event> {
+    fn translate_message(&self, circuit: CircuitId, message: Message) -> Option<Event> {
         match message {
             Message::ChatFromSimulator {
                 from_name,
@@ -1554,6 +1650,7 @@ impl State {
                                 _ => Volume::Other,
                             },
                             fully: audible == FULLY_AUDIBLE,
+                            visit: self.visit_on(circuit),
                         }),
                     },
                 })

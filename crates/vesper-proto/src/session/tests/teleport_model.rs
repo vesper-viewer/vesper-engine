@@ -5,7 +5,9 @@ use super::model::{check, without_ignored_fields};
 use super::simulator::{
     NEXT_HANDLE, NEXT_REGION, REGION, Simulator, agent, chat_in, chat_out, pass, refusal,
 };
-use crate::{CloseReason, Event, Message, Outcomes, Packet, SendId, Session, TeleportFailure};
+use crate::{
+    CloseReason, Event, Message, Outcomes, Packet, SendId, Session, SessionError, TeleportFailure,
+};
 use stateright::{Model, Property};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -27,6 +29,8 @@ struct Limits {
     /// It refused each earlier one during the next.
     unanswered: usize,
     viewer_chats: usize,
+    /// Each chat answers someone in the old region and names it.
+    answers: bool,
     region_chats: usize,
     log_out: bool,
     old_region_closes: bool,
@@ -116,6 +120,8 @@ struct Seen {
     chats: BTreeSet<SendId>,
     settled: BTreeMap<SendId, u8>,
     acknowledged: BTreeSet<SendId>,
+    /// An answer came back because its region was left.
+    answer_refused: bool,
     region_chats: usize,
     chats_arrived: usize,
     chats_shown: usize,
@@ -304,9 +310,12 @@ impl World {
                     attempt.results += 1;
                     attempt.ended = Some((now, result));
                 }
-                Event::Message(Message::ChatFromSimulator { .. }) => self.seen.chats_shown += 1,
+                Event::Message {
+                    message: Message::ChatFromSimulator { .. },
+                    ..
+                } => self.seen.chats_shown += 1,
                 Event::Active
-                | Event::Message(_)
+                | Event::Message { .. }
                 | Event::Presence { .. }
                 | Event::Locations { .. }
                 | Event::Stood => {}
@@ -417,7 +426,7 @@ impl Model for Limits {
             if world.seen.attempts.len() < self.attempts && !world.attempt_is_open() {
                 actions.push(Action::Go);
             }
-            if world.seen.chats.len() < self.viewer_chats {
+            if world.seen.chats.len() < self.viewer_chats && !world.seen.answer_refused {
                 actions.push(Action::Chat);
             }
             if self.log_out && !world.seen.logging_out {
@@ -467,10 +476,21 @@ impl Model for Limits {
         match action {
             Action::Go => world.go()?,
             Action::Chat => {
-                let sent = world.viewer.send(chat_out(1, "ha"), world.now);
-                let id = sent.ok()?;
-                world.outcomes.accepted(id, ());
-                world.seen.chats.insert(id);
+                let chat = chat_out(1, "ha");
+                let sent = if self.answers {
+                    let old = world.circuits[&Place::Old];
+                    world.viewer.send_in(old, chat, world.now)
+                } else {
+                    world.viewer.send(chat, world.now)
+                };
+                match sent {
+                    Ok(id) => {
+                        world.outcomes.accepted(id, ());
+                        world.seen.chats.insert(id);
+                    }
+                    Err(SessionError::LeftRegion) => world.seen.answer_refused = true,
+                    Err(_) => return None,
+                }
             }
             Action::LogOut => {
                 world.seen.logging_out = true;
@@ -713,6 +733,29 @@ impl Model for Limits {
                 },
             ));
         }
+        if self.answers {
+            properties.extend([
+                Property::always(
+                    "an answer is never heard in a region it does not name",
+                    |_, w: &World| !w.new.reliable_messages.contains(&chat_out(1, "ha")),
+                ),
+                Property::always(
+                    "an answer comes back only once its region is left for good",
+                    |_, w: &World| {
+                        !w.seen.answer_refused
+                            || w.old.logged_out
+                            || w.result().is_some_and(Result::is_ok)
+                    },
+                ),
+                Property::sometimes("an answer comes back after the move", |_, w: &World| {
+                    w.seen.answer_refused && w.result().is_some_and(Result::is_ok)
+                }),
+                Property::sometimes("an answer is heard after a refused move", |_, w: &World| {
+                    matches!(w.result(), Some(Err(TeleportFailure::Refused(_))))
+                        && !w.seen.acknowledged.is_empty()
+                }),
+            ]);
+        }
         if self.old_region_closes {
             properties.extend([
                 Property::sometimes(
@@ -747,6 +790,7 @@ const ONE_ATTEMPT: Limits = Limits {
     asked: false,
     unanswered: 0,
     viewer_chats: 0,
+    answers: false,
     region_chats: 0,
     log_out: false,
     old_region_closes: false,
@@ -763,6 +807,22 @@ fn a_teleport_settles_chat_once() {
         Limits {
             viewer_chats: 1,
             region_chats: 1,
+            ..ONE_ATTEMPT
+        },
+    );
+}
+
+#[test]
+fn an_answer_stays_in_the_region_it_names() {
+    check(
+        "teleport with an answer",
+        MOST_STEPS,
+        Limits {
+            viewer_chats: 1,
+            answers: true,
+            old_region_closes: true,
+            asked: true,
+            waits: 1,
             ..ONE_ATTEMPT
         },
     );

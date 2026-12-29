@@ -227,7 +227,7 @@ fn crash_in_region() {
     let id = {
         let mut state = lock(&ada.state);
         let id = state
-            .send_chat(SAY, "last words", SendKind::Message)
+            .send_chat(SAY, "last words", SendKind::Message, None)
             .unwrap();
         state.flush_and_wake();
         state.crash = Some(Crash::BeforeFlush);

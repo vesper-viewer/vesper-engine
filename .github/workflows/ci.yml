@@ -42,5 +42,7 @@ jobs:
         run: scripts/test-chat --friends
       - name: Teleport between OpenSimulator regions
         run: scripts/test-chat --teleport
+      - name: Keep nearby answers in their OpenSimulator region
+        run: scripts/test-chat --answers
       - name: Sit on an object and teleport from the seat on OpenSimulator
         run: scripts/test-chat --sit

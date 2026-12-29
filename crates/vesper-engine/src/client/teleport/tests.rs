@@ -10,11 +10,12 @@ mod nearby;
 pub(crate) mod opensim;
 #[cfg(feature = "sitting")]
 mod sitting;
+mod visits;
 
 use super::super::{
     Client, Conversation, Crash, Event, ProfileError, SendError, lock,
     region_events::tests::{PROMPT, QUIET, Region, listener_is_gone, listening},
-    support::{AGENT, WAIT, activate, admit, credentials, grant, receive_reliable, reply},
+    support::{AGENT, WAIT, activate, admit, credentials, grant, greet, receive_reliable, reply},
 };
 use super::{BASE64_STANDARD, TeleportError, TeleportFailure};
 use crate::{CloseReason, SendId, clock, events::tests::region_sockets, inbox::Inbox};
