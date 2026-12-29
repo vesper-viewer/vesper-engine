@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
-    Client, Conversation, Crash, Event, LoginError, PictureError, ProfileError, SendError, Uuid,
-    lock,
+    Client, Conversation, Crash, Event, LoginError, PictureError, ProfileError, SAY, SendError,
+    SendKind, Uuid, lock,
 };
 use crate::{CloseReason, Credentials};
 use std::{
@@ -236,8 +236,15 @@ fn crash_in_region() {
     ben.send(Conversation::Nearby, "before the crash").unwrap();
     hear(&ada_events, ben_id, "before the crash");
 
-    crash_on_next_packet(&ada, Crash::BeforeFlush);
-    let id = ada.send(Conversation::Nearby, "last words").unwrap();
+    let id = {
+        let mut state = lock(&ada.state);
+        let id = state
+            .send_chat(SAY, "last words", SendKind::Message)
+            .unwrap();
+        state.flush_and_wake();
+        state.crash = Some(Crash::BeforeFlush);
+        id
+    };
     let ending = until_closed(&ada_events);
     println!("Ada's session crashed: {ending:?}");
     assert_eq!(

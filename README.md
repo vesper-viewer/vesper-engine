@@ -18,7 +18,7 @@ For an opt-in Linux [terminal chat rehearsal](.agents/skills/verify-engine/featu
 
 Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
-Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if 5% of them take longer than 5 ms.
+Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms.
 
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.
 
