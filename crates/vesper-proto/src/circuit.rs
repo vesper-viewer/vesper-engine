@@ -17,6 +17,9 @@ const PING_INTERVAL: Duration = Duration::from_secs(5);
 /// LibreMetaverse's `Settings.MaxSequence`. Numbering restarts at one after this value.
 const MAX_SEQUENCE: u32 = 0xff_ffff;
 const MAX_ACKS: usize = u8::MAX as usize;
+/// How many pings to the simulator pass between two sweeps of the received packets, at least 155
+/// seconds. This divides 256, because ping numbers restart after 255.
+const PINGS_PER_SWEEP: u8 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -228,6 +231,9 @@ impl Circuit {
             return;
         }
         self.last_ping = self.last_ping.wrapping_add(1);
+        if self.last_ping % PINGS_PER_SWEEP == PINGS_PER_SWEEP - 1 {
+            self.received.sweep();
+        }
         let oldest_unacked = self
             .unacknowledged
             .front()
@@ -273,38 +279,51 @@ fn following(sequence: u32) -> u32 {
 }
 
 /// The numbering can restart after [`MAX_SEQUENCE`]. Positions keep counting.
+///
+/// Consecutive packets with a message share one run. Everything else leaves a gap, such as a ping
+/// or a lost packet, so runs that no longer matter have to be forgotten.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Received {
     newest: Option<i64>,
-    last_by_first: BTreeMap<i64, i64>,
+    run_by_first: BTreeMap<i64, Run>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    last: i64,
+    /// Heard from since the last sweep. A repeat counts too.
+    recent: bool,
 }
 
 impl Received {
     const NUMBERING: i64 = MAX_SEQUENCE as i64 + 1;
-    const REMEMBERED: i64 = Self::NUMBERING / 2;
 
     fn insert(&mut self, sequence: u32) -> bool {
         let position = self.position_nearest_newest(sequence);
         let (mut first, mut last) = (position, position);
-        if let Some((&before_first, &before_last)) =
-            self.last_by_first.range(..=position).next_back()
+        if let Some((&before_first, before)) = self.run_by_first.range_mut(..=position).next_back()
         {
-            if before_last >= position {
+            if before.last >= position {
+                before.recent = true;
                 return false;
             }
-            if before_last + 1 == position {
+            if before.last + 1 == position {
                 first = before_first;
             }
         }
-        if let Some(after_last) = self.last_by_first.remove(&(position + 1)) {
-            last = after_last;
+        if let Some(after) = self.run_by_first.remove(&(position + 1)) {
+            last = after.last;
         }
-        self.last_by_first.insert(first, last);
-        self.forget_old();
+        self.run_by_first.insert(first, Run { last, recent: true });
         true
     }
 
+    /// Every numbered packet counts. OpenSimulator sends its pings and acknowledgements without a
+    /// number, as zero, and those have no place in the order.
     fn notice(&mut self, sequence: u32) {
+        if sequence == 0 {
+            return;
+        }
         let position = self.position_nearest_newest(sequence);
         self.newest = self.newest.max(Some(position));
     }
@@ -316,12 +335,12 @@ impl Received {
         newest + (sequence - newest + half).rem_euclid(Self::NUMBERING) - half
     }
 
-    fn forget_old(&mut self) {
-        let oldest = self.newest.unwrap_or_default() - Self::REMEMBERED;
-        while let Some(range) = self.last_by_first.first_entry()
-            && *range.get() < oldest
-        {
-            range.remove();
-        }
+    /// Forgets each run without a packet since the last sweep. A simulator that misses an
+    /// acknowledgement repeats the packet within [`MAX_RESEND_DELAY`], and each copy that arrives
+    /// keeps its run. The time between sweeps is counted in pings, so it stands still while the
+    /// device sleeps and copies wait on the socket.
+    fn sweep(&mut self) {
+        self.run_by_first
+            .retain(|_, run| std::mem::take(&mut run.recent));
     }
 }

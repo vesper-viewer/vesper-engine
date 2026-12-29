@@ -2,6 +2,7 @@
 mod model;
 mod posture;
 mod posture_model;
+mod received;
 
 mod simulator;
 mod teleport;
