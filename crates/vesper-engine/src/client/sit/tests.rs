@@ -22,7 +22,7 @@ use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::Duration,
 };
-use vesper_proto::{Message, ObjectId, SceneObject};
+use vesper_proto::{Alert, Message, ObjectId, SceneObject};
 
 pub(crate) const CHAIR: Uuid = Uuid::from_u128(0xc4a1_12ab);
 pub(crate) const THERE: Seated = Seated { same_object: true };
@@ -131,10 +131,10 @@ fn she_sits_and_the_program_hears_when_she_no_longer_does() {
 fn a_refusal_carries_the_reason_and_no_id() {
     let mut room = Room::enter();
     let request = room.ask(CHAIR);
-    room.says(Message::AlertMessage {
+    room.says(Message::AlertMessage(Alert {
         message: format!("No room to sit on {CHAIR}."),
         notices: Vec::new(),
-    });
+    }));
     let refused = SitFailure::Refused("No room to sit on [hidden]".into());
     assert_eq!(room.next(), sat(request, Err(refused)));
     room.still_chats();
@@ -206,10 +206,10 @@ pub(crate) fn debug_output(
     let next = || events.recv_timeout(WAIT).unwrap();
     let request = client.sit(CHAIR).unwrap();
     let asked = receive_reliable(region);
-    let alert = Message::AlertMessage {
+    let alert = Message::AlertMessage(Alert {
         message: format!("You cannot sit on {CHAIR}, {}", CHAIR.simple()),
         notices: Vec::new(),
-    };
+    });
     reply(region, 41, alert);
     let refused = next();
     let reason = "You cannot sit on [hidden] [hidden]";

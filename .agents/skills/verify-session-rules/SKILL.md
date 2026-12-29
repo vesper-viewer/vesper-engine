@@ -24,7 +24,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib model -- --nocapture
 ```
 
-Expect fifteen passing tests: six for one region, six for teleports and three for sitting. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
+Expect sixteen passing tests: six for one region, six for teleports and four for sitting. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
 
 A search keeps every state in memory, so a small change to its limits can use up the machine. A second free teleport attempt did that once. `MOST_STEPS` in each model file stops a search that grows too large and fails the test. For teleports that is at about 4 GB. Lower the limits instead of raising it. Start from a fixed history, as the later teleport searches do. On a shared machine also run `ulimit -v 16000000` first in the same shell.
 
@@ -63,8 +63,9 @@ The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model
 | `sitting_settles_once_whatever_ends_it` | One request, a logout and the region closing the circuit |
 | `seats_can_be_changed` | Two seats, one after the other |
 | `a_seat_that_was_left_can_be_taken_again` | From the first seat to another and back |
+| `a_seat_the_region_chose_can_be_left` | From a first seat to another. Before the request the region can move her to a third by itself. |
 
-A request that may still be answered blocks the next one for 30 seconds, so no search asks again after an unanswered request. The scenario tests cover the end of that wait. Every search assumes that a copy of a request does not reach the region after a later request. The model does not cover an alert about something else that mentions a seat, or an offer that names another object.
+A request that may still be answered blocks the next one for 30 seconds, so no search asks again after an unanswered request. The scenario tests cover the end of that wait. Every search assumes that a copy of a request does not reach the region after a later request. The model does not cover an alert about something else that mentions a seat, an offer that names another object, or a region that moves her by itself and repeats that report.
 
 The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs), [teleport_model.rs](../../../crates/vesper-proto/src/session/tests/teleport_model.rs) and [posture_model.rs](../../../crates/vesper-proto/src/session/tests/posture_model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
 
@@ -122,6 +123,8 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Allow a request to sit while an earlier one can still be answered | A refusal of an earlier request does not end this one |
 | Let a report that still names the old seat prove the new one | Success means that the region seated her there since the request |
 | Answer at once for a seat she was told to leave | Success means that the region seated her there since the request |
+| Let a report from before the offer prove a new seat while she leaves an old one | Success means that the region seated her there since the request |
+| Drop a standing report that arrives after a newer report | She is not left waiting once she sits there and all news has arrived |
 | Take the offer alone as proof | She sits where the program thinks once all news has arrived |
 | Drop `Event::Stood` | She sits where the program thinks once all news has arrived |
 | Let an old report replace a newer one | She sits where the program thinks once all news has arrived |

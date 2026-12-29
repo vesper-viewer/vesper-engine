@@ -6,7 +6,7 @@ use super::simulator::{
 };
 use super::teleport::Trip;
 use crate::{
-    CloseReason, Event, Message, ObjectId, Seated, SendId, SessionError, SitFailure,
+    Alert, CloseReason, Event, Message, ObjectId, Seated, SendId, SessionError, SitFailure,
     TeleportFailure, Uuid,
 };
 use std::time::Duration;
@@ -180,10 +180,10 @@ fn a_refusal_says_why_without_naming_anything() {
     assert_eq!(trip.events(), []);
 
     let request = trip.sit(BENCH);
-    trip.old_says(Message::AlertMessage {
+    trip.old_says(Message::AlertMessage(Alert {
         message: "Try elsewhere".into(),
         notices: vec!["CannotSitHere".into()],
-    });
+    }));
     let refused = SitFailure::Refused("Try elsewhere".into());
     assert_eq!(trip.events(), [sat(request, Err(refused))]);
 
@@ -301,6 +301,50 @@ fn a_seat_she_was_told_to_leave_is_asked_for_again() {
     trip.old_says(standing());
     trip.old_says(offer(BENCH));
     trip.old_says(attached_to(5));
+    assert_eq!(trip.events(), [Event::Stood, sat(back, Ok(THERE))]);
+}
+
+#[test]
+fn a_report_from_before_the_request_does_not_prove_the_seat() {
+    for stood_first in [true, false] {
+        let mut trip = Trip::active();
+        trip.seated_on(BENCH, 5);
+        let stood = trip.old.send(standing());
+        let moved = trip.old.send(attached_to(7));
+        let late = if stood_first {
+            trip.old_says(chat_in("already moved"));
+            trip.events();
+            vec![stood, moved]
+        } else {
+            vec![moved]
+        };
+        let request = trip.sit(CHAIR);
+        trip.old_says(offer(CHAIR));
+        for datagram in late {
+            trip.viewer
+                .receive(trip.old_circuit, &datagram, trip.now)
+                .unwrap();
+        }
+        assert_eq!(trip.events(), [Event::Stood]);
+        trip.old_says(attached_to(6));
+        assert_eq!(trip.events(), [sat(request, Ok(THERE))]);
+    }
+}
+
+#[test]
+fn a_standing_report_that_arrives_last_still_counts() {
+    let mut trip = Trip::active();
+    trip.seated_on(BENCH, 5);
+    trip.sit(CHAIR);
+    trip.old_says(alert("Cannot sit here"));
+    trip.events();
+    let back = trip.sit(BENCH);
+    let stood = trip.old.send(standing());
+    trip.old_says(offer(BENCH));
+    trip.old_says(attached_to(5));
+    trip.viewer
+        .receive(trip.old_circuit, &stood, trip.now)
+        .unwrap();
     assert_eq!(trip.events(), [Event::Stood, sat(back, Ok(THERE))]);
 }
 

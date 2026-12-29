@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::time::Duration;
 use vesper_proto::{
-    AgentData, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
+    AgentData, Alert, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
     ObjectId, Packet, RegionHandshake, SceneObject, Session, SessionPass,
 };
 
@@ -45,7 +45,7 @@ fn sample(hex: &str, message: Message) -> Vec<u8> {
             Message::CoarseLocationUpdate(_) => end >= 8,
             // The last two bytes are one run of zeros.
             Message::AvatarSitResponse(_) => end >= 7 && end != wire.len() - 1,
-            Message::AlertMessage { .. } => end >= 10,
+            Message::AlertMessage(_) => end >= 10,
             _ => false,
         };
         assert_eq!(
@@ -195,9 +195,11 @@ fn asking_for_a_seat() {
 
 #[test]
 fn alerts() {
-    let alert = |notices| Message::AlertMessage {
-        message: "No room to sit here".into(),
-        notices,
+    let alert = |notices| {
+        Message::AlertMessage(Alert {
+            message: "No room to sit here".into(),
+            notices,
+        })
     };
     sample(
         concat!(
@@ -273,6 +275,12 @@ fn debug_output_names_no_object_or_avatar() {
     );
     let sit = format!("{:?}", Message::AgentSit(AGENT));
     assert_eq!(sit, "AgentSit(AgentData([hidden]))");
+    let alert = Alert {
+        message: "No room to sit on b0b0b0b0-b0b0-b0b0-b0b0-b0b0b0b0b0b0".into(),
+        notices: vec![],
+    };
+    let alert = format!("{:?}", Message::AlertMessage(alert));
+    assert_eq!(alert, "AlertMessage(Alert([hidden]))");
     let mut session = Session::new();
     session.start_login().unwrap();
     let pass = SessionPass {

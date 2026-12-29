@@ -20,7 +20,7 @@ A request succeeds only when the region has done both of these.
 1. It answered with `AvatarSitResponse`, which offers the seat.
 2. It sent an `ObjectUpdate` that lists the avatar with a parent object. The report must be newer than the request.
 
-The report may come just before the offer. If she was already attached to something, the report has to name a different parent, or follow one that says she stands. Her reported position is never used.
+A report or offer that is older than the newest packet known at the request proves nothing. The report may come just before the offer. It may not if she was already attached to something. Then it has to follow a report that she stands, or follow the offer and name a different parent. Her reported position is never used.
 
 `Seated::same_object` says whether the offer named the object that the program asked for. An offer can name the root of a linked object instead, and the engine cannot tell that from an offer of an unrelated seat. So it counts as success, but says `false`.
 
@@ -41,7 +41,7 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | An offer arrives that is older than the last report known when the program asked | Ignored |
 | She already sits there | `Ok` at once. Nothing is sent. |
 | She was just told to leave that seat, for a teleport or another seat that was refused | She is told to stand, then asks again |
-| She sits elsewhere | She stands first. `Stood`, then the result. A report that still names the old seat proves nothing. |
+| She sits elsewhere | She stands first. `Stood`, then the result. A refusal can come before `Stood`. A report that still names the old seat proves nothing. |
 | The program asks again before the result, or during a teleport | `Busy` |
 | The region stands her up | `Stood` |
 | A teleport, logout, closing region or crash | `Interrupted`, before any `Closed` |
@@ -72,6 +72,8 @@ Each request prints its result and how long it took.
 - Linden Lab says that a script [cannot teleport a seated avatar](https://create.secondlife.com/script-reference/functions/llteleportagent/). It does not say what happens when a viewer asks, so the engine always stands her up first.
 - OpenSimulator [seats her](https://github.com/opensim/opensim/blob/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d/OpenSim/Region/Framework/Scenes/ScenePresence.cs) as soon as it sends the offer. It names a linked object by its root and says nothing about an unknown object.
 - An alert has no field for its subject. The engine takes one as a refusal if it contains "sit", "sits", "sitting", "seat", "seats" or "seated".
+
+One false success remains possible. The region itself moves her to another seat just before the request, that report is delayed, and nothing newer had arrived. It can then count as proof. A `Stood` follows once the region reports the seat she asked for.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 

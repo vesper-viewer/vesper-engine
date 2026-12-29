@@ -16,6 +16,8 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(10);
 const BENCH: Uuid = [1; 16];
 const CHAIR: Uuid = [2; 16];
+/// The region can put her here by itself.
+const STOOL: Uuid = [3; 16];
 const THERE: Seated = Seated { same_object: true };
 const STAND_UP: u32 = 0x0001_0000;
 const MOST_STEPS: usize = 2_000_000;
@@ -35,6 +37,8 @@ struct Limits {
     unseats: u8,
     /// Reports without news. Regions send them for many reasons.
     repeats: u8,
+    /// How often the region moves her to another seat before the last request.
+    moves: u8,
     log_out: bool,
     closes: bool,
     waits: u8,
@@ -48,6 +52,7 @@ enum Action {
     Refuses,
     Unseats,
     Repeats,
+    Moves,
     Closes,
     ReachesRegion(Vec<u8>),
     ReachesViewer(Vec<u8>),
@@ -69,6 +74,7 @@ impl fmt::Debug for Action {
             Self::Offers => f.write_str("region offers the seat"),
             Self::Refuses => f.write_str("region refuses"),
             Self::Repeats => f.write_str("region repeats its last report"),
+            Self::Moves => f.write_str("region moves the avatar to a stool"),
             Self::Unseats => f.write_str("region unseats the avatar"),
             Self::Closes => f.write_str("region closes the circuit"),
             Self::WaitForDeadline => f.write_str("wait for the next deadline"),
@@ -99,6 +105,7 @@ struct Seen {
     refused: BTreeSet<usize>,
     unseated: u8,
     repeated: u8,
+    moved: u8,
     believed: Option<Uuid>,
     told_to_stand: bool,
     stood: bool,
@@ -393,6 +400,13 @@ impl Model for Limits {
             if world.seat.is_some() && world.seen.repeated < self.repeats {
                 actions.push(Action::Repeats);
             }
+            if world.seat.is_some()
+                && !world.waiting()
+                && world.seen.attempts.len() < self.wanted.len()
+                && world.seen.moved < self.moves
+            {
+                actions.push(Action::Moves);
+            }
             if self.closes {
                 actions.push(Action::Closes);
             }
@@ -428,6 +442,10 @@ impl Model for Limits {
             Action::Repeats => {
                 world.seen.repeated += 1;
                 world.says(attached_to(world.seat?[0].into()));
+            }
+            Action::Moves => {
+                world.seen.moved += 1;
+                world.take_seat(STOOL);
             }
             Action::Closes => {
                 world.says(Message::CloseCircuit);
@@ -490,6 +508,15 @@ impl Model for Limits {
                         || w.seen.silenced
                         || w.seen.believed.is_none()
                         || w.seen.believed == w.seat
+                },
+            ),
+            Property::always(
+                "she is not left waiting once she sits there and all news has arrived",
+                |_, w: &World| {
+                    let settled =
+                        w.to_viewer.is_empty() && w.to_region.is_empty() && w.owed.is_empty();
+                    let last = w.seen.attempts.last();
+                    !(settled && w.waiting() && last.is_some_and(|a| w.seat == Some(a.object)))
                 },
             ),
             Property::always(
@@ -565,6 +592,21 @@ const REGIONS: [Region; 3] = [
     Region::SeatsWhenTheOfferIsTaken,
 ];
 
+#[test]
+fn a_seat_the_region_chose_can_be_left() {
+    check_with_each_region("leave a stool", |region| Limits {
+        region,
+        wanted: &[BENCH, CHAIR],
+        starts_on_first: true,
+        unseats: 0,
+        repeats: 0,
+        moves: 1,
+        log_out: false,
+        closes: false,
+        waits: 0,
+    });
+}
+
 fn check_with_each_region(name: &'static str, limits: impl Fn(Region) -> Limits) {
     for region in REGIONS {
         println!("{region:?}");
@@ -580,6 +622,7 @@ fn sitting_settles_once_whatever_ends_it() {
         starts_on_first: false,
         unseats: 1,
         repeats: 1,
+        moves: 0,
         log_out: true,
         closes: true,
         waits: 2,
@@ -594,6 +637,7 @@ fn seats_can_be_changed() {
         starts_on_first: false,
         unseats: 1,
         repeats: 1,
+        moves: 0,
         log_out: false,
         closes: false,
         waits: 0,
@@ -608,6 +652,7 @@ fn a_seat_that_was_left_can_be_taken_again() {
         starts_on_first: true,
         unseats: 1,
         repeats: 0,
+        moves: 0,
         log_out: false,
         closes: false,
         waits: 0,

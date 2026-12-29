@@ -9,7 +9,7 @@ mod session;
 mod wire;
 
 pub use message::{
-    AgentData, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
+    AgentData, Alert, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
     ObjectId, RegionHandshake, SceneObject, Uuid,
 };
 pub use outcomes::Outcomes;

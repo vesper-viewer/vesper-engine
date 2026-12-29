@@ -136,6 +136,20 @@ pub struct SceneObject {
     pub parent: u32,
 }
 
+/// What a region tells the avatar. `Debug` hides it, because it can name objects and avatars.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Alert {
+    pub message: String,
+    /// The names of the notices that a viewer can translate.
+    pub notices: Vec<String>,
+}
+
+impl std::fmt::Debug for Alert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Alert([hidden])")
+    }
+}
+
 /// One region on the world map. Coordinates count regions, not meters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapBlock {
@@ -269,11 +283,7 @@ pub enum Message {
     ObjectUpdate(Vec<SceneObject>),
     /// The region tells this avatar something. An unreadable one decodes like
     /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
-    AlertMessage {
-        message: String,
-        /// The names of the notices that a viewer can translate.
-        notices: Vec<String>,
-    },
+    AlertMessage(Alert),
     /// The ID includes the frequency prefix. The payload excludes appended ACKs.
     Unknown {
         id: u32,
@@ -496,7 +506,7 @@ impl Message {
                 let _region_and_time_dilation: [u8; 10] = r.array()?;
                 Self::ObjectUpdate(r.blocks(SceneObject::read)?)
             }
-            _ => Self::AlertMessage {
+            _ => Self::AlertMessage(Alert {
                 message: text(r.short()?)?,
                 notices: if r.0.is_empty() {
                     Vec::new()
@@ -507,7 +517,7 @@ impl Message {
                         Ok(name)
                     })?
                 },
-            },
+            }),
         })
     }
 
@@ -778,7 +788,7 @@ impl Message {
                     object.write(w);
                 }
             }
-            Self::AlertMessage { message, notices } => {
+            Self::AlertMessage(Alert { message, notices }) => {
                 start(w, ALERT);
                 w.text(message, false)?;
                 w.0.push(count(notices.len())?);

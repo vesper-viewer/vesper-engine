@@ -76,6 +76,11 @@ impl Circuit {
         self.received.position_nearest_newest(sequence)
     }
 
+    /// The position of the newest packet so far.
+    pub fn newest_position(&self) -> i64 {
+        self.received.newest.unwrap_or(i64::MIN)
+    }
+
     pub fn last_heard(&self) -> Duration {
         self.last_heard
     }

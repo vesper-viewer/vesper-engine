@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::{
-    AgentData, MapBlock, Message, ObjectId, Packet, RegionHandshake, SceneObject, SessionPass, Uuid,
+    AgentData, Alert, MapBlock, Message, ObjectId, Packet, RegionHandshake, SceneObject,
+    SessionPass, Uuid,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,10 +65,10 @@ pub fn attached_to(parent: u32) -> Message {
 }
 
 pub fn alert(message: &str) -> Message {
-    Message::AlertMessage {
+    Message::AlertMessage(Alert {
         message: message.into(),
         notices: Vec::new(),
-    }
+    })
 }
 
 pub fn agent(login: u8) -> AgentData {
