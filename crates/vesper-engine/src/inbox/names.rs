@@ -234,20 +234,26 @@ fn numbers(text: &str, separator: char) -> Option<[u64; 3]> {
     parts?.try_into().ok()
 }
 
+/// How long HTTP allows an answer to be reused, after the time it already spent in a cache.
 #[cfg(feature = "display-names")]
-pub(super) fn keep_for<'a>(cache_control: impl Iterator<Item = &'a str>) -> Option<Duration> {
+pub(super) fn keep_for<'a>(
+    cache_control: impl Iterator<Item = &'a str>,
+    age: Option<&str>,
+) -> Option<Duration> {
+    let seconds = |text: &str| text.parse().map(Duration::from_secs);
     let mut lasts = None;
     for directive in cache_control.flat_map(|value| value.split(',')) {
         let directive = directive.trim().to_ascii_lowercase();
         if directive == "no-store" || directive == "no-cache" {
             return Some(Duration::ZERO);
         }
-        if let Some(seconds) = directive.strip_prefix("max-age=") {
-            let seconds = seconds.trim_matches('"').parse().unwrap_or_default();
-            lasts = Some(Duration::from_secs(seconds));
+        if let Some(value) = directive.strip_prefix("max-age=") {
+            let value = seconds(value.trim_matches('"')).unwrap_or_default();
+            lasts = Some(lasts.map_or(value, |lasts: Duration| lasts.min(value)));
         }
     }
-    lasts
+    let age = age.map(|age| seconds(age.trim()).unwrap_or(Duration::MAX));
+    lasts.map(|lasts| lasts.saturating_sub(age.unwrap_or_default()))
 }
 
 #[cfg(all(test, feature = "display-names"))]
@@ -356,13 +362,19 @@ mod tests {
 
     #[test]
     fn http_can_forbid_or_limit_keeping_an_answer() {
-        let seconds = |value: &str| keep_for([value].into_iter()).map(|time| time.as_secs());
+        let seconds = |value: &str| keep_for([value].into_iter(), None).map(|time| time.as_secs());
         assert_eq!(seconds("private"), None);
         assert_eq!(seconds("private, Max-Age=300"), Some(300));
         assert_eq!(seconds("max-age=300, no-store"), Some(0));
         assert_eq!(seconds("no-cache"), Some(0));
         assert_eq!(seconds("max-age=later"), Some(0));
-        assert_eq!(keep_for(std::iter::empty()), None);
+        assert_eq!(seconds("max-age=0, max-age=30"), Some(0));
+        let aged = |age| keep_for(["max-age=30"].into_iter(), Some(age));
+        assert_eq!(aged("10"), Some(Duration::from_secs(20)));
+        for stale in ["40", "old", ""] {
+            assert_eq!(aged(stale), Some(Duration::ZERO), "{stale}");
+        }
+        assert_eq!(keep_for(std::iter::empty(), Some("10")), None);
     }
 
     #[test]

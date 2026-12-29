@@ -161,10 +161,10 @@ Call `request_display_name(avatar)` while the session is active. It returns a re
 
 Call `text()` on a `DisplayName` when it does not matter whether the avatar chose it. Display names are not unique, so identify people by avatar ID.
 
-- Ask for as many names as you need. The engine looks up 40 at a time and never looks up the same name twice at once. A slow service delays neither chat nor other events.
+- Ask for as many names as you need. The engine looks up 40 at a time and never looks up the same name twice at once in one region. A slow service delays neither chat nor other events.
 - The engine remembers a name only if the service says for how long, and then for no longer. It keeps at most 1,000 names and forgets them when the session ends.
 - A name that is still on its way when the avatar arrives in another region is asked for again there. While she crosses, asking returns `NotActive`, as `send` does.
-- Names, avatar IDs and service addresses never appear in errors, `Debug` output or logs. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
+- Requested names, their avatar IDs and service addresses never appear in errors, `Debug` output or logs. `Debug` output of a `Friend` hides them too. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
 
 ## Development
 

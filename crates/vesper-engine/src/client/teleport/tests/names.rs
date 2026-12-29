@@ -55,6 +55,21 @@ fn a_lookup_under_way_when_she_arrives_is_asked_again_there() {
 }
 
 #[test]
+fn a_service_found_in_the_old_region_is_not_asked_after_she_arrives() {
+    let mut trip = Trip::start();
+    let queue = trip.harbor.poll();
+    let name = trip.client.request_display_name(AVATAR).unwrap();
+    let seed = trip.harbor.asked_for_service();
+    let (_, teleport) = trip.ask();
+    arrive(&mut trip, queue);
+    while trip.next() != arrived(teleport, "Mesa") {}
+    seed.respond(trip.harbor.service()).unwrap();
+    trip.harbor.quiet();
+    answer(&trip.mesa, "Ada");
+    assert_eq!(next_name(&trip), chosen(name, "Ada"));
+}
+
+#[test]
 fn a_lookup_that_the_old_region_drops_waits_for_the_new_one() {
     let (mut trip, queue, lookup, name, teleport) = look_up_and_leave();
     lookup.respond(Response::empty(503)).unwrap();

@@ -12,7 +12,8 @@ use std::{collections::BTreeMap, sync::mpsc::Sender, time::Duration};
 use vesper_proto::CircuitId;
 
 /// A login roster entry. Use the ID for conversations, even when two labels match.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` hides the ID and the names.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Friend {
     pub id: Uuid,
     /// Account-name fallback for local clients. Absent on Second Life.
@@ -22,6 +23,13 @@ pub struct Friend {
     pub display_name: Option<String>,
     /// True only while the region reports the friend online.
     pub online: bool,
+}
+
+impl std::fmt::Debug for Friend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut friend = f.debug_struct("Friend");
+        friend.field("online", &self.online).finish_non_exhaustive()
+    }
 }
 
 #[derive(Default)]
@@ -339,7 +347,9 @@ pub(crate) fn fetch(query: Query<'_>, limit: Duration) -> Option<Reply> {
     #[cfg(feature = "display-names")]
     let keep_for = {
         let values = response.headers().get_all("cache-control");
-        names::keep_for(values.iter().filter_map(|value| value.to_str().ok()))
+        let values = values.iter().filter_map(|value| value.to_str().ok());
+        let age = response.headers().get("age").map(|age| age.to_str().ok());
+        names::keep_for(values, age.map(Option::unwrap_or_default))
     };
     let body = response
         .body_mut()

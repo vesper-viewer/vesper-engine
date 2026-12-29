@@ -27,8 +27,8 @@ The [client tests](../../../../crates/vesper-engine/src/client/names/tests.rs) u
 
 - 46 waiting names, most asked for twice, take three lookups of 1, 40 and 5 different avatars. Nobody is looked up twice.
 - A friend and a request for the same avatar share one lookup. A failed request does not end the lookup of friends.
-- An answer that arrives after a new login is dropped.
-- A name is remembered only until the earlier of `display_name_expires` and the HTTP `max-age`. It is not remembered if neither is given, the date is unreadable or the answer says `no-store` or `no-cache`. At most 1,000 names of up to 255 bytes are kept, for one session.
+- An answer that arrives after a new login is dropped. If a logout or a teleport comes between finding the service and asking it, it is not asked.
+- A name is remembered only until the earlier of `display_name_expires` and the HTTP `max-age`, less the `Age` of the answer. It is not remembered if neither is given, the date is unreadable or the answer says `no-store` or `no-cache`. At most 1,000 names of up to 255 bytes are kept, for one session.
 
 The [teleport tests](../../../../crates/vesper-engine/src/client/teleport/tests/names.rs) arrive in a second region with its own web server during a lookup. The new region answers the request and the old region's late answer is dropped. If the lookup fails during a teleport, it is repeated once the teleport ends, in whichever region she is then.
 

@@ -45,12 +45,19 @@ impl Region {
         }
     }
 
-    pub(crate) fn open_names(&self) {
+    pub(crate) fn asked_for_service(&self) -> Request {
+        self.name_request("/seed")
+    }
+
+    pub(crate) fn service(&self) -> Page {
         let url = format!("http://{}/names", self.http.server_addr());
-        let answer =
-            format!("<llsd><map><key>GetDisplayNames</key><string>{url}</string></map></llsd>");
-        let request = self.name_request("/seed");
-        request.respond(Response::from_string(answer)).unwrap();
+        Response::from_string(format!(
+            "<llsd><map><key>GetDisplayNames</key><string>{url}</string></map></llsd>"
+        ))
+    }
+
+    pub(crate) fn open_names(&self) {
+        self.asked_for_service().respond(self.service()).unwrap();
     }
 
     pub(crate) fn asked(&self) -> (Request, Vec<Uuid>) {
@@ -366,6 +373,16 @@ fn logout_answers_a_waiting_name_and_a_late_one_never_crosses_logins() {
 }
 
 #[test]
+fn a_logout_before_the_service_is_known_ends_the_lookup_there() {
+    let visit = Visit::start();
+    visit.load_friend(avatar(2));
+    let seed = visit.region.asked_for_service();
+    visit.client.log_out();
+    seed.respond(visit.region.service()).unwrap();
+    visit.region.quiet();
+}
+
+#[test]
 fn a_close_and_a_crash_answer_every_waiting_name_before_closing() {
     for crash in [None, Some(Crash::Unlocked), Some(Crash::BeforeFlush)] {
         let visit = Visit::start();
@@ -443,4 +460,12 @@ fn debug_output_and_errors_hide_the_name() {
         assert!(!format!("{name:?}").contains("Private"));
         assert_eq!(name.text(), "Private Name");
     }
+    let friend = crate::Friend {
+        id: avatar(0xabcdef),
+        account_name: Some("Private Name".into()),
+        display_name: Some("Private Name".into()),
+        online: true,
+    };
+    let shown = format!("{:?}", Event::FriendChanged(friend));
+    assert!(!shown.contains("Private") && !shown.contains("abcdef"));
 }

@@ -47,8 +47,12 @@ pub(super) fn look_up(
     mut fetch: impl FnMut(Query<'_>, Duration) -> Option<Reply>,
 ) {
     let next = || lock(&*shared.upgrade()?).next_lookup(worker);
+    let still_wanted = || {
+        let shared = shared.upgrade();
+        shared.is_some_and(|shared| lock(&shared).inbox.names.is_run_by(worker))
+    };
     while let Some(lookup) = next() {
-        let answer = catch_unwind(AssertUnwindSafe(|| lookup.ask(&mut fetch)));
+        let answer = catch_unwind(AssertUnwindSafe(|| lookup.ask(&mut fetch, still_wanted)));
         let Some(shared) = shared.upgrade() else {
             return;
         };
@@ -57,11 +61,15 @@ pub(super) fn look_up(
 }
 
 impl Lookup {
-    fn ask(&self, fetch: &mut impl FnMut(Query<'_>, Duration) -> Option<Reply>) -> Answer {
+    fn ask(
+        &self,
+        fetch: &mut impl FnMut(Query<'_>, Duration) -> Option<Reply>,
+        still_wanted: impl Fn() -> bool,
+    ) -> Answer {
         let mut fetch = |query: Query<'_>| fetch(query, self.limit);
         let opened = self.directory.clone().or_else(|| {
             let (origin, seed) = self.endpoint.as_ref()?;
-            Directory::open(origin, seed, &mut fetch)
+            Directory::open(origin, seed, &mut fetch).filter(|_| still_wanted())
         });
         let Some(directory) = opened else {
             return Answer::NoService;
