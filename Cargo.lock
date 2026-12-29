@@ -885,6 +885,7 @@ dependencies = [
 name = "vesper-engine"
 version = "0.1.0"
 dependencies = [
+ "log",
  "md5",
  "mio",
  "roxmltree",

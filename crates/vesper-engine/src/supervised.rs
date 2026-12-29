@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Private Linux sign-in. Immediate logout and interactive chat have separate entry points.
 
-mod device;
-
 use crate::{
-    Credentials, LoginError,
+    Credentials, LoginError, device,
     login::{self, Grant},
     logout::immediate_logout,
 };
@@ -41,16 +39,7 @@ pub fn check_terminal() -> Result<(), &'static str> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal()) {
         return Err("An interactive terminal is required.");
     }
-    if [
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "OPENSSL_CONF",
-        "OPENSSL_MODULES",
-        "SSLKEYLOGFILE",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
+    if device::custom_tls() {
         return Err("Custom TLS settings are unsupported.");
     }
     Ok(())
@@ -82,8 +71,9 @@ fn authorize(
     if !prompts.confirm() || prompts.cancelled() {
         return Err("Cancelled before sign-in.");
     }
-    let fields =
-        device::fields(source).ok_or("Required Linux fields unavailable. Nothing sent.")?;
+    let fields = device::fields(source)
+        .ok_or("Required Linux fields unavailable. Nothing sent.")?
+        + &login::consent(false, false);
     if prompts.cancelled() {
         return Err("Cancelled before sign-in.");
     }

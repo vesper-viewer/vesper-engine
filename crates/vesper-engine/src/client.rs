@@ -6,9 +6,11 @@ mod loudness_tests;
 mod picture;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 pub use picture::PictureError;
 
+#[cfg(all(feature = "unattended-login", target_os = "linux"))]
+use crate::unattended;
 use crate::{
     Friend, clock,
     inbox::{self, Inbox},
@@ -346,6 +348,7 @@ enum Mode {
     Rehearsal,
     #[cfg(any(
         all(feature = "supervised-chat", target_os = "linux"),
+        all(feature = "unattended-login", target_os = "linux"),
         all(feature = "ios-login", unix)
     ))]
     Grid,
@@ -511,6 +514,40 @@ impl Client {
         Ok(crate::IosLogin { person, new_trust })
     }
 
+    /// Sign in with nobody at the keyboard. Terms and notices that the login server requires
+    /// are accepted and reported. Call this off the UI thread, because each of up to three
+    /// requests can block for a minute. [`Event::Active`] or [`Event::Closed`] follows.
+    /// [`Self::log_out`] cancels as it does for [`Self::log_in`].
+    #[cfg(all(feature = "unattended-login", target_os = "linux"))]
+    pub fn log_in_unattended(
+        &self,
+        destination: unattended::Destination<'_>,
+        login: &unattended::Login,
+    ) -> Result<unattended::SignedIn, unattended::Refused> {
+        let mut accepted = unattended::Accepted::default();
+        let result = if lock(&self.state).crashed {
+            Err(unattended::Refusal::ClientFailed)
+        } else {
+            self.enter(
+                Mode::Grid,
+                || false,
+                || {
+                    unattended::authenticate(
+                        &unattended::Route::to(destination)?,
+                        login,
+                        || lock(&self.state).session.can_answer_challenge(),
+                        login::exchange,
+                        &mut accepted,
+                    )
+                },
+            )
+        };
+        match result {
+            Ok((person, _)) => Ok(unattended::SignedIn { person, accepted }),
+            Err(reason) => Err(unattended::Refused { reason, accepted }),
+        }
+    }
+
     /// Enter a disposable loopback region for the interactive chat rehearsal.
     /// Cancellation during login closes a late grant without enabling chat.
     #[cfg(feature = "chat-rehearsal")]
@@ -555,18 +592,19 @@ impl Client {
         Ok(self.activate(mode, grant, transport, cancelled).0)
     }
 
-    fn enter(
+    fn enter<E: From<LoginError>>(
         &self,
         mode: Mode,
         cancelled: impl Fn() -> bool,
-        request: impl FnOnce() -> Result<Grant, LoginError>,
-    ) -> Result<(Person, Option<String>), LoginError> {
+        request: impl FnOnce() -> Result<Grant, E>,
+    ) -> Result<(Person, Option<String>), E> {
         {
             let mut state = lock(&self.state);
             if state.crashed {
                 return Err(LoginError::Request(
                     "the last session failed, use a new client".into(),
-                ));
+                )
+                .into());
             }
             state.session.start_login().map_err(|_| LoginError::Busy)?;
         }
@@ -810,13 +848,16 @@ struct Transport {
     waker: Waker,
 }
 
-fn connect(
+fn connect<E: From<LoginError>>(
     mode: Mode,
-    request: impl FnOnce() -> Result<Grant, LoginError>,
-) -> Result<(Grant, Transport), LoginError> {
+    request: impl FnOnce() -> Result<Grant, E>,
+) -> Result<(Grant, Transport), E> {
     let transport = open_socket(mode).map_err(LoginError::Socket)?;
     let grant = request()?;
-    #[cfg(all(feature = "ios-login", unix))]
+    #[cfg(any(
+        all(feature = "unattended-login", target_os = "linux"),
+        all(feature = "ios-login", unix)
+    ))]
     if mode == Mode::Grid {
         return match transport.connect_grid(grant.simulator.into()) {
             Ok(transport) => Ok((grant, transport)),
@@ -827,7 +868,8 @@ fn connect(
                     "region entry failed, logout unconfirmed"
                 }
                 .into(),
-            )),
+            )
+            .into()),
         };
     }
     transport
@@ -876,6 +918,7 @@ fn retired(port: u16) -> bool {
 
 #[cfg(any(
     all(feature = "supervised-chat", target_os = "linux"),
+    all(feature = "unattended-login", target_os = "linux"),
     all(feature = "ios-login", unix)
 ))]
 impl Transport {
@@ -897,6 +940,7 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     let mut socket = match mode {
         #[cfg(any(
             all(feature = "supervised-chat", target_os = "linux"),
+            all(feature = "unattended-login", target_os = "linux"),
             all(feature = "ios-login", unix)
         ))]
         Mode::Grid => {
@@ -1101,6 +1145,7 @@ impl State {
             Mode::Rehearsal => self.session.send_once(message, now),
             #[cfg(any(
                 all(feature = "supervised-chat", target_os = "linux"),
+                all(feature = "unattended-login", target_os = "linux"),
                 all(feature = "ios-login", unix)
             ))]
             Mode::Grid => self.session.send_once(message, now),
@@ -1403,6 +1448,7 @@ fn a_new_login_skips_a_recently_retired_port() {
 
 #[cfg(any(
     all(feature = "supervised-chat", target_os = "linux"),
+    all(feature = "unattended-login", target_os = "linux"),
     all(feature = "ios-login", unix)
 ))]
 #[test]

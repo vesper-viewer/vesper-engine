@@ -17,8 +17,14 @@ ios-login-fixture = ["ios-login"]
 supervised-chat = ["supervised-login", "rustix/net"]
 chat-rehearsal = []
 supervised-login = []
+unattended-login = ["rustix/net", "dep:log"]
+
+[[example]]
+name = "unattended"
+required-features = ["unattended-login"]
 
 [dependencies]
+log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"], optional = true }
 md5 = "0.8"
 mio = { version = "1", features = ["net", "os-poll"] }
 roxmltree = "0.21"

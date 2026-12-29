@@ -28,6 +28,7 @@ jobs:
       - name: Check login, consent and chat on local fixtures
         run: |
           scripts/test-login
+          scripts/test-unattended
           cargo build --locked -p vesper-cli --features supervised-login --bin vesper-sign-in
           cargo build --locked -p vesper-cli --features supervised-chat --bin vesper-chat
           scripts/test-sign-in

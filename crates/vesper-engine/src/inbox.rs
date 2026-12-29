@@ -214,7 +214,10 @@ fn agni_origin(url: &str) -> Option<&str> {
     Some(origin)
 }
 
-#[cfg(all(feature = "ios-login", unix))]
+#[cfg(any(
+    all(feature = "unattended-login", target_os = "linux"),
+    all(feature = "ios-login", unix)
+))]
 impl Inbox {
     pub fn use_agni_directory(&mut self) {
         self.display_only = true;

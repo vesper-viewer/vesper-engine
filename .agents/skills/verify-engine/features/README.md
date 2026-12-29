@@ -12,6 +12,8 @@
 
 [Verify iPhone sign-in offline](ios-login.md) covers the device-only route, identity, challenge and connected session.
 
+[Verify unattended sign-in](unattended.md) covers the stored password hash, automatic acceptance of terms and notices, refusal reasons and secrets in logs.
+
 [Verify chat](chat.md) covers login, CLI commands, nearby and direct messages, typing, profile lookups, send outcomes and logout.
 
 [Verify friends and offline messages](friends.md) covers roster identity, name resolution, presence ordering and stored IMs across sign-ins.
