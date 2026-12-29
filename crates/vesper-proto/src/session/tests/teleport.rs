@@ -13,16 +13,16 @@ const RETRY: Duration = Duration::from_secs(30);
 const NOWHERE: CircuitId = CircuitId(0);
 
 /// Two regions. Nothing travels until a test carries it.
-struct Trip {
-    viewer: Session,
-    old: Simulator,
-    old_circuit: CircuitId,
-    new: Simulator,
-    now: Duration,
+pub(super) struct Trip {
+    pub viewer: Session,
+    pub old: Simulator,
+    pub old_circuit: CircuitId,
+    pub new: Simulator,
+    pub now: Duration,
 }
 
 impl Trip {
-    fn active() -> Self {
+    pub fn active() -> Self {
         let mut viewer = Session::new();
         viewer.start_login().unwrap();
         viewer.login_succeeded(pass(1), Duration::ZERO).unwrap();
@@ -39,7 +39,7 @@ impl Trip {
     }
 
     /// Carries everything both ways until nobody has anything to say.
-    fn carry(&mut self) {
+    pub fn carry(&mut self) {
         while let Some((circuit, datagram)) = self.viewer.poll_transmit() {
             let region = if circuit == self.old_circuit {
                 &mut self.old
@@ -52,13 +52,13 @@ impl Trip {
         }
     }
 
-    fn lose(&mut self) -> Vec<(CircuitId, Message)> {
+    pub fn lose(&mut self) -> Vec<(CircuitId, Message)> {
         std::iter::from_fn(|| self.viewer.poll_transmit())
             .map(|(circuit, datagram)| (circuit, Packet::decode(&datagram).unwrap().message))
             .collect()
     }
 
-    fn events(&mut self) -> Vec<Event> {
+    pub fn events(&mut self) -> Vec<Event> {
         std::iter::from_fn(|| self.viewer.poll_event())
             .filter(|event| {
                 !matches!(event, Event::Message(message)
@@ -67,25 +67,25 @@ impl Trip {
             .collect()
     }
 
-    fn old_says(&mut self, message: Message) {
+    pub fn old_says(&mut self, message: Message) {
         let datagram = self.old.send(message);
         self.viewer
             .receive(self.old_circuit, &datagram, self.now)
             .unwrap();
     }
 
-    fn new_says(&mut self, message: Message) {
+    pub fn new_says(&mut self, message: Message) {
         let circuit = self.viewer.circuit().unwrap();
         let datagram = self.new.send(message);
         self.viewer.receive(circuit, &datagram, self.now).unwrap();
     }
 
-    fn chat(&mut self, text: &str) -> SendId {
+    pub fn chat(&mut self, text: &str) -> SendId {
         self.viewer.send(chat_out(1, text), self.now).unwrap()
     }
 
     /// A message the old region never confirms, then an accepted request for the new region.
-    fn ask(&mut self) -> (SendId, SendId) {
+    pub fn ask(&mut self) -> (SendId, SendId) {
         let waiting = self.viewer.send_once(chat_out(1, "waiting"), self.now);
         self.lose();
         let request = self.viewer.teleport("mesa", self.now).unwrap();
@@ -93,13 +93,13 @@ impl Trip {
         (waiting.unwrap(), request)
     }
 
-    fn granted(&mut self) -> Option<CircuitId> {
+    pub fn granted(&mut self) -> Option<CircuitId> {
         self.viewer
             .begin_move(agent(1).agent_id, NEXT_HANDLE, self.now)
     }
 
     /// Ticks through every deadline while everything sent is lost, until this many events appear.
-    fn wait_for(&mut self, count: usize) -> Vec<Event> {
+    pub fn wait_for(&mut self, count: usize) -> Vec<Event> {
         let mut events = self.events();
         while events.len() < count {
             self.now = self.viewer.deadline().unwrap();
@@ -110,7 +110,7 @@ impl Trip {
         events
     }
 
-    fn still_chats_in(&mut self, region: &str) {
+    pub fn still_chats_in(&mut self, region: &str) {
         assert_eq!(self.viewer.region(), Some(region));
         assert_eq!(self.viewer.region_id(), Some(region_id(region)));
         let id = self.chat("after");

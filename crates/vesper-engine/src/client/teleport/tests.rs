@@ -7,7 +7,9 @@ mod names;
 #[cfg(feature = "nearby-avatars")]
 mod nearby;
 #[cfg(feature = "display-names")]
-mod opensim;
+pub(crate) mod opensim;
+#[cfg(feature = "sitting")]
+mod sitting;
 
 use super::super::{
     Client, Conversation, Crash, Event, ProfileError, SendError, lock,

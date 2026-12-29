@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{AgentData, MapBlock, Message, Packet, RegionHandshake, SessionPass};
+use crate::{
+    AgentData, MapBlock, Message, ObjectId, Packet, RegionHandshake, SceneObject, SessionPass, Uuid,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const REGION: &str = "Harbor";
@@ -39,6 +41,32 @@ pub fn refusal(reason: &str) -> Message {
     Message::TeleportFailed {
         agent_id: agent(1).agent_id,
         reason: reason.into(),
+    }
+}
+
+pub fn offer(object: Uuid) -> Message {
+    Message::AvatarSitResponse(ObjectId(object))
+}
+
+pub fn standing() -> Message {
+    attached_to(0)
+}
+
+pub fn attached_to(parent: u32) -> Message {
+    let report = |id, parent| SceneObject {
+        id: ObjectId(id),
+        parent,
+    };
+    Message::ObjectUpdate(vec![
+        report(agent(1).agent_id, parent),
+        report([0x33; 16], 77),
+    ])
+}
+
+pub fn alert(message: &str) -> Message {
+    Message::AlertMessage {
+        message: message.into(),
+        notices: Vec::new(),
     }
 }
 

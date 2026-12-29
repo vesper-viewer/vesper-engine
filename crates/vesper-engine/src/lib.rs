@@ -53,6 +53,8 @@ pub mod unattended;
 
 #[cfg(feature = "conferences")]
 pub use client::ConferenceError;
+#[cfg(feature = "sitting")]
+pub use client::SitError;
 #[cfg(feature = "region-events")]
 pub use client::TeleportError;
 pub use client::{
@@ -70,6 +72,8 @@ pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehears
 #[cfg(feature = "nearby-avatars")]
 pub use nearby::{Nearby, NearbyAvatar, NearbyEvent, Position};
 pub use uuid::Uuid;
+#[cfg(feature = "sitting")]
+pub use vesper_proto::SitFailure;
 #[cfg(feature = "region-events")]
 pub use vesper_proto::TeleportFailure;
 pub use vesper_proto::{CloseReason, SendId};

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod posture;
 mod teleport;
 #[cfg(test)]
 mod tests;
@@ -7,6 +8,8 @@ use crate::{
     AgentData, CoarseLocations, Error, MapBlock, Message, Packet, Uuid,
     circuit::{Circuit, Purpose, Receipt},
 };
+use posture::Posture;
+pub use posture::SitFailure;
 use std::{collections::VecDeque, time::Duration};
 use teleport::Journey;
 pub use teleport::TeleportFailure;
@@ -26,7 +29,7 @@ pub struct SessionPass {
     pub circuit_code: u32,
 }
 
-/// Names one send, capability request or teleport. Never reused by the same [`Session`].
+/// Names one send, capability request, teleport or request to sit. Never reused by the same [`Session`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SendId(u64);
 
@@ -69,7 +72,15 @@ pub enum Event {
         request: SendId,
         result: Result<String, TeleportFailure>,
     },
-    /// The session ended. Every send and teleport has had its outcome by now.
+    /// The one result of a [`Session::sit`].
+    Sat {
+        request: SendId,
+        result: Result<(), SitFailure>,
+    },
+    /// The avatar no longer sits where the last successful [`Event::Sat`] put it. It may sit
+    /// elsewhere. Arriving in another region ends the seat too, without this event.
+    Stood,
+    /// The session ended. Every send, teleport and request to sit has had its outcome by now.
     Closed(CloseReason),
 }
 
@@ -98,6 +109,8 @@ pub enum SessionError {
     NotActive,
     /// One teleport at a time.
     TeleportUnderWay,
+    /// One request to sit at a time.
+    SitUnderWay,
     /// The session sends this message itself.
     Reserved,
     Packet(Error),
@@ -110,6 +123,7 @@ impl std::fmt::Display for SessionError {
             Self::NoLogin => f.write_str("no login is under way"),
             Self::NotActive => f.write_str("the session is not active"),
             Self::TeleportUnderWay => f.write_str("a teleport is already under way"),
+            Self::SitUnderWay => f.write_str("a request to sit is already under way"),
             Self::Reserved => f.write_str("the session sends this message itself"),
             Self::Packet(error) => error.fmt(f),
         }
@@ -195,8 +209,8 @@ impl std::error::Error for SessionError {}
 /// [`poll_event`]: Self::poll_event
 /// [`tick`]: Self::tick
 /// [`deadline`]: Self::deadline
-#[derive(Debug, Default)]
-#[cfg_attr(test, derive(Clone, PartialEq))]
+#[derive(Default)]
+#[cfg_attr(test, derive(Clone, Debug, PartialEq))]
 pub struct Session {
     phase: Phase,
     entry_failed: bool,
@@ -204,6 +218,13 @@ pub struct Session {
     events: VecDeque<Event>,
     sends: u64,
     circuits: u32,
+}
+
+#[cfg(not(test))]
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Session([hidden])")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -237,6 +258,7 @@ struct Connection {
     circuit_code: u32,
     circuit: Circuit,
     stage: Stage,
+    posture: Posture,
     cleanup_on_entry_failure: bool,
 }
 
@@ -418,6 +440,7 @@ impl Session {
                     return;
                 };
                 for connection in online.held_mut() {
+                    connection.fail_to_sit(SitFailure::Interrupted, &mut self.events, now);
                     connection.log_out(now);
                 }
             }
@@ -471,6 +494,9 @@ impl Session {
                 | Message::MapNameRequest { .. }
                 | Message::TeleportLocationRequest { .. }
                 | Message::TeleportCancel(_)
+                | Message::AgentRequestSit { .. }
+                | Message::AgentSit(_)
+                | Message::AgentUpdate { .. }
         ) {
             return Err(SessionError::Reserved);
         }
@@ -496,6 +522,7 @@ impl Session {
         }
         let packet = Packet::decode(datagram)?;
         self.expire_journey(now);
+        self.expire_sit(now);
         let Some(connection) = self.phase.connection(circuit) else {
             return Ok(());
         };
@@ -508,7 +535,7 @@ impl Session {
             match purpose {
                 Purpose::OpenCircuit => connection.opened(now),
                 Purpose::Send(id) => self.events.push_back(Event::Acknowledged(id)),
-                Purpose::EnterRegion | Purpose::Teleport | Purpose::Other => {}
+                Purpose::EnterRegion | Purpose::Teleport | Purpose::Sit | Purpose::Other => {}
             }
         }
         let turn = new_message
@@ -538,6 +565,7 @@ impl Session {
     /// Resends, pings and gives up as needed. Safe to call at any time.
     pub fn tick(&mut self, now: Duration) {
         self.expire_journey(now);
+        self.expire_sit(now);
         let Phase::Online(online) = &self.phase else {
             return;
         };
@@ -581,7 +609,7 @@ impl Session {
                         && matches!(connection.stage, Stage::Entering { moved: false, .. });
                 }
                 Purpose::Send(id) => self.events.push_back(Event::Unconfirmed(id)),
-                Purpose::Teleport | Purpose::Other => {}
+                Purpose::Teleport | Purpose::Sit | Purpose::Other => {}
             }
         }
         connection.circuit.ping_if_due(now);
@@ -603,7 +631,10 @@ impl Session {
         online
             .held()
             .flat_map(|connection| [Some(connection.timeout()), connection.circuit.deadline()])
-            .chain([online.journey.as_ref().map(Journey::deadline)])
+            .chain([
+                online.journey.as_ref().map(Journey::deadline),
+                online.here.posture.deadline(),
+            ])
             .flatten()
             .min()
     }
@@ -669,6 +700,7 @@ impl Session {
         let last = std::iter::from_fn(|| connection.circuit.poll_transmit());
         self.farewell
             .extend(last.map(|datagram| (connection.id, datagram)));
+        self.events.extend(connection.posture.interrupt());
         for purpose in connection.circuit.into_unacknowledged() {
             if let Purpose::Send(id) = purpose {
                 self.events.push_back(Event::Unconfirmed(id));
@@ -730,6 +762,7 @@ impl Connection {
             circuit_code,
             circuit: Circuit::new(now),
             stage: Stage::Opening { greeted: false },
+            posture: Posture::default(),
             cleanup_on_entry_failure: false,
         };
         connection.send_control(
@@ -865,15 +898,33 @@ impl Connection {
             self.stage,
             Stage::Finishing { .. } | Stage::LoggingOut { .. }
         );
-        if let Message::CoarseLocationUpdate(locations) = message {
-            if !leaving {
-                events.push_back(Event::Locations {
-                    circuit: self.id,
-                    position: self.circuit.position(sequence),
-                    locations,
-                });
+        let position = self.circuit.position(sequence);
+        match message {
+            Message::CoarseLocationUpdate(locations) => {
+                if !leaving {
+                    events.push_back(Event::Locations {
+                        circuit: self.id,
+                        position,
+                        locations,
+                    });
+                }
+                return None;
             }
-            return None;
+            Message::AvatarSitResponse(object) => {
+                self.seat_offered(object, position, events, now);
+                return None;
+            }
+            Message::ObjectUpdate(objects) => {
+                if !leaving {
+                    self.objects_reported(&objects, position, events);
+                }
+                return None;
+            }
+            Message::AlertMessage {
+                ref message,
+                ref notices,
+            } => self.alerted(message, notices, events, now),
+            _ => {}
         }
         let online = matches!(message, Message::OnlineNotification(_));
         if let Message::OnlineNotification(avatars) | Message::OfflineNotification(avatars) =
@@ -882,7 +933,7 @@ impl Connection {
             if !leaving {
                 events.push_back(Event::Presence {
                     circuit: self.id,
-                    position: self.circuit.position(sequence),
+                    position,
                     online,
                     avatars,
                 });

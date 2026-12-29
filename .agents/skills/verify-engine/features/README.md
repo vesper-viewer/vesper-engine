@@ -28,6 +28,8 @@
 
 [Verify nearby avatars](nearby.md) covers who is in the region, rough positions, arrivals and departures, a teleport, a full region and processor use.
 
+[Verify sitting](sit.md) covers sitting on an object by ID, refusals, standing up and a teleport from a seat.
+
 [Rehearse terminal chat](chat-rehearsal.md) covers the opt-in Linux client, one test peer and explicit sends with local fixtures.
 
 [Verify the private Linux chat candidate](supervised-chat.md) covers the separate build, offline checks and the approval required before a human session.

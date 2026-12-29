@@ -24,6 +24,7 @@ pub(crate) enum Purpose {
     EnterRegion,
     Send(SendId),
     Teleport,
+    Sit,
     Other,
 }
 
@@ -90,9 +91,8 @@ impl Circuit {
             .retain(|sent| matches!(sent.purpose, Purpose::OpenCircuit | Purpose::Send(_)));
     }
 
-    pub fn stop_teleport(&mut self) {
-        self.unacknowledged
-            .retain(|sent| sent.purpose != Purpose::Teleport);
+    pub fn stop_resending(&mut self, purpose: Purpose) {
+        self.unacknowledged.retain(|sent| sent.purpose != purpose);
     }
 
     pub fn start_pings(&mut self, now: Duration) {

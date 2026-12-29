@@ -20,6 +20,7 @@ conferences = ["region-events"]
 display-names = ["dep:log"]
 nearby-avatars = []
 region-events = ["dep:base64", "dep:log"]
+sitting = []
 supervised-login = []
 unattended-login = ["rustix/net", "dep:log"]
 

@@ -18,7 +18,7 @@ For an opt-in Linux [terminal chat rehearsal](.agents/skills/verify-engine/featu
 
 Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
-Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms. Run `scripts/test-chat --nearby` to check only who comes and goes.
+Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms. Run `scripts/test-chat --nearby` to check only who comes and goes, or `scripts/test-chat --sit` to check only sitting.
 
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.
 
@@ -144,6 +144,8 @@ With the `region-events` feature, a program can send the avatar to another regio
 
 Once the region agrees, `send` returns `NotActive` until the result, usually for less than a second. A message still waiting when she arrives becomes `Unconfirmed` and is not sent again. A pending profile request ends as unavailable, and a picture that has not arrived can come back empty. Ask again for either.
 
+If she sits on something your program asked for, she [stands up first](#sitting).
+
 The engine follows only the teleports that your program asks for. If someone else moves the avatar, it does not follow her, and the region she left normally closes the session.
 
 ## Display names
@@ -187,6 +189,25 @@ A `Position` has `x` and `y` in whole meters and a `height` in steps of four met
 - **Session end.** The list ends when logout begins. Drop what you kept on `Closed`.
 - The snapshot can be ahead of the events you have read. Compare its `region` with the one you expect.
 - Avatars have IDs only. [Ask for a name](#display-names) if you need one. IDs and positions never appear in errors, logs or `Debug` output.
+
+## Sitting
+
+With the optional `sitting` feature, a program can ask the avatar to sit on an object. This has been tested on local OpenSimulator regions only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/sit.md#protocol-evidence-and-limits).
+
+Call `sit(object)` with the ID of an object in the avatar's region. It returns a request ID, or an error if nothing was asked. Only one request runs at a time, and none during a teleport. `Event::Sat { request, result }` with that ID arrives once, within 10 seconds. The object decides where on it she sits. If she already sits there, the answer is `Ok` at once. If she sits elsewhere, she stands up first.
+
+`Ok` means that the region answered with a seat and reported her as attached to an object. Her position plays no part.
+
+| `SitFailure` | What to do |
+| --- | --- |
+| `Refused(reason)` | She did not sit down. Show or log the reason. |
+| `NoAnswer` | Regions often say nothing about an object that is unknown or too far away. Check the ID and wait more than 30 seconds before you ask again. She can still sit down late without another event. |
+| `Interrupted` | A teleport, a logout or the end of the session came first. |
+
+- **Standing up.** `Event::Stood` arrives when the region reports that she left the seat. This adds no network traffic. There is no event for a seat that `Sat` did not confirm.
+- **Teleport.** The engine stands her up just before it asks the region to move her, so `Stood` can arrive before `Teleported`. An unknown or offline destination leaves her seated. If the region refuses to move her, she can be left standing. After a teleport, ask her to sit again.
+- **Movement.** She does not walk to the object. Sitting on the ground is not supported.
+- Object IDs never appear in errors, logs or `Debug` output.
 
 ## Conferences
 

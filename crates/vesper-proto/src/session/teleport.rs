@@ -125,7 +125,7 @@ impl Session {
         let current = here.region.clone().filter(|current| same(current, name));
         if current.is_none() {
             // A cancellation sent again now could end this attempt.
-            here.circuit.stop_teleport();
+            here.circuit.stop_resending(Purpose::Teleport);
             let request = Message::MapNameRequest {
                 agent: here.agent,
                 name: name.to_owned(),
@@ -179,7 +179,7 @@ impl Session {
         journey.step = Step::Crossing;
         journey.deadline += ENTRY_GRACE;
         journey.doubtful_refusal = None;
-        online.here.circuit.stop_teleport();
+        online.here.circuit.stop_resending(Purpose::Teleport);
         let pass = SessionPass {
             agent: online.here.agent,
             circuit_code: online.here.circuit_code,
@@ -277,7 +277,8 @@ impl Session {
                 let region_handle = corner(region.x) << 32 | corner(region.y);
                 journey.step = Step::Asked { region_handle };
                 let here = &mut online.here;
-                here.circuit.stop_teleport();
+                here.circuit.stop_resending(Purpose::Teleport);
+                here.stand_up_before_teleport(&mut self.events, now);
                 here.send_control(
                     Message::TeleportLocationRequest {
                         agent: here.agent,
@@ -322,7 +323,7 @@ impl Session {
             .left
             .take()
             .map(|left| std::mem::replace(&mut online.here, left));
-        online.here.circuit.stop_teleport();
+        online.here.circuit.stop_resending(Purpose::Teleport);
         let asked = !matches!(journey.step, Step::Finding { .. });
         if asked && matches!(failure, TeleportFailure::Refused(_)) && now < journey.deadline {
             online.doubt_refusals_until = now + REFUSAL_ON_THE_WAY;
@@ -407,7 +408,7 @@ fn same(one: &str, other: &str) -> bool {
 
 /// A refusal is shown and logged by programs, so it must not carry an address, a code or an ID.
 /// Only plain words and small numbers are certain not to.
-fn without_addresses(reason: &str, circuit_code: u32) -> String {
+pub(super) fn without_addresses(reason: &str, circuit_code: u32) -> String {
     let words = reason.split_whitespace().map(|word| {
         if is_plain(word, circuit_code) {
             word

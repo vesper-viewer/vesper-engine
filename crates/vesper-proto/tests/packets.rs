@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+use std::time::Duration;
 use vesper_proto::{
     AgentData, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
-    Packet, RegionHandshake,
+    ObjectId, Packet, RegionHandshake, SceneObject, Session, SessionPass,
 };
 
 const AGENT: AgentData = AgentData {
@@ -12,15 +13,20 @@ const POSITION: [f32; 3] = [123.5, 45.25, 22.75];
 const NAME: &str = "Zoë Resident";
 const CHAT: &str = "Hello, 世界 🌙";
 
-fn sample(hex: &str, message: Message) -> Vec<u8> {
+fn bytes(hex: &str) -> Vec<u8> {
     assert!(hex.len().is_multiple_of(2));
-    let wire: Vec<u8> = hex
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
+    let pairs = hex.as_bytes().as_chunks::<2>().0.iter();
+    pairs
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect();
+        .collect()
+}
+
+fn read(hex: &str) -> Message {
+    Packet::decode(&bytes(hex)).unwrap().message
+}
+
+fn sample(hex: &str, message: Message) -> Vec<u8> {
+    let wire = bytes(hex);
     let mut expected = Packet::new(0x01020304, message);
     expected.reliable = !matches!(
         expected.message,
@@ -37,6 +43,9 @@ fn sample(hex: &str, message: Message) -> Vec<u8> {
             Message::ImprovedInstantMessage(_) => end == wire.len() - 4,
             Message::TeleportFailed { .. } => end == wire.len() - 1,
             Message::CoarseLocationUpdate(_) => end >= 8,
+            // The last two bytes are one run of zeros.
+            Message::AvatarSitResponse(_) => end >= 7 && end != wire.len() - 1,
+            Message::AlertMessage { .. } => end >= 10,
             _ => false,
         };
         assert_eq!(
@@ -139,6 +148,137 @@ fn coarse_locations() {
     for end in 8..wire.len() {
         assert_eq!(Packet::decode(&wire[..end]).unwrap().message, unread);
     }
+}
+
+#[test]
+fn asking_for_a_seat() {
+    let object = ObjectId([0xb0; 16]);
+    sample(
+        concat!(
+            "c001020304000611111111111111111111111111111111222222222222222222",
+            "22222222222222b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000c",
+        ),
+        Message::AgentRequestSit {
+            agent: AGENT,
+            object,
+        },
+    );
+    sample(
+        concat!(
+            "4001020304000711111111111111111111111111111111222222222222222222",
+            "22222222222222",
+        ),
+        Message::AgentSit(AGENT),
+    );
+    sample(
+        concat!(
+            "c001020304000411111111111111111111111111111111222222222222222222",
+            "222222222222220027803f000e803f000e803f0003420002010002",
+        ),
+        Message::AgentUpdate {
+            agent: AGENT,
+            control_flags: 0x0001_0000,
+        },
+    );
+    sample(
+        "c0010203040015b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00032",
+        Message::AvatarSitResponse(object),
+    );
+    assert_eq!(
+        read(concat!(
+            "c0010203040015b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00100033f0006803e00",
+            "083333333f0003c00006803f0003400006803f0001",
+        )),
+        Message::AvatarSitResponse(object)
+    );
+}
+
+#[test]
+fn alerts() {
+    let alert = |notices| Message::AlertMessage {
+        message: "No room to sit here".into(),
+        notices,
+    };
+    sample(
+        concat!(
+            "400102030400ffff0086144e6f20726f6f6d20746f2073697420686572650001",
+            "0c4e6f526f6f6d546f536974000000",
+        ),
+        alert(vec!["NoRoomToSit".into()]),
+    );
+    assert_eq!(
+        read("400102030400ffff0086144e6f20726f6f6d20746f20736974206865726500"),
+        alert(vec![])
+    );
+}
+
+const SEATED_AVATAR_AND_SEAT: &str = concat!(
+    "c001020304000c00010504000207060001ffff02090004111111111111111111",
+    "111111111111110700032f0400016666e63e9a99193f3333f33f4c0505050505",
+    "0505050505050505050505050505050505050505050505050505050505050505",
+    "0505050505050505050505050505050505050505050505050505050505050505",
+    "0505050505050534120002100003100001010001020001646400020102030405",
+    "060703000104000105000103000109090901081c000146697273744e616d6520",
+    "535452494e47205257205356204c6f7269000102000161620368690001010203",
+    "0402750002010001666666666666666666666666666666667777777777777777",
+    "77777777777777770002803f0100034000190a0004b0b0b0b0b0b0b0b0b0b0b0",
+    "b0b0b0b0b00700032f0400016666e63e9a99193f3333f33f4c05050505050505",
+    "0505050505050505050505050505050505050505050505050505050505050505",
+    "0505050505050505050505050505050505050505050505050505050505050505",
+    "0505050505000410000310000101000102000164640002010203040506070300",
+    "0104000105000103000109090901080002020001616203686900010102030402",
+    "7500020100016666666666666666666666666666666677777777777777777777",
+    "7777777777770002803f010003400019",
+);
+
+#[test]
+fn what_an_avatar_is_attached_to() {
+    let avatar = SceneObject {
+        id: ObjectId(AGENT.agent_id),
+        parent: 0x1234,
+    };
+    let seat = SceneObject {
+        id: ObjectId([0xb0; 16]),
+        parent: 0,
+    };
+    let message = read(SEATED_AVATAR_AND_SEAT);
+    assert_eq!(message, Message::ObjectUpdate(vec![avatar, seat]));
+    let sent = Packet::new(1, message.clone()).encode().unwrap();
+    assert_eq!(Packet::decode(&sent).unwrap().message, message);
+
+    let wire = bytes(SEATED_AVATAR_AND_SEAT);
+    for end in 7..wire.len() {
+        match Packet::decode(&wire[..end]) {
+            Ok(packet) => assert_eq!(
+                packet.message,
+                Message::Unknown {
+                    id: 12,
+                    payload: Vec::new()
+                }
+            ),
+            Err(error) => assert_eq!(error, vesper_proto::Error::InvalidZeroRun),
+        }
+    }
+}
+
+#[test]
+fn debug_output_names_no_object() {
+    let shown = format!("{:?}", read(SEATED_AVATAR_AND_SEAT));
+    let hidden = "id: ObjectId([hidden])";
+    assert_eq!(
+        shown,
+        format!(
+            "ObjectUpdate([SceneObject {{ {hidden}, parent: 4660 }}, SceneObject {{ {hidden}, parent: 0 }}])"
+        )
+    );
+    let mut session = Session::new();
+    session.start_login().unwrap();
+    let pass = SessionPass {
+        agent: AGENT,
+        circuit_code: 1,
+    };
+    session.login_succeeded(pass, Duration::ZERO).unwrap();
+    assert_eq!(format!("{session:?}"), "Session([hidden])");
 }
 
 #[test]

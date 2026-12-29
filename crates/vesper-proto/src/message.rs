@@ -109,6 +109,26 @@ impl std::fmt::Debug for CoarseLocations {
     }
 }
 
+/// Names an object in a region. `Debug` hides it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ObjectId(pub Uuid);
+
+impl std::fmt::Debug for ObjectId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ObjectId([hidden])")
+    }
+}
+
+/// An object or avatar as its region describes it, without looks or position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneObject {
+    /// For an avatar, the avatar's ID.
+    pub id: ObjectId,
+    /// The region's own number for what this is attached to, or zero. An avatar is attached to
+    /// what it sits on.
+    pub parent: u32,
+}
+
 /// One region on the world map. Coordinates count regions, not meters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapBlock {
@@ -221,6 +241,32 @@ pub enum Message {
     /// [`Unknown`](Self::Unknown). The circuit still counts and acknowledges it, and `Debug` cannot
     /// show who is where.
     CoarseLocationUpdate(CoarseLocations),
+    /// Asks to sit on an object, at the seat position the object itself defines.
+    AgentRequestSit {
+        agent: AgentData,
+        object: ObjectId,
+    },
+    /// Takes the seat that an [`AvatarSitResponse`](Self::AvatarSitResponse) offered.
+    AgentSit(AgentData),
+    /// The region offers a seat on this object. Where the seat and the camera go is left out.
+    /// An unreadable one decodes like [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    AvatarSitResponse(ObjectId),
+    /// What the avatar's controls are doing. The avatar faces east, and the camera is at the
+    /// region's corner with the shortest view.
+    AgentUpdate {
+        agent: AgentData,
+        control_flags: u32,
+    },
+    /// Simulators send this unasked. An unreadable one decodes like
+    /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    ObjectUpdate(Vec<SceneObject>),
+    /// The region tells this avatar something. An unreadable one decodes like
+    /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    AlertMessage {
+        message: String,
+        /// The names of the notices that a viewer can translate.
+        notices: Vec<String>,
+    },
     /// The ID includes the frequency prefix. The payload excludes appended ACKs.
     Unknown {
         id: u32,
@@ -230,10 +276,16 @@ pub enum Message {
 
 const START_PING: u32 = 1;
 const COMPLETE_PING: u32 = 2;
+const AGENT_UPDATE: u32 = 4;
+const REQUEST_SIT: u32 = 6;
+const SIT: u32 = 7;
+const OBJECT_UPDATE: u32 = 12;
+const SIT_RESPONSE: u32 = 21;
 const COARSE_LOCATIONS: u32 = 0xff06;
 const USE_CIRCUIT: u32 = 0xffff_0003;
 const VIEWER_CHAT: u32 = 0xffff_0050;
 const SIM_CHAT: u32 = 0xffff_008b;
+const ALERT: u32 = 0xffff_0086;
 const HANDSHAKE: u32 = 0xffff_0094;
 const HANDSHAKE_REPLY: u32 = 0xffff_0095;
 const TELEPORT_REQUEST: u32 = 0xffff_003f;
@@ -257,6 +309,9 @@ const MAP_NAME_REQUEST: u32 = 0xffff_0198;
 const MAP_BLOCK_REPLY: u32 = 0xffff_0199;
 const ACK: u32 = 0xffff_fffb;
 const CLOSE: u32 = 0xffff_fffd;
+
+/// The shortest view that OpenSimulator allows (`ScenePresence.DrawDistance`).
+const VIEW_METERS: f32 = 32.;
 
 pub(crate) fn read_id(r: &mut Reader) -> Result<u32, Error> {
     let id = match r.byte()? {
@@ -393,16 +448,58 @@ impl Message {
                 agent_id: r.array()?,
                 reason: text(r.short()?)?,
             },
-            COARSE_LOCATIONS => match CoarseLocations::read(&mut r) {
-                Ok(locations) => Self::CoarseLocationUpdate(locations),
-                Err(_) => Self::Unknown {
+            REQUEST_SIT => {
+                let agent = AgentData::read(&mut r)?;
+                let object = ObjectId(r.array()?);
+                let _the_object_decides_where: [f32; 3] = r.floats()?;
+                Self::AgentRequestSit { agent, object }
+            }
+            SIT => Self::AgentSit(AgentData::read(&mut r)?),
+            AGENT_UPDATE => {
+                let agent = AgentData::read(&mut r)?;
+                let _rotations_state_camera_and_view: [u8; 77] = r.array()?;
+                let control_flags = r.u32()?;
+                let _flags = r.byte()?;
+                Self::AgentUpdate {
+                    agent,
+                    control_flags,
+                }
+            }
+            COARSE_LOCATIONS | SIT_RESPONSE | OBJECT_UPDATE | ALERT => Self::read_unasked(id, r)
+                .unwrap_or(Self::Unknown {
                     id,
                     payload: Vec::new(),
-                },
-            },
+                }),
             id => Self::Unknown {
                 id,
                 payload: r.0.to_vec(),
+            },
+        })
+    }
+
+    fn read_unasked(id: u32, mut r: Reader) -> Result<Self, Error> {
+        Ok(match id {
+            COARSE_LOCATIONS => Self::CoarseLocationUpdate(CoarseLocations::read(&mut r)?),
+            SIT_RESPONSE => {
+                let object = ObjectId(r.array()?);
+                let _seat_and_camera: [u8; 50] = r.array()?;
+                Self::AvatarSitResponse(object)
+            }
+            OBJECT_UPDATE => {
+                let _region_and_time_dilation: [u8; 10] = r.array()?;
+                Self::ObjectUpdate(r.blocks(SceneObject::read)?)
+            }
+            _ => Self::AlertMessage {
+                message: text(r.short()?)?,
+                notices: if r.0.is_empty() {
+                    Vec::new()
+                } else {
+                    r.blocks(|r| {
+                        let name = text(r.short()?)?;
+                        r.short()?;
+                        Ok(name)
+                    })?
+                },
             },
         })
     }
@@ -635,13 +732,63 @@ impl Message {
                 start(w, COARSE_LOCATIONS);
                 locations.write(w)?;
             }
+            Self::AgentRequestSit { agent, object } => {
+                start(w, REQUEST_SIT);
+                agent.write(w);
+                w.0.extend(object.0);
+                w.floats(&[0.; 3]);
+            }
+            Self::AgentSit(agent) => {
+                start(w, SIT);
+                agent.write(w);
+            }
+            Self::AvatarSitResponse(object) => {
+                start(w, SIT_RESPONSE);
+                w.0.extend(object.0);
+                w.0.extend([0; 50]);
+            }
+            Self::AgentUpdate {
+                agent,
+                control_flags,
+            } => {
+                start(w, AGENT_UPDATE);
+                agent.write(w);
+                let (body, head, camera) = ([0.; 3], [0.; 3], [0.; 3]);
+                w.floats(&[body, head].concat());
+                w.0.push(0);
+                w.floats(&camera);
+                let (ahead, left, up) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
+                w.floats(&[ahead, left, up].concat());
+                w.floats(&[VIEW_METERS]);
+                w.0.extend(control_flags.to_le_bytes());
+                w.0.push(0);
+            }
+            Self::ObjectUpdate(objects) => {
+                start(w, OBJECT_UPDATE);
+                w.0.extend([0; 10]);
+                w.0.push(count(objects.len())?);
+                for object in objects {
+                    object.write(w);
+                }
+            }
+            Self::AlertMessage { message, notices } => {
+                start(w, ALERT);
+                w.text(message, false)?;
+                w.0.push(count(notices.len())?);
+                for name in notices {
+                    w.text(name, false)?;
+                    w.0.push(0);
+                }
+                w.0.push(0);
+            }
             Self::Unknown { id, payload } => {
                 match *id {
-                    USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
-                    | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
-                    | PROFILE_REQUEST | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE
-                    | AGENT_DATA_REQUEST | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST
-                    | MAP_BLOCK_REPLY | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED => {
+                    AGENT_UPDATE | REQUEST_SIT | SIT | USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT
+                    | HANDSHAKE | HANDSHAKE_REPLY | KICK | COMPLETE_MOVEMENT
+                    | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK | PROFILE_REQUEST
+                    | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE | AGENT_DATA_REQUEST
+                    | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST | MAP_BLOCK_REPLY
+                    | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED => {
                         return Err(Error::InvalidMessageId);
                     }
                     3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),
@@ -732,6 +879,31 @@ impl CoarseLocations {
         w.0.push(count(self.avatars.len())?);
         w.0.extend(self.avatars.as_flattened());
         Ok(())
+    }
+}
+
+impl SceneObject {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        let _number_and_state: [u8; 5] = r.array()?;
+        let id = ObjectId(r.array()?);
+        let _kind_and_scale: [u8; 19] = r.array()?;
+        let _motion = r.short()?;
+        let parent = r.u32()?;
+        let _flags_and_shape: [u8; 27] = r.array()?;
+        let _textures = (r.long()?, r.short()?);
+        let _name_and_data = (r.long()?, r.long()?);
+        let _floating_text = (r.short()?, r.array::<4>()?);
+        let _media_particles_and_extras = (r.short()?, r.short()?, r.short()?);
+        let _sound_owner_and_joint: [u8; 66] = r.array()?;
+        Ok(Self { id, parent })
+    }
+
+    fn write(&self, w: &mut Writer) {
+        w.0.extend([0; 5]);
+        w.0.extend(self.id.0);
+        w.0.extend([0; 20]);
+        w.0.extend(self.parent.to_le_bytes());
+        w.0.extend([0; 27 + 3 + 4 + 5 + 3 + 66]);
     }
 }
 
