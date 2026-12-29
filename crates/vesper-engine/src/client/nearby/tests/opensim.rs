@@ -101,6 +101,10 @@ impl Resident {
 
     fn log_out(self) {
         self.client.log_out();
+        self.wait_until_closed();
+    }
+
+    fn wait_until_closed(self) {
         while !matches!(
             self.events.recv_timeout(WAIT * 2).unwrap(),
             Event::Closed(_)
@@ -158,7 +162,7 @@ fn come_and_go_in_region() {
     let ben = Resident::enter("Ben", &password);
     ada.sees_appear(ben_id, true);
     println!("Ben came back and Ada heard it");
-    for resident in [ben, ada] {
-        resident.log_out();
-    }
+    let both = [ben, ada];
+    both.iter().for_each(|resident| resident.client.log_out());
+    both.into_iter().for_each(Resident::wait_until_closed);
 }
