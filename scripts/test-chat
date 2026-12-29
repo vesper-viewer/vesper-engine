@@ -179,13 +179,36 @@ def accounts(region, names, password):
     return ids
 
 
-def test(region, binary, probe):
+def run_probe(region, probe, name, password):
+    subprocess.run(["docker", "cp", probe, region + ":/tmp/client-test"], check=True)
+    subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            region,
+            "/tmp/client-test",
+            "--ignored",
+            "--exact",
+            name,
+            "--nocapture",
+        ],
+        input=password + "\n",
+        text=True,
+        check=True,
+        timeout=80,
+    )
+
+
+def test(region, binary, probe, crash_probe):
     subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
     password = secrets.token_hex(16)
     names = ("Ada", "Ben")
     ids = accounts(region, (*names, "Cal"), password)
     if "--friends" in sys.argv:
         return friends(region, password, *ids[:2])
+    if "--delivery" in sys.argv:
+        return run_probe(region, probe, "delivery_time_in_region", password)
     a = Client(region, names[0], password)
     a.enter()
     b = Client(region, names[1], password)
@@ -223,30 +246,16 @@ def test(region, binary, probe):
     cal.enter()
     cal.quit(region)
     start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
-    subprocess.run(["docker", "cp", probe, region + ":/tmp/client-test"], check=True)
-    subprocess.run(
-        [
-            "docker",
-            "exec",
-            "-i",
-            region,
-            "/tmp/client-test",
-            "--ignored",
-            "--exact",
-            "cancel_in_region",
-            "--nocapture",
-        ],
-        input=password + "\n",
-        text=True,
-        check=True,
-        timeout=80,
-    )
+    run_probe(region, probe, "cancel_in_region", password)
     cal.check_removal(region, start)
     again = Client(region, "Cal", password)
     again.enter()
     assert again.id == cal.id
     print("The cancelled account signed back in on its first attempt")
     again.quit(region)
+    run_probe(
+        region, crash_probe, "client::crash_tests::crash_in_region", password
+    )
 
 
 def executable(*args):
@@ -263,12 +272,13 @@ def main():
         COMPOSE.extend(["-f", "tools/opensim/compose.friends.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
+    crash_probe = executable("test", "--no-run", "-p", "vesper-engine", "--lib")
     try:
         subprocess.run(
             COMPOSE + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],
             check=True,
         )
-        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe)
+        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe, crash_probe)
     finally:
         subprocess.run(COMPOSE + ["down", "--volumes", "--rmi", "local"], check=True)
 

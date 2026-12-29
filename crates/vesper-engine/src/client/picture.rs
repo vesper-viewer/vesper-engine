@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Client, Event, InternalSend, Message, SendId, Uuid, lock};
+use super::{Client, Event, Message, SendId, SendKind, Uuid, lock};
 use std::{
     sync::{
         Arc,
@@ -106,13 +106,15 @@ impl Client {
                     return None;
                 }
                 let id = state
-                    .send(Message::AvatarPropertiesRequest {
-                        agent,
-                        avatar_id: avatar.into_bytes(),
-                    })
+                    .send(
+                        Message::AvatarPropertiesRequest {
+                            agent,
+                            avatar_id: avatar.into_bytes(),
+                        },
+                        SendKind::Silent,
+                    )
                     .ok()?;
                 let (reply, metadata) = channel();
-                state.internal.insert(id, InternalSend::Silent);
                 state.pictures.get_mut(&avatar)?.reply = Some((id, reply));
                 state.flush_and_wake();
                 drop(state);
@@ -123,6 +125,9 @@ impl Client {
                 return;
             };
             let mut state = lock(&shared);
+            if state.crashed {
+                return;
+            }
             state.picture_workers -= 1;
             if state
                 .pictures

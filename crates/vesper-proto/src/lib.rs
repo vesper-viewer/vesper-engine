@@ -4,12 +4,14 @@
 
 mod circuit;
 mod message;
+mod outcomes;
 mod session;
 mod wire;
 
 pub use message::{
     AgentData, AvatarProperties, Estate, InstantMessage, Message, RegionHandshake, Uuid,
 };
+pub use outcomes::Outcomes;
 pub use session::{CloseReason, Event, SendId, Session, SessionError, SessionPass};
 use wire::{Reader, Writer, count};
 

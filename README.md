@@ -18,6 +18,8 @@ For an opt-in Linux [terminal chat rehearsal](.agents/skills/verify-engine/featu
 
 Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
+Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms.
+
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.
 
 ```sh
@@ -75,6 +77,8 @@ A successful lookup returns optional About and Born On text. An empty field mean
 Each accepted chat send gets one outcome. `Acknowledged` means the region received the packet. An offline recipient can still produce a system message in the same conversation. `Unconfirmed` means the acknowledgement never arrived. Retrying can create a duplicate.
 
 Call `log_out` to cancel a login or end a session. A late success queues circuit setup, movement completion and logout together. OpenSimulator briefly registers the avatar so it can clear the online status. The canceled client never becomes active. An active session allows up to four seconds for pending sends and five more for the logout reply. Keep reading until `Closed` after any successful login. Only a matching logout reply confirms logout. If the circuit closes while waiting for that reply, the client reports an unconfirmed logout. A failed login returns an error without a closing event.
+
+If the engine's network thread panics, every pending send still gets its one outcome and then `Closed` arrives once. The reason is `TimedOut`, or `LogoutUnconfirmed` if you had called `log_out`. The engine discards the damaged session, so sends and logins on this client return an ordinary error. Create a new `Client` to log in again. Nothing tells the region that the avatar left, so it can refuse the first login. Try again after a pause.
 
 ## Development
 

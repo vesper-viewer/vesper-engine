@@ -12,7 +12,7 @@ Two promises are easy to break and hard to notice in ordinary tests.
 
 ## When to run it
 
-Run it after any change to `crates/vesper-proto/src/session.rs`, `crates/vesper-proto/src/circuit.rs`, or the sequence, flag and acknowledgement handling in `crates/vesper-proto/src/lib.rs`.
+Run it after any change to `crates/vesper-proto/src/session.rs`, `crates/vesper-proto/src/circuit.rs`, `crates/vesper-proto/src/outcomes.rs`, or the sequence, flag and acknowledgement handling in `crates/vesper-proto/src/lib.rs`.
 
 ## Run it
 
@@ -43,6 +43,8 @@ The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-
 
 At every state, the model compares `can_answer_challenge` with its own record of a pending, uncancelled login. It does not simulate the prompt or TLS. See [login verification](../verify-engine/features/login.md) for those checks.
 
+The engine throws a `Session` away if the thread that drives it panics. [`Outcomes`](../../../crates/vesper-proto/src/outcomes.rs) survives and names what the app is still owed. At every state, the model asks what losing the session there would report. The answer must be each send without an outcome, then one closing reason. Without an open session it must be nothing. The model does not panic a real thread. The [crash tests](../verify-engine/features/chat.md) do that.
+
 The model checks that a confirmed logout follows a matching logout reply. It can deliver a circuit close first. The scenario tests also cover `DisableSimulator` during logout.
 
 The `sometimes` properties fail if the search never reaches a case it is meant to cover, such as an unanswered logout.
@@ -69,6 +71,8 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Return repeated messages from `Circuit::receive` | Each chat that arrives is shown once |
 | Drop packets older than the newest one | Each chat that arrives is shown once |
 | Omit `Event::Unconfirmed` when a session closes | Each send gets one outcome |
+| Keep a send in `Outcomes` after it settles | Losing the session settles the remaining sends and closes once |
+| Leave `Outcomes` open after it closes | Losing the session settles the remaining sends and closes once |
 | Send the logout request without waiting for pending sends | Logout is sent only after every send settles |
 | Omit movement completion when cancelling an opening circuit | Cancelled sessions send movement for presence cleanup |
 | Wait for the circuit acknowledgement on a cancelled login | A late success requests logout immediately |
