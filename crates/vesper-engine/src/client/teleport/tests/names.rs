@@ -64,7 +64,7 @@ fn a_service_found_in_the_old_region_is_not_asked_after_she_arrives() {
     arrive(&mut trip, queue);
     while trip.next() != arrived(teleport, "Mesa") {}
     seed.respond(trip.harbor.service()).unwrap();
-    trip.harbor.quiet();
+    trip.harbor.no_name_is_asked_for();
     answer(&trip.mesa, "Ada");
     assert_eq!(next_name(&trip), chosen(name, "Ada"));
 }

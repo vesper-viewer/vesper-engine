@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::super::super::support::{enter_opensim, region_password};
 use super::*;
-use std::{thread, time::Instant};
+use std::thread;
 
 const LIMIT: Duration = Duration::from_millis(5);
 

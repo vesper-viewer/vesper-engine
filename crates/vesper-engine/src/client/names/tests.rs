@@ -15,7 +15,7 @@ use std::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tiny_http::{Header, Request, Response};
 use uuid::Uuid;
@@ -41,6 +41,16 @@ impl Region {
             }
             assert!(!request.url().starts_with("/names"));
             assert!(!body.contains("GetDisplayNames"));
+            request.respond(Response::empty(500)).unwrap();
+        }
+    }
+
+    pub(crate) fn no_name_is_asked_for(&self) {
+        let end = Instant::now() + QUIET;
+        while let Some(left) = end.checked_duration_since(Instant::now())
+            && let Some(request) = self.http.recv_timeout(left).unwrap()
+        {
+            assert!(!request.url().starts_with("/names"));
             request.respond(Response::empty(500)).unwrap();
         }
     }
