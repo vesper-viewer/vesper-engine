@@ -88,16 +88,15 @@ impl Lookup {
 
 impl State {
     pub(super) fn start_lookup(&mut self, shared: &Arc<Shared>) {
-        let names = &self.inbox.names;
-        if names.worker.is_some()
-            || (names.unanswered_friends.is_none() && !self.has_name_requests())
-            || (names.waits_for_teleport && self.session.is_teleporting())
-        {
+        let teleporting = self.session.is_teleporting();
+        let wanted = self.inbox.names.unanswered_friends.is_some() || self.has_name_requests();
+        let names = &mut self.inbox.names;
+        names.waits_for_teleport &= teleporting;
+        if names.worker.is_some() || !wanted || names.waits_for_teleport {
             return;
         }
         let worker = Worker::new();
         self.inbox.names.worker = Some(worker.clone());
-        self.inbox.names.waits_for_teleport = false;
         let shared = Arc::downgrade(shared);
         let started = thread::Builder::new().spawn(move || look_up(&shared, &worker, inbox::fetch));
         if started.is_err() {
