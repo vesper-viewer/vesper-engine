@@ -23,17 +23,17 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/teleport.
 | No region has the name | `UnknownRegion`, up to four seconds after the map's last answer | In the old region |
 | No answer | `NoAnswer` after 25 seconds | In the old region |
 | The new region never acknowledges the connection | `Unreachable` | In the old region |
-| The move breaks after the new region was asked to admit her | `Closed`, then one closing event | Signed out |
+| The move breaks after the new region was asked to admit her, and no refusal arrives | `Closed`, then one closing event | Signed out |
 
 - Every attempt has one result in less than 30 seconds. A late or repeated refusal does not end a later attempt.
-- For 30 seconds after an attempt without a clear answer, and for 10 seconds after a refusal, another refusal may be an old one. The engine then waits until the 25-second limit before it reports it. A caller that asks every 30 seconds can therefore wait 25 seconds for a refusal.
+- For 30 seconds after an attempt without a clear answer, and for 10 seconds after a refusal, another refusal may be an old one. The engine then goes on and reports it only at the limit, 25 seconds from asking or 29 once the region has agreed. She stays where she was. A caller that asks every 30 seconds can therefore wait 25 seconds for a refusal.
 - Only the region she is leaving can refuse a move.
 - A message waiting in any of these cases gets one outcome and is never sent again by the move.
 - Packets and events from the region she left are ignored.
 - A second teleport during the first returns `Busy`. Sending returns `NotActive` from the moment the region agrees until the result.
 - A crash or logout during a move reports the teleport as `Closed`, then closes once. Halfway, both regions are asked to log her out. Both must confirm it.
 - An address that is not on loopback is refused in a local session. In a Second Life session it must be a public address on a simulator port, as for a login, with a service address on the grid.
-- A region's refusal that contains a service address, host name, IP address or ID is replaced with "no reason given".
+- A region's refusal keeps its plain words and numbers of up to three digits. `[hidden]` replaces everything else, because it could be an address, a code or an ID. A host name made only of letters still shows.
 
 The `whole_session` test includes a teleport. Neither region's service path or port may appear in the log or `Debug` output, nor may the session ID or circuit code.
 
@@ -60,6 +60,6 @@ Each move prints the time from asking until she arrives and until her next messa
 - The live check proves moves between regions of one server process, both neighboring and distant. Only the scripted regions cover a different web server. Neither covers a different machine.
 - The engine never follows a teleport that it did not ask for. If someone else moves the avatar, it relies on the old region to close the circuit.
 - While the move is under way, the new region's chat and presence updates are already shown.
-- A friend's name that is being looked up during a move can be missing afterward.
+- A friend-name lookup or picture transfer that is under way when she arrives finishes with the region she left. A name can be missing afterward.
 
 Nothing here has contacted Second Life. How the live service behaves is unverified.

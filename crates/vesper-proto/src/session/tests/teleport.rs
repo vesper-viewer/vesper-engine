@@ -366,36 +366,44 @@ fn a_repeated_refusal_does_not_end_the_next_attempt() {
     assert_eq!(trip.events().last(), Some(&arrived(second, NEXT_REGION)));
 }
 
-/// OpenSimulator refuses 25 seconds after it agreed if the avatar did not arrive.
-#[test]
-fn a_refusal_long_after_a_retry_was_granted_keeps_the_session() {
-    let mut trip = Trip::active();
-    trip.ask();
-    trip.wait_for(2);
-    let (waiting, request) = trip.ask();
-    let new = trip.granted().unwrap();
-    let opening = trip.viewer.poll_transmit().unwrap().1;
-    let ack = trip.new.receive(&opening).remove(0);
-    trip.viewer.receive(new, &ack, trip.now).unwrap();
-    trip.now += SECOND * 25;
-    trip.old_says(refusal("Problems connecting to destination."));
-    let refused = TeleportFailure::Refused("Problems connecting to destination.".into());
-    assert_eq!(trip.events(), [failed(request, refused)]);
-    trip.lose();
-    assert_eq!(trip.wait_for(1), [Event::Unconfirmed(waiting)]);
-    trip.still_chats_in(REGION);
-}
-
 #[test]
 fn a_refusal_that_may_be_late_does_not_stop_a_move() {
-    let mut trip = Trip::active();
-    trip.ask();
-    trip.wait_for(2);
-    let (_, request) = trip.ask();
-    trip.granted().unwrap();
-    trip.old_says(refusal("for the first attempt"));
-    trip.carry();
-    assert_eq!(trip.events().last(), Some(&arrived(request, NEXT_REGION)));
+    for later in [0, 11, 24] {
+        let mut trip = Trip::active();
+        trip.ask();
+        trip.wait_for(2);
+        trip.now += SECOND * 5;
+        let (_, request) = trip.ask();
+        trip.granted().unwrap();
+        trip.now += SECOND * later;
+        trip.old_says(refusal("for the first attempt"));
+        trip.carry();
+        assert_eq!(trip.events().last(), Some(&arrived(request, NEXT_REGION)));
+    }
+}
+
+/// OpenSimulator refuses 25 seconds after it agreed if the avatar did not arrive.
+#[test]
+fn a_refusal_after_a_retry_was_granted_keeps_the_session() {
+    for (pause, delay) in [(0, 5), (0, 25), (5, 5), (5, 25)] {
+        let mut trip = Trip::active();
+        trip.ask();
+        trip.wait_for(2);
+        trip.now += SECOND * pause;
+        let (_, request) = trip.ask();
+        let asked_at = trip.now;
+        let new = trip.granted().unwrap();
+        let opening = trip.viewer.poll_transmit().unwrap().1;
+        let ack = trip.new.receive(&opening).remove(0);
+        trip.viewer.receive(new, &ack, trip.now).unwrap();
+        trip.now += SECOND * delay;
+        trip.old_says(refusal("full"));
+        let refused = TeleportFailure::Refused("full".into());
+        assert!(trip.wait_for(2).contains(&failed(request, refused)));
+        assert!(trip.now - asked_at < RETRY);
+        assert!(!trip.viewer.holds(new));
+        trip.still_chats_in(REGION);
+    }
 }
 
 #[test]
@@ -691,44 +699,57 @@ fn the_old_region_alone_cannot_confirm_a_logout_halfway() {
 #[test]
 fn a_refusal_does_not_repeat_addresses_or_ids() {
     for private in [
-        "Could not reach http://sim.example:9000/",
-        "Could not reach 192.0.2.7:13000.",
-        "Could not reach [2001:db8::7]:13000",
-        "Could not reach 2001:db8::7.",
-        "Could not reach sim.internal:9000",
-        "Could not reach simhost-1.agni.example, try later",
-        "Could not reach (localhost:9000)",
-        "Could not reach localhost",
-        "Could not reach {simhost:13000}",
-        "Could not reach `simhost:13000`",
-        "Could not reach “simhost:13000”",
-        "Could not reach simhost:13000?x",
-        "Could not reach fe80::1%eth0",
-        "Could not reach host:2001:db8:0:0:0:0:0:7",
-        "Capability /CAPS/a123b456c789def0 failed",
-        "No agent 11111111-2222-3333-4444-555555555555 here",
-        "No agent aaaaaaaabbbbccccddddeeeeeeeeeeee.5 here",
-        "Circuit code 3141592653 is not valid",
-        " ",
+        "http://sim.example:9000/",
+        "192.0.2.7:13000.",
+        "127.1",
+        "[2001:db8::7]:13000",
+        "[2001:db8::]:13000",
+        "2001:0:0:0:0:0:0:1:13000",
+        "fe80::1%eth0",
+        "::1",
+        "fe::",
+        "sim.internal",
+        "sim1234",
+        "ip-10-0-12-34",
+        "(localhost)",
+        "{simhost:13000}",
+        "`simhost:13000`",
+        ":13000",
+        "11111111-2222-3333-4444-555555555555",
+        "aaaaaaaa_bbbb_cccc_dddd_eeeeeeeeeeee",
+        "abcdefabcdefabcdefabcdefabcdefab",
+        "/CAPS/AbCdEfGhIjKl",
+        "3141592653",
+        "12345",
+        "1",
+        "\u{1b}[31m",
+        "\u{202e}",
     ] {
         let mut trip = Trip::active();
         let (_, request) = trip.ask();
-        trip.old_says(refusal(private));
-        let refused = TeleportFailure::Refused("no reason given".into());
+        trip.old_says(refusal(&format!("Could not\nuse {private} here")));
+        let refused = TeleportFailure::Refused("Could not use [hidden] here".into());
         assert_eq!(trip.events(), [failed(request, refused)], "{private}");
     }
 }
 
 #[test]
 fn an_ordinary_refusal_is_repeated_as_it_is() {
-    for reason in [
-        "Region full. Limit is 100, e.g. try at 12:30!",
-        "Try again later: the region (a.k.a. Mesa) is version 0.9.",
+    for (reason, shown) in [
+        (
+            "Couldn't teleport to \"Mesa Verde 2\": the region is full (limit 100). Try again!",
+            None,
+        ),
+        (
+            "Región llena – espere.",
+            Some("Región llena [hidden] espere."),
+        ),
+        (" ", Some("no reason given")),
     ] {
         let mut trip = Trip::active();
         let (_, request) = trip.ask();
         trip.old_says(refusal(reason));
-        let refused = TeleportFailure::Refused(reason.into());
+        let refused = TeleportFailure::Refused(shown.unwrap_or(reason).into());
         assert_eq!(trip.events(), [failed(request, refused)]);
     }
 }

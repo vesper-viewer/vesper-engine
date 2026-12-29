@@ -427,3 +427,35 @@ impl Directory {
         )
     }
 }
+
+#[cfg(all(test, feature = "region-events"))]
+#[test]
+fn a_second_life_session_moves_only_within_the_grid() {
+    let seed = "https://simhost-a.agni.secondlife.io:12043/cap/next";
+    let inbox = Inbox::new(
+        Uuid::from_u128(1),
+        None,
+        Some("https://simhost-b.agni.secondlife.io:12043/cap/first"),
+    );
+    let next = |ip: [u8; 4], port, seed| {
+        let simulator = SocketAddrV4::new(ip.into(), port);
+        inbox.next_region(simulator, seed).is_some()
+    };
+    assert!(next([8, 8, 8, 8], 13000, seed));
+    for (ip, port) in [
+        ([127, 0, 0, 1], 13000),
+        ([10, 0, 0, 1], 13000),
+        ([169, 254, 169, 254], 13000),
+        ([8, 8, 8, 8], 0),
+        ([8, 8, 8, 8], 443),
+    ] {
+        assert!(!next(ip, port, seed), "{ip:?}:{port}");
+    }
+    for seed in [
+        "http://simhost-a.agni.secondlife.io:12043/cap/next",
+        "https://simhost-a.example.com:12043/cap/next",
+        "https://127.0.0.1:12043/cap/next",
+    ] {
+        assert!(!next([8, 8, 8, 8], 13000, seed), "{seed}");
+    }
+}

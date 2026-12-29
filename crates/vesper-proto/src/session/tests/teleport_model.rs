@@ -353,6 +353,16 @@ impl World {
         last.ended.as_ref().map(|(_, result)| result)
     }
 
+    /// On a retry the region can refuse one request and grant the other. If the new region then
+    /// has the avatar but none of its answers arrive in time, the viewer has heard only a refusal.
+    fn stayed_on_a_late_refusal(&self) -> bool {
+        let refused_at_the_limit = self.seen.attempts.last().is_some_and(|attempt| {
+            matches!(&attempt.ended, Some((at, Err(TeleportFailure::Refused(_))))
+                if *at > attempt.asked_at + LIMIT)
+        });
+        self.holder == Place::New && self.seen.attempts.len() > 1 && refused_at_the_limit
+    }
+
     fn open(&self) -> bool {
         self.seen.closed.is_empty()
     }
@@ -579,6 +589,9 @@ impl Model for Limits {
                 |_, w: &World| {
                     if !w.open() || w.attempt_is_open() || w.seen.logging_out {
                         return true;
+                    }
+                    if w.stayed_on_a_late_refusal() {
+                        return w.viewer.region() == Some(REGION);
                     }
                     let name = match w.holder {
                         Place::Old => REGION,

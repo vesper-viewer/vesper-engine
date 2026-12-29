@@ -23,7 +23,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib model -- --nocapture
 ```
 
-Expect eleven passing tests, six for one region and five for teleports. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each.
+Expect eleven passing tests, six for one region and five for teleports. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
 
 A search keeps every state in memory, so a small change to its limits can use up the machine. A second free teleport attempt did that once. `MOST_STEPS` in each model file stops a search that grows too large and fails the test. For teleports that is at about 4 GB. Lower the limits instead of raising it. Start from a fixed history, as the later teleport searches do. On a shared machine also run `ulimit -v 16000000` first in the same shell.
 
@@ -42,7 +42,7 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 | `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
 | `logins_never_overlap` | Two logins that succeed or fail. The first can be cancelled or logged out at any step | 1 | 5 s |
 
-The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_model.rs) adds a second scripted region. It tracks which region really has the avatar, separately from what the session believes. The old region can agree, refuse or stay silent. The new region can admit the avatar, close the circuit or never answer. Each datagram arrives at most once.
+The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_model.rs) adds a second scripted region. It tracks which region really has the avatar, separately from what the session believes. The old region can agree, refuse or stay silent. One wrong belief is allowed: on a retry, if a refusal of the other request is all that arrives before the limit, the session stays in the old region even though the new one has the avatar. The old circuit then closes or times out. The new region can admit the avatar, close the circuit or never answer. Each datagram arrives at most once.
 
 | Test | Steps in any order | Waits |
 | --- | --- | --- |

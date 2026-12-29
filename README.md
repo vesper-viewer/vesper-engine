@@ -124,7 +124,7 @@ Call `listen_for_region_events` on a new `Client` before you log in. It applies 
 
 A queue failure never ends the session. The engine retries, waiting up to 8 seconds between attempts. If the listening thread panics, the session ends as it does after a panic on the network thread.
 
-Service addresses and event contents never appear in errors, `Debug` output or logs. The one exception is the reason for a refused teleport, without addresses or IDs. This feature removes debug and trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
+Service addresses and event contents never appear in errors, `Debug` output or logs. The one exception is the reason for a refused teleport, which shows `[hidden]` for anything that could be an address, a code or an ID. This feature removes debug and trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
 
 ## Teleport
 

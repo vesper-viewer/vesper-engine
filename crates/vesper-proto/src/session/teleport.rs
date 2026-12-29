@@ -24,11 +24,13 @@ const REGION_METERS: u64 = 256;
 const LANDING: [f32; 3] = [128., 128., 25.];
 const FACING: [f32; 3] = [1., 0., 0.];
 const MAX_REASON: usize = 200;
+const LONGEST_WORD: usize = 30;
 
 /// Why a teleport did not happen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TeleportFailure {
-    /// The simulator refused, in its own words. Text that holds an address or ID is left out.
+    /// The simulator refused, in its own words. `[hidden]` replaces anything that could be an
+    /// address, a code or an ID.
     Refused(String),
     /// The world map lists the region as down.
     Offline,
@@ -171,7 +173,7 @@ impl Session {
         self.circuits += 1;
         journey.step = Step::Crossing;
         journey.deadline += ENTRY_GRACE;
-        online.doubt_refusals_until = online.doubt_refusals_until.min(now + REFUSAL_ON_THE_WAY);
+        journey.doubtful_refusal = None;
         online.here.circuit.stop_teleport();
         let pass = SessionPass {
             agent: online.here.agent,
@@ -194,7 +196,7 @@ impl Session {
     /// The region on this circuit refused, either there or through its event queue. Only the
     /// region that was asked can refuse. A refusal does not say which attempt it answers. While
     /// it could belong to an earlier attempt, this one goes on. The refusal is reported at the
-    /// time limit if the region has not agreed by then.
+    /// time limit if the region has not agreed, or the new one has not admitted the avatar.
     pub fn teleport_refused(
         &mut self,
         circuit: CircuitId,
@@ -216,11 +218,10 @@ impl Session {
         let Some(journey) = &mut online.journey else {
             return;
         };
-        let reason = without_addresses(reason);
+        let reason = without_addresses(&reason, online.here.circuit_code);
         match journey.step {
             Step::Finding { .. } => {}
-            Step::Asked { .. } if possibly_late => journey.doubtful_refusal = Some(reason),
-            Step::Crossing if possibly_late => {}
+            _ if possibly_late => journey.doubtful_refusal = Some(reason),
             Step::Asked { .. } | Step::Crossing => {
                 self.fail_journey(TeleportFailure::Refused(reason), now);
             }
@@ -346,8 +347,10 @@ impl Session {
             .push_back(journey.result(Err(TeleportFailure::Closed)));
     }
 
-    /// Once the new region was asked to admit the avatar, only a refusal proves that the old one
-    /// still has it. Without that, neither circuit can be trusted and the session ends.
+    /// Once the new region was asked to admit the avatar, only a refusal shows that the old one
+    /// still has it. Without that, neither circuit can be trusted and the session ends. A refusal
+    /// that may be late is enough here, because the new region had until now to admit the avatar.
+    /// If that is wrong, the old circuit soon closes or times out.
     pub(super) fn expire_journey(&mut self, now: Duration) {
         let Phase::Online(online) = &mut self.phase else {
             return;
@@ -359,19 +362,21 @@ impl Session {
         else {
             return;
         };
-        let failure = match journey.step {
-            Step::Finding { missing_at: None } => TeleportFailure::NoAnswer,
-            Step::Finding { .. } => TeleportFailure::UnknownRegion,
-            Step::Asked { .. } => journey
-                .doubtful_refusal
-                .take()
-                .map_or(TeleportFailure::NoAnswer, TeleportFailure::Refused),
-            Step::Crossing
+        let refused = journey.doubtful_refusal.take();
+        let failure = match (journey.step, refused) {
+            (Step::Finding { missing_at: None }, _) => TeleportFailure::NoAnswer,
+            (Step::Finding { .. }, _) => TeleportFailure::UnknownRegion,
+            (Step::Asked { .. }, None) => TeleportFailure::NoAnswer,
+            (Step::Asked { .. }, Some(reason)) => TeleportFailure::Refused(reason),
+            (Step::Crossing, Some(reason)) if online.left.is_some() => {
+                TeleportFailure::Refused(reason)
+            }
+            (Step::Crossing, _)
                 if online.left.is_some() && matches!(online.here.stage, Stage::Opening { .. }) =>
             {
                 TeleportFailure::Unreachable
             }
-            Step::Crossing => return self.close(CloseReason::TimedOut, true),
+            (Step::Crossing, _) => return self.close(CloseReason::TimedOut, true),
         };
         self.fail_journey(failure, now);
     }
@@ -395,42 +400,35 @@ fn same(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
 }
 
-/// A refusal is shown and logged by programs, so it must not carry a service address or an ID.
-fn without_addresses(reason: String) -> String {
-    let hexadecimal = |word: &str| word.bytes().filter(u8::is_ascii_hexdigit).count() >= 16;
-    let private = reason.contains("://")
-        || reason
-            .split(|c: char| !(c.is_alphanumeric() || ".:-_".contains(c)))
-            .any(names_a_host)
-        || reason
-            .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
-            .any(hexadecimal)
-        || reason
-            .split(|c: char| !c.is_ascii_digit())
-            .any(|digits| digits.len() >= 6);
-    if private || reason.trim().is_empty() {
+/// A refusal is shown and logged by programs, so it must not carry an address, a code or an ID.
+/// Only plain words and small numbers are certain not to.
+fn without_addresses(reason: &str, circuit_code: u32) -> String {
+    let words = reason.split_whitespace().map(|word| {
+        if is_plain(word, circuit_code) {
+            word
+        } else {
+            "[hidden]"
+        }
+    });
+    let text = words.collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
         return "no reason given".into();
     }
-    reason.chars().take(MAX_REASON).collect()
+    text.chars().take(MAX_REASON).collect()
 }
 
-fn names_a_host(word: &str) -> bool {
-    let word = word.trim_end_matches(['.', ':']);
-    let abbreviation = |word: &str| {
-        word.split('.')
-            .all(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
-    };
-    let dotted = word.trim_start_matches('.').contains('.')
-        && word.parse::<f64>().is_err()
-        && !abbreviation(word);
-    let port = word.rsplit_once(':').is_some_and(|(host, port)| {
-        host.contains(char::is_alphabetic) && port.parse::<u16>().is_ok()
-    });
-    let many_colons = word.contains("::")
-        || (word.matches(':').count() > 1 && word.contains(char::is_alphabetic));
-    dotted
-        || port
-        || many_colons
-        || word.eq_ignore_ascii_case("localhost")
-        || word.parse::<std::net::Ipv6Addr>().is_ok()
+fn is_plain(word: &str, circuit_code: u32) -> bool {
+    if word.contains("::") {
+        return false;
+    }
+    let around = "()[]\"'“”‘’.,;!?";
+    let word = word.trim_start_matches(|c| around.contains(c));
+    let word = word.trim_end_matches(|c| c == ':' || around.contains(c));
+    let number = word.len() <= 3 && word.bytes().all(|b| b.is_ascii_digit());
+    let text = word.len() <= LONGEST_WORD
+        && !word.eq_ignore_ascii_case("localhost")
+        && word
+            .chars()
+            .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '’'));
+    text || (number && word.parse() != Ok(circuit_code))
 }
