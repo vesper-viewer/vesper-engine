@@ -108,6 +108,7 @@ impl Chat {
                 conversation,
                 from,
                 text,
+                ..
             } if from.id == self.peer => {
                 let source = match (conversation, from.kind) {
                     (Conversation::Nearby, SpeakerKind::Avatar) => "Nearby",

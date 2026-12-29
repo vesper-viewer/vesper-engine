@@ -37,8 +37,8 @@ mod logout;
 pub mod supervised;
 
 pub use client::{
-    Client, Conversation, Event, Person, PictureError, Profile, ProfileError, SendError, Speaker,
-    SpeakerKind,
+    Client, Conversation, Event, Heard, Person, PictureError, Profile, ProfileError, SendError,
+    Speaker, SpeakerKind, Volume,
 };
 pub use inbox::Friend;
 #[cfg(feature = "chat-rehearsal")]

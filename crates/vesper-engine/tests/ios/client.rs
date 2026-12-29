@@ -229,7 +229,7 @@ fn connected_chat_keeps_public_and_direct_sends_separate_through_logout() {
         },
     );
     assert!(
-        matches!(next(),Event::Message{conversation:Conversation::Nearby,from,text} if from.id==peer && text=="hi")
+        matches!(next(),Event::Message{conversation:Conversation::Nearby,from,text,..} if from.id==peer && text=="hi")
     );
     let private = client.send(Conversation::Im(peer), "direct").unwrap();
     let packet = receive_reliable(&region);
@@ -245,7 +245,7 @@ fn connected_chat_keeps_public_and_direct_sends_separate_through_logout() {
     im.to_agent_id = AGENT.agent_id;
     reply(&region, 9, Message::ImprovedInstantMessage(im));
     assert!(
-        matches!(next(),Event::Message{conversation:Conversation::Im(id),from,text} if id==peer && from.id==peer && text=="answer")
+        matches!(next(),Event::Message{conversation:Conversation::Im(id),from,text,..} if id==peer && from.id==peer && text=="answer")
     );
     client.log_out();
     reply(&region, 11, Message::PacketAck(vec![packet.sequence]));

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #[cfg(test)]
 mod crash_tests;
+#[cfg(test)]
+mod loudness_tests;
 mod picture;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
@@ -37,9 +39,13 @@ const MAX_DATAGRAM: usize = u16::MAX as usize;
 
 const NAME_BATCH: usize = 40;
 
+const WHISPER: u8 = 0;
 const SAY: u8 = 1;
+const SHOUT: u8 = 2;
 const START_TYPING: u8 = 4;
 const STOP_TYPING: u8 = 5;
+
+const FULLY_AUDIBLE: u8 = 1;
 
 const FROM_AVATAR: u8 = 1;
 const FROM_OBJECT: u8 = 2;
@@ -79,6 +85,24 @@ pub struct Speaker {
     pub id: Uuid,
     pub name: String,
     pub kind: SpeakerKind,
+}
+
+/// How loudly nearby chat was spoken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Volume {
+    Whisper,
+    Say,
+    Shout,
+    /// Any other kind, such as an object's message to its owner, and any unknown one.
+    Other,
+}
+
+/// What the region reported about a line of nearby chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heard {
+    pub volume: Volume,
+    /// True only if the region said the avatar could fully hear it. An unknown answer is false.
+    pub fully: bool,
 }
 
 /// Text supplied by the region. Empty fields are absent.
@@ -167,6 +191,8 @@ pub enum Event {
         conversation: Conversation,
         from: Speaker,
         text: String,
+        /// How nearby chat reached the avatar. None for an instant message.
+        heard: Option<Heard>,
     },
     Typing {
         conversation: Conversation,
@@ -1182,6 +1208,7 @@ impl State {
                 source_id,
                 source_type,
                 chat_type,
+                audible,
                 message,
                 ..
             } => {
@@ -1208,6 +1235,15 @@ impl State {
                         conversation,
                         from,
                         text: message,
+                        heard: Some(Heard {
+                            volume: match chat_type {
+                                WHISPER => Volume::Whisper,
+                                SAY => Volume::Say,
+                                SHOUT => Volume::Shout,
+                                _ => Volume::Other,
+                            },
+                            fully: audible == FULLY_AUDIBLE,
+                        }),
                     },
                 })
             }
@@ -1265,6 +1301,7 @@ impl State {
                         conversation,
                         from,
                         text: im.message,
+                        heard: None,
                     }),
                     IM_START_TYPING | IM_STOP_TYPING => Some(Event::Typing {
                         conversation,

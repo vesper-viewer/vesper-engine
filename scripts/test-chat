@@ -200,7 +200,7 @@ def run_probe(region, probe, name, password):
     )
 
 
-def test(region, binary, probe, crash_probe):
+def test(region, binary, probe, unit_probe):
     subprocess.run(["docker", "cp", binary, region + ":/tmp/vesper"], check=True)
     password = secrets.token_hex(16)
     names = ("Ada", "Ben")
@@ -253,9 +253,13 @@ def test(region, binary, probe, crash_probe):
     assert again.id == cal.id
     print("The cancelled account signed back in on its first attempt")
     again.quit(region)
+    start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
     run_probe(
-        region, crash_probe, "client::crash_tests::crash_in_region", password
+        region, unit_probe, "client::loudness_tests::loudness_in_region", password
     )
+    for client in (a, b):
+        client.check_removal(region, start)
+    run_probe(region, unit_probe, "client::crash_tests::crash_in_region", password)
 
 
 def executable(*args):
@@ -272,13 +276,13 @@ def main():
         COMPOSE.extend(["-f", "tools/opensim/compose.friends.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
-    crash_probe = executable("test", "--no-run", "-p", "vesper-engine", "--lib")
+    unit_probe = executable("test", "--no-run", "-p", "vesper-engine", "--lib")
     try:
         subprocess.run(
             COMPOSE + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],
             check=True,
         )
-        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe, crash_probe)
+        test(output(*COMPOSE, "ps", "-q", "region"), binary, probe, unit_probe)
     finally:
         subprocess.run(COMPOSE + ["down", "--volumes", "--rmi", "local"], check=True)
 
