@@ -105,7 +105,10 @@ struct Seen {
     refused: BTreeSet<usize>,
     unseated: u8,
     repeated: u8,
-    moved: u8,
+    /// The news that the region moved her by itself.
+    moves: Vec<Vec<u8>>,
+    /// A request succeeded before that news arrived. Nothing can tell a repeat of it from the seat.
+    misled: bool,
     believed: Option<Uuid>,
     told_to_stand: bool,
     stood: bool,
@@ -301,6 +304,8 @@ impl World {
                     let attempts = &mut self.seen.attempts;
                     let attempt = attempts.iter_mut().find(|a| a.id == request).unwrap();
                     if result.is_ok() {
+                        let mut moves = self.seen.moves.iter();
+                        self.seen.misled |= moves.any(|news| self.to_viewer.contains(news));
                         self.seen.believed = Some(attempt.object);
                         self.seen.told_to_stand = false;
                     }
@@ -403,7 +408,7 @@ impl Model for Limits {
             if world.seat.is_some()
                 && !world.waiting()
                 && world.seen.attempts.len() < self.wanted.len()
-                && world.seen.moved < self.moves
+                && world.seen.moves.len() < self.moves.into()
             {
                 actions.push(Action::Moves);
             }
@@ -444,8 +449,10 @@ impl Model for Limits {
                 world.says(attached_to(world.seat?[0].into()));
             }
             Action::Moves => {
-                world.seen.moved += 1;
+                let known = world.to_viewer.clone();
                 world.take_seat(STOOL);
+                let news = world.to_viewer.difference(&known).cloned();
+                world.seen.moves.extend(news);
             }
             Action::Closes => {
                 world.says(Message::CloseCircuit);
@@ -485,10 +492,11 @@ impl Model for Limits {
             Property::always(
                 "success means that the region seated her there since the request",
                 |_, w: &World| {
-                    w.seen.attempts.iter().all(|attempt| {
-                        !matches!(attempt.ended, Some((_, Ok(_))))
-                            || attempt.seats_since_request.contains(&attempt.object)
-                    })
+                    w.seen.misled
+                        || w.seen.attempts.iter().all(|attempt| {
+                            !matches!(attempt.ended, Some((_, Ok(_))))
+                                || attempt.seats_since_request.contains(&attempt.object)
+                        })
                 },
             ),
             Property::always(
@@ -506,6 +514,7 @@ impl Model for Limits {
                     let settled = w.to_viewer.is_empty() && w.open() && !w.seen.logging_out;
                     !settled
                         || w.seen.silenced
+                        || w.seen.misled
                         || w.seen.believed.is_none()
                         || w.seen.believed == w.seat
                 },
@@ -599,7 +608,7 @@ fn a_seat_the_region_chose_can_be_left() {
         wanted: &[BENCH, CHAIR],
         starts_on_first: true,
         unseats: 0,
-        repeats: 0,
+        repeats: 2,
         moves: 1,
         log_out: false,
         closes: false,

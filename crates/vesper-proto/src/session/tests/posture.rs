@@ -50,6 +50,11 @@ impl Trip {
             .collect()
     }
 
+    fn receives(&mut self, datagram: &[u8]) {
+        let circuit = self.old_circuit;
+        self.viewer.receive(circuit, datagram, self.now).unwrap();
+    }
+
     fn seated_on(&mut self, object: Uuid, number: u32) {
         let request = self.sit(object);
         self.sent();
@@ -304,31 +309,65 @@ fn a_seat_she_was_told_to_leave_is_asked_for_again() {
     assert_eq!(trip.events(), [Event::Stood, sat(back, Ok(THERE))]);
 }
 
+/// The region moves her while its news is delayed, and then sends something newer.
+fn moved_before_asking(newer: Message) -> (Trip, SendId, [Vec<u8>; 2]) {
+    let mut trip = Trip::active();
+    trip.seated_on(BENCH, 5);
+    let late = [standing(), attached_to(7)].map(|report| trip.old.send(report));
+    trip.old_says(newer);
+    trip.events();
+    let request = trip.sit(CHAIR);
+    (trip, request, late)
+}
+
 #[test]
 fn a_report_from_before_the_request_does_not_prove_the_seat() {
-    for stood_first in [true, false] {
-        let mut trip = Trip::active();
-        trip.seated_on(BENCH, 5);
-        let stood = trip.old.send(standing());
-        let moved = trip.old.send(attached_to(7));
-        let late = if stood_first {
-            trip.old_says(chat_in("already moved"));
-            trip.events();
-            vec![stood, moved]
-        } else {
-            vec![moved]
-        };
-        let request = trip.sit(CHAIR);
-        trip.old_says(offer(CHAIR));
-        for datagram in late {
-            trip.viewer
-                .receive(trip.old_circuit, &datagram, trip.now)
-                .unwrap();
+    for newer in [
+        chat_in("already moved"),
+        Message::CompletePingCheck { ping_id: 0 },
+    ] {
+        for repeats in [false, true] {
+            let (mut trip, request, late) = moved_before_asking(newer.clone());
+            for datagram in late {
+                trip.receives(&datagram);
+            }
+            if repeats {
+                trip.old_says(attached_to(7));
+            }
+            trip.old_says(offer(CHAIR));
+            assert_eq!(trip.events(), [Event::Stood]);
+            trip.old_says(attached_to(6));
+            assert_eq!(trip.events(), [sat(request, Ok(THERE))]);
         }
-        assert_eq!(trip.events(), [Event::Stood]);
-        trip.old_says(attached_to(6));
-        assert_eq!(trip.events(), [sat(request, Ok(THERE))]);
     }
+}
+
+#[test]
+fn a_new_parent_proves_the_seat_only_after_the_offer() {
+    let mut trip = Trip::active();
+    trip.seated_on(BENCH, 5);
+    let late = trip.old.send(attached_to(7));
+    let request = trip.sit(CHAIR);
+    trip.old_says(offer(CHAIR));
+    trip.receives(&late);
+    trip.old_says(attached_to(7));
+    assert_eq!(trip.events(), [Event::Stood]);
+    trip.old_says(attached_to(6));
+    assert_eq!(trip.events(), [sat(request, Ok(THERE))]);
+}
+
+#[test]
+fn a_refusal_from_before_the_request_does_not_end_it() {
+    let mut trip = Trip::active();
+    trip.sit(BENCH);
+    let late = trip.old.send(alert("Cannot sit on the bench"));
+    trip.old_says(alert("Cannot sit on the bench"));
+    trip.events();
+    let request = trip.sit(CHAIR);
+    trip.receives(&late);
+    trip.old_says(offer(CHAIR));
+    trip.old_says(attached_to(6));
+    assert_eq!(trip.events(), [sat(request, Ok(THERE))]);
 }
 
 #[test]
@@ -342,9 +381,7 @@ fn a_standing_report_that_arrives_last_still_counts() {
     let stood = trip.old.send(standing());
     trip.old_says(offer(BENCH));
     trip.old_says(attached_to(5));
-    trip.viewer
-        .receive(trip.old_circuit, &stood, trip.now)
-        .unwrap();
+    trip.receives(&stood);
     assert_eq!(trip.events(), [Event::Stood, sat(back, Ok(THERE))]);
 }
 

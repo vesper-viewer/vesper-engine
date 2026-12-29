@@ -921,7 +921,7 @@ impl Connection {
                 }
                 return None;
             }
-            Message::AlertMessage(ref alert) => self.alerted(alert, events, now),
+            Message::AlertMessage(ref alert) => self.alerted(alert, position, events, now),
             _ => {}
         }
         let online = matches!(message, Message::OnlineNotification(_));

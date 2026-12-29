@@ -146,6 +146,7 @@ impl Circuit {
 
     pub fn receive(&mut self, packet: Packet, now: Duration) -> Receipt {
         self.last_heard = now;
+        self.received.notice(packet.sequence);
         let mut acknowledged = self.settle(&packet.appended_acks);
         if packet.reliable {
             self.acks.push_back(packet.sequence);
@@ -299,9 +300,13 @@ impl Received {
             last = after_last;
         }
         self.last_by_first.insert(first, last);
-        self.newest = self.newest.max(Some(position));
         self.forget_old();
         true
+    }
+
+    fn notice(&mut self, sequence: u32) {
+        let position = self.position_nearest_newest(sequence);
+        self.newest = self.newest.max(Some(position));
     }
 
     fn position_nearest_newest(&self, sequence: u32) -> i64 {

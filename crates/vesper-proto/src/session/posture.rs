@@ -5,7 +5,10 @@ use super::{
     teleport::without_addresses,
 };
 use crate::{Alert, ObjectId, SceneObject, Uuid};
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Duration,
+};
 
 const SIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LATE_ANSWER: Duration = Duration::from_secs(30);
@@ -75,16 +78,39 @@ struct Attempt {
     request: SendId,
     object: ObjectId,
     deadline: Duration,
-    offered: Option<Seated>,
     /// The newest packet from the region at that time. Whatever is older cannot be an answer.
     asked_after: i64,
-    /// The report that she sat elsewhere, until a newer one says that she stands.
-    leaving: Option<Report>,
-    /// Only a newer report can prove the seat. Unknown while the avatar may still be leaving.
-    proof_after: Option<i64>,
+    /// What the avatar was attached to, by the position of each report. The first is the newest
+    /// one known at that time.
+    parents: BTreeMap<i64, u32>,
+    offer: Option<Offer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Offer {
+    position: i64,
+    seated: Seated,
 }
 
 impl Attempt {
+    /// The seat's number and what the offer said, once both prove that she sits there.
+    fn proof(&self) -> Option<(u32, Seated)> {
+        let offer = self.offer?;
+        let (&position, &parent) = self.parents.last_key_value()?;
+        let parent_at = |end| {
+            let mut until_then = self.parents.range(..=end);
+            until_then.next_back().map_or(0, |(_, parent)| *parent)
+        };
+        let has_stood = || {
+            let mut since = self.parents.range(self.asked_after + 1..);
+            since.any(|(_, parent)| *parent == 0)
+        };
+        let is_new_seat = parent_at(self.asked_after) == 0
+            || has_stood()
+            || (position > offer.position && parent_at(offer.position) != parent);
+        (parent != 0 && is_new_seat).then_some((parent, offer.seated))
+    }
+
     fn result(self, result: Result<Seated, SitFailure>) -> Event {
         Event::Sat {
             request: self.request,
@@ -101,10 +127,6 @@ impl Posture {
     pub fn interrupt(&mut self) -> Option<Event> {
         let attempt = self.attempt.take()?;
         Some(attempt.result(Err(SitFailure::Interrupted)))
-    }
-
-    fn attached(&self) -> Option<Report> {
-        self.latest.filter(|report| report.parent != 0)
     }
 }
 
@@ -162,21 +184,18 @@ impl Session {
 
 impl Connection {
     fn ask_to_sit(&mut self, request: SendId, object: ObjectId, now: Duration) {
-        let leaving = self.posture.attached();
-        if leaving.is_some() {
+        let known = self.posture.latest;
+        if known.is_some_and(|report| report.parent != 0) {
             self.stand_up();
         }
-        let posture = &mut self.posture;
-        let asked_after = self.circuit.newest_position();
-        posture.asked_before = true;
-        posture.attempt = Some(Attempt {
+        self.posture.asked_before = true;
+        self.posture.attempt = Some(Attempt {
             request,
             object,
             deadline: now + SIT_TIMEOUT,
-            offered: None,
-            asked_after,
-            leaving,
-            proof_after: leaving.is_none().then_some(asked_after),
+            asked_after: self.circuit.newest_position(),
+            parents: known.map(|r| (r.position, r.parent)).into_iter().collect(),
+            offer: None,
         });
         self.send_control(
             Message::AgentRequestSit {
@@ -236,13 +255,14 @@ impl Connection {
         let Some(attempt) = &mut self.posture.attempt else {
             return;
         };
-        if attempt.offered.is_some() || position <= attempt.asked_after {
+        if attempt.offer.is_some() || position <= attempt.asked_after {
             return;
         }
-        attempt.offered = Some(Seated {
-            same_object: attempt.object == object,
+        let same_object = attempt.object == object;
+        attempt.offer = Some(Offer {
+            position,
+            seated: Seated { same_object },
         });
-        attempt.proof_after.get_or_insert(position);
         self.circuit.stop_resending(Purpose::Sit);
         self.send_control(Message::AgentSit(self.agent), Purpose::Sit, now);
         self.sit_if_proven(events);
@@ -259,22 +279,18 @@ impl Connection {
             return;
         };
         let posture = &mut self.posture;
-        let is_newest = posture.latest.is_none_or(|l| l.position < position);
-        if is_newest {
+        let mut is_news = posture.latest.is_none_or(|r| r.position < position);
+        if is_news {
             posture.latest = Some(Report { position, parent });
         }
-        let mut has_left = false;
-        if parent == 0
-            && let Some(attempt) = &mut posture.attempt
-            && attempt
-                .leaving
-                .take_if(|seat| seat.position < position)
-                .is_some()
-        {
-            has_left = true;
-            attempt.proof_after = Some(position.max(attempt.asked_after));
+        if let Some(attempt) = &mut posture.attempt {
+            let first = attempt.parents.first_key_value();
+            is_news |= first.is_none_or(|(first, _)| *first < position);
+            if is_news {
+                attempt.parents.insert(position, parent);
+            }
         }
-        if (is_newest || has_left) && posture.seat.take_if(|seat| seat.parent != parent).is_some() {
+        if is_news && posture.seat.take_if(|seat| seat.parent != parent).is_some() {
             events.push_back(Event::Stood);
         }
         self.sit_if_proven(events);
@@ -282,18 +298,10 @@ impl Connection {
 
     fn sit_if_proven(&mut self, events: &mut VecDeque<Event>) {
         let posture = &mut self.posture;
-        let Some(Report { position, parent }) = posture.attached() else {
+        let Some(attempt) = &posture.attempt else {
             return;
         };
-        let proven = |attempt: &mut Attempt| {
-            attempt.offered.is_some()
-                && attempt.leaving.is_none_or(|seat| seat.parent != parent)
-                && attempt.proof_after.is_some_and(|after| position > after)
-        };
-        let Some(attempt) = posture.attempt.take_if(proven) else {
-            return;
-        };
-        let Some(seated) = attempt.offered else {
+        let Some((parent, seated)) = attempt.proof() else {
             return;
         };
         posture.seat = Some(Seat {
@@ -303,13 +311,22 @@ impl Connection {
             told_to_leave: false,
         });
         self.circuit.stop_resending(Purpose::Sit);
-        events.push_back(attempt.result(Ok(seated)));
+        events.extend(posture.attempt.take().map(|a| a.result(Ok(seated))));
     }
 
     /// Regions refuse with an alert, which does not say what it is about. Only its words can tell.
-    pub(super) fn alerted(&mut self, alert: &Alert, events: &mut VecDeque<Event>, now: Duration) {
+    pub(super) fn alerted(
+        &mut self,
+        alert: &Alert,
+        position: i64,
+        events: &mut VecDeque<Event>,
+        now: Duration,
+    ) {
+        let is_new = |attempt: &Attempt| position > attempt.asked_after;
         let mut texts = std::iter::once(&alert.message).chain(&alert.notices);
-        if self.posture.attempt.is_some() && texts.any(|text| is_about_sitting(text)) {
+        if self.posture.attempt.as_ref().is_some_and(is_new)
+            && texts.any(|text| is_about_sitting(text))
+        {
             let reason = without_addresses(&alert.message, self.circuit_code);
             self.fail_to_sit(SitFailure::Refused(reason), events, now);
         }
