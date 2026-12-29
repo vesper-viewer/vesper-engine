@@ -176,7 +176,7 @@ A `Position` has `x` and `y` in whole meters and a `height` in steps of four met
 
 | `Event::Nearby(event)` | Meaning |
 | --- | --- |
-| `Appeared(avatar)` with `arrived: true` | This avatar seems to have come after yours did. The first 10 seconds of reports did not list it. |
+| `Appeared(avatar)` with `arrived: true` | This avatar seems to have come after yours did. The first 10 seconds of reports did not list it, or it left and came back. |
 | `Appeared(avatar)` with `arrived: false` | It was there first, or the reports cannot tell. |
 | `Left(id)` | This avatar was missing from every report for 30 seconds, or the list was full. |
 

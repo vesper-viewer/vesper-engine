@@ -132,12 +132,13 @@ fn coarse_locations() {
     let shown = format!("{:?}", Packet::decode(&wire).unwrap().message);
     assert_eq!(shown, "CoarseLocationUpdate(CoarseLocations([hidden]))");
 
-    let cut = &wire[..wire.len() - 1];
     let unread = Message::Unknown {
         id: 0xff06,
         payload: Vec::new(),
     };
-    assert_eq!(Packet::decode(cut).unwrap().message, unread);
+    for end in 8..wire.len() {
+        assert_eq!(Packet::decode(&wire[..end]).unwrap().message, unread);
+    }
 }
 
 #[test]

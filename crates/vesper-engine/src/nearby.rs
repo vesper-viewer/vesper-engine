@@ -51,8 +51,8 @@ pub struct NearbyAvatar {
     /// The last one that the region reported.
     pub position: Position,
     /// True if this avatar seems to have come after the client's own avatar did. The first 10
-    /// seconds of reports did not list it. False if they did, or if a recent report may have been
-    /// cut short.
+    /// seconds of reports did not list it, or it left and came back. Otherwise false, and also
+    /// while a recent report may have been cut short.
     pub arrived: bool,
 }
 
