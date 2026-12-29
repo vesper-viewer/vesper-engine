@@ -18,7 +18,7 @@ For an opt-in Linux [terminal chat rehearsal](.agents/skills/verify-engine/featu
 
 Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
-Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms.
+Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms. Run `scripts/test-chat --nearby` to check only who comes and goes.
 
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.
 
@@ -165,6 +165,28 @@ Call `text()` on a `DisplayName` when it does not matter whether the avatar chos
 - The engine remembers a name only if the service says for how long, and then for no longer. It keeps at most 1,000 names and forgets them when the session ends.
 - A name that is still on its way when the avatar arrives in another region is asked for again there. While she crosses, asking returns `NotActive`, as `send` does.
 - Requested names, their avatar IDs and service addresses never appear in errors, `Debug` output or logs. `Debug` output of a `Friend` hides them too. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
+
+## Nearby avatars
+
+With the optional `nearby-avatars` feature, a program can see who is in the avatar's region and roughly where. Regions send this without being asked, so the feature adds no network traffic. It has been tested on a local OpenSimulator region only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/nearby.md#protocol-evidence-and-limits).
+
+Call `nearby_avatars()` at any time. It returns `None` unless the avatar is in a region. Otherwise it has the region's name, the avatar's own position in `me`, which is `None` until the region reports it, and everyone else in `others`. The avatar is never in `others`.
+
+A `Position` has `x` and `y` in whole meters and a `height` in steps of four meters. The height is `None` when the region gives no usable one, which is always so from 1,020 meters up. Do not read it as ground level.
+
+| `Event::Nearby(event)` | Meaning |
+| --- | --- |
+| `Appeared(avatar)` with `arrived: true` | This avatar seems to have come after yours did. The first 10 seconds of reports did not list it, or it left and came back. |
+| `Appeared(avatar)` with `arrived: false` | It was there first, or the reports cannot tell. |
+| `Left(id)` | This avatar was missing from every report for 30 seconds, or the list was full. |
+
+- **Arrivals.** Anyone first seen in the first 10 seconds of reports counts as there first. A report of 60 or more avatars may be cut short, so for 10 seconds after one, newcomers also have `arrived: false`. In a region that stays that full, nobody is reported as arriving. If its reports are cut, someone who is still there can also be reported as left.
+- **Departures.** Silence proves nothing. If the region stops reporting, nobody leaves until a later report still does not list them. Someone who returns within 30 seconds normally causes no event. After `Left`, coming back is a new `Appeared` under the same arrival rules. The list holds 255 others, counting those missing. When it is full, those missing longest get `Left` sooner.
+- **Distance.** An avatar can arrive far away and walk closer. No event reports movement, so call `nearby_avatars()` when you need a distance.
+- **Teleport.** The list starts over in another region, without a `Left` for anyone. Drop what you kept when `Teleported` names a new region. A teleport to the region she is already in changes nothing.
+- **Session end.** The list ends when logout begins. Drop what you kept on `Closed`.
+- The snapshot can be ahead of the events you have read. Compare its `region` with the one you expect.
+- Avatars have IDs only. [Ask for a name](#display-names) if you need one. IDs and positions never appear in errors, logs or `Debug` output.
 
 ## Conferences
 

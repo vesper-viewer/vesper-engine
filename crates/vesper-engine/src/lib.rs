@@ -43,6 +43,8 @@ pub use ios::ios_login_proof;
 pub use ios::{IOS_CHANNEL, IosLogin};
 mod login;
 mod logout;
+#[cfg(feature = "nearby-avatars")]
+mod nearby;
 
 #[cfg(all(feature = "supervised-login", target_os = "linux"))]
 pub mod supervised;
@@ -65,6 +67,8 @@ pub use inbox::Friend;
 #[cfg(feature = "chat-rehearsal")]
 pub use login::Fixture;
 pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehearse_login};
+#[cfg(feature = "nearby-avatars")]
+pub use nearby::{Nearby, NearbyAvatar, NearbyEvent, Position};
 pub use uuid::Uuid;
 #[cfg(feature = "region-events")]
 pub use vesper_proto::TeleportFailure;

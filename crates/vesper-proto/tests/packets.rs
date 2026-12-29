@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use vesper_proto::{
-    AgentData, AvatarProperties, Estate, InstantMessage, MapBlock, Message, Packet, RegionHandshake,
+    AgentData, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
+    Packet, RegionHandshake,
 };
 
 const AGENT: AgentData = AgentData {
@@ -35,6 +36,7 @@ fn sample(hex: &str, message: Message) -> Vec<u8> {
             Message::RegionHandshake(_) => end == wire.len() - 14,
             Message::ImprovedInstantMessage(_) => end == wire.len() - 4,
             Message::TeleportFailed { .. } => end == wire.len() - 1,
+            Message::CoarseLocationUpdate(_) => end >= 8,
             _ => false,
         };
         assert_eq!(
@@ -110,6 +112,33 @@ fn circuit_and_movement() {
             channel_version: "Test 1.2".into(),
         },
     );
+}
+
+#[test]
+fn coarse_locations() {
+    let locations = CoarseLocations {
+        positions: vec![[128, 64, 5], [10, 20, 255]],
+        you: 1,
+        prey: -1,
+        avatars: vec![[0x33; 16], [0x11; 16]],
+    };
+    let wire = sample(
+        concat!(
+            "400102030400ff06028040050a14ff0100ffff02333333333333333333333333",
+            "3333333311111111111111111111111111111111",
+        ),
+        Message::CoarseLocationUpdate(locations.clone()),
+    );
+    let shown = format!("{:?}", Packet::decode(&wire).unwrap().message);
+    assert_eq!(shown, "CoarseLocationUpdate(CoarseLocations([hidden]))");
+
+    let unread = Message::Unknown {
+        id: 0xff06,
+        payload: Vec::new(),
+    };
+    for end in 8..wire.len() {
+        assert_eq!(Packet::decode(&wire[..end]).unwrap().message, unread);
+    }
 }
 
 #[test]

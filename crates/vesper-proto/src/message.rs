@@ -90,6 +90,25 @@ pub struct AvatarProperties {
     pub flags: u32,
 }
 
+/// Where every avatar in the region is. Each position belongs to the avatar at the same index.
+/// `Debug` hides them all.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CoarseLocations {
+    /// East and north in meters, then height in units of four meters.
+    pub positions: Vec<[u8; 3]>,
+    /// The index of the avatar who gets this message, or -1.
+    pub you: i16,
+    /// The index of an avatar being tracked, or -1.
+    pub prey: i16,
+    pub avatars: Vec<Uuid>,
+}
+
+impl std::fmt::Debug for CoarseLocations {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CoarseLocations([hidden])")
+    }
+}
+
 /// One region on the world map. Coordinates count regions, not meters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapBlock {
@@ -198,6 +217,10 @@ pub enum Message {
         agent_id: Uuid,
         reason: String,
     },
+    /// Simulators send this unasked. An unreadable one decodes as an empty
+    /// [`Unknown`](Self::Unknown). The circuit still counts and acknowledges it, and `Debug` cannot
+    /// show who is where.
+    CoarseLocationUpdate(CoarseLocations),
     /// The ID includes the frequency prefix. The payload excludes appended ACKs.
     Unknown {
         id: u32,
@@ -207,6 +230,7 @@ pub enum Message {
 
 const START_PING: u32 = 1;
 const COMPLETE_PING: u32 = 2;
+const COARSE_LOCATIONS: u32 = 0xff06;
 const USE_CIRCUIT: u32 = 0xffff_0003;
 const VIEWER_CHAT: u32 = 0xffff_0050;
 const SIM_CHAT: u32 = 0xffff_008b;
@@ -368,6 +392,13 @@ impl Message {
             TELEPORT_FAILED => Self::TeleportFailed {
                 agent_id: r.array()?,
                 reason: text(r.short()?)?,
+            },
+            COARSE_LOCATIONS => match CoarseLocations::read(&mut r) {
+                Ok(locations) => Self::CoarseLocationUpdate(locations),
+                Err(_) => Self::Unknown {
+                    id,
+                    payload: Vec::new(),
+                },
             },
             id => Self::Unknown {
                 id,
@@ -600,6 +631,10 @@ impl Message {
                 w.text(reason, false)?;
                 w.0.push(0);
             }
+            Self::CoarseLocationUpdate(locations) => {
+                start(w, COARSE_LOCATIONS);
+                locations.write(w)?;
+            }
             Self::Unknown { id, payload } => {
                 match *id {
                     USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
@@ -675,6 +710,27 @@ impl InstantMessage {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+impl CoarseLocations {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        Ok(Self {
+            positions: r.blocks(Reader::array)?,
+            you: i16::from_le_bytes(r.array()?),
+            prey: i16::from_le_bytes(r.array()?),
+            avatars: r.blocks(Reader::array)?,
+        })
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        w.0.push(count(self.positions.len())?);
+        w.0.extend(self.positions.as_flattened());
+        w.0.extend(self.you.to_le_bytes());
+        w.0.extend(self.prey.to_le_bytes());
+        w.0.push(count(self.avatars.len())?);
+        w.0.extend(self.avatars.as_flattened());
         Ok(())
     }
 }

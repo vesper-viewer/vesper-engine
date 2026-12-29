@@ -6,6 +6,8 @@ mod crash_tests;
 #[cfg(test)]
 mod loudness_tests;
 mod names;
+#[cfg(feature = "nearby-avatars")]
+mod nearby;
 mod picture;
 #[cfg(feature = "region-events")]
 mod region_events;
@@ -17,6 +19,14 @@ mod region_events;
     target_os = "linux"
 ))]
 pub(crate) use names::tests as name_tests;
+#[cfg(all(
+    test,
+    feature = "nearby-avatars",
+    feature = "region-events",
+    feature = "unattended-login",
+    target_os = "linux"
+))]
+pub(crate) use nearby::tests as nearby_tests;
 #[cfg(all(
     test,
     feature = "region-events",
@@ -259,6 +269,12 @@ pub enum Event {
     /// invitations.
     #[cfg(feature = "conferences")]
     Conference(crate::ConferenceEvent),
+    /// Someone else came to the avatar's region or left it. The first ones after
+    /// [`Event::Active`] name those who were there already. The list starts over, without a
+    /// [`Left`](crate::NearbyEvent::Left) for anyone, when a teleport moves the avatar to another
+    /// region and when the session ends.
+    #[cfg(feature = "nearby-avatars")]
+    Nearby(crate::NearbyEvent),
     /// The session ended, and every send has had its outcome. The client can log in again, unless
     /// the engine itself failed. The reason is then [`CloseReason::TimedOut`], or
     /// [`CloseReason::LogoutUnconfirmed`] after a logout request, and only a new [`Client`] can
@@ -482,6 +498,8 @@ struct Line {
     /// Where names and pictures come from once the avatar arrives.
     #[cfg(feature = "region-events")]
     services: Option<crate::inbox::Services>,
+    #[cfg(feature = "nearby-avatars")]
+    crowd: crate::nearby::Crowd,
 }
 
 impl Link {
@@ -868,6 +886,8 @@ impl Client {
                 listener,
                 #[cfg(feature = "region-events")]
                 services: None,
+                #[cfg(feature = "nearby-avatars")]
+                crowd: crate::nearby::Crowd::new(person.id),
             }],
             registry,
             waker,
@@ -1197,6 +1217,8 @@ fn run(shared: &Arc<Shared>, mut poll: Poll, waker: &Arc<Waker>) {
             };
             state.start_lookup(shared);
             if data.is_none() {
+                #[cfg(feature = "nearby-avatars")]
+                state.expire_nearby();
                 deadline = next;
                 break;
             }
@@ -1340,6 +1362,8 @@ impl State {
         }
         #[cfg(feature = "conferences")]
         self.tend_conferences();
+        #[cfg(feature = "nearby-avatars")]
+        self.tell_who_is_nearby();
         if let Some(link) = &mut self.link {
             link.lines.retain(|line| self.session.holds(line.circuit));
         }
@@ -1367,6 +1391,17 @@ impl State {
                     .presence(avatars, (circuit, position), online, &self.events);
                 None
             }
+            #[cfg(feature = "nearby-avatars")]
+            Proto::Locations {
+                circuit,
+                position,
+                locations,
+            } => {
+                self.hear_locations(circuit, position, &locations);
+                None
+            }
+            #[cfg(not(feature = "nearby-avatars"))]
+            Proto::Locations { .. } => None,
             Proto::Active => Some(Event::Active {
                 region: self.session.region().unwrap_or_default().to_owned(),
             }),
@@ -1594,6 +1629,8 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
             listener: None,
             #[cfg(feature = "region-events")]
             services: None,
+            #[cfg(feature = "nearby-avatars")]
+            crowd: crate::nearby::Crowd::new(Uuid::from_bytes(agent.agent_id)),
         }],
         registry,
         waker,
@@ -1635,6 +1672,8 @@ fn a_new_login_skips_a_recently_retired_port() {
         listener: None,
         #[cfg(feature = "region-events")]
         services: None,
+        #[cfg(feature = "nearby-avatars")]
+        crowd: crate::nearby::Crowd::new(Uuid::nil()),
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {

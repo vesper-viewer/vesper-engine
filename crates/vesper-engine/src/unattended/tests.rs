@@ -465,6 +465,10 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
     #[cfg(not(feature = "region-events"))]
     let service_port = port;
     let ports = [port, region.local_addr().unwrap().port(), service_port];
+    #[cfg(all(feature = "nearby-avatars", feature = "region-events"))]
+    {
+        shown += &crate::client::nearby_tests::debug_output(&client, &events, &region);
+    }
     let id = client.send(Conversation::Nearby, "hello").unwrap();
     let sent = receive_reliable(&region);
     assert!(matches!(sent.message, Message::ChatFromViewer { .. }));

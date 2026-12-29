@@ -4,7 +4,10 @@ mod simulator;
 mod teleport;
 mod teleport_model;
 
-use crate::{CloseReason, Event, InstantMessage, Message, Packet, Session, SessionError, Uuid};
+use crate::{
+    CloseReason, CoarseLocations, Event, InstantMessage, Message, Packet, Session, SessionError,
+    Uuid,
+};
 use simulator::{REGION, Simulator, agent, chat_in, chat_out, pass};
 use std::time::Duration;
 
@@ -630,4 +633,59 @@ fn capability_requests_share_ids_but_do_not_participate_in_udp_delivery() {
     );
     world.deliver_all();
     assert_eq!(world.events(), [Event::Closed(CloseReason::LoggedOut)]);
+}
+
+#[test]
+fn locations_are_reported_once_until_logout_begins() {
+    let mut world = World::active();
+    let circuit = world.viewer.circuit();
+    assert_eq!(world.viewer.residence(), circuit);
+    let everyone = CoarseLocations {
+        positions: vec![[1, 2, 3]],
+        you: 0,
+        prey: -1,
+        avatars: vec![agent(1).agent_id],
+    };
+    let mut report = || {
+        let message = Message::CoarseLocationUpdate(everyone.clone());
+        world.region.send(message)
+    };
+    let (first, second, late) = (report(), report(), report());
+    world.give_viewer(&[second, first.clone(), first]);
+    let places: Vec<_> = world
+        .events()
+        .into_iter()
+        .map(|event| match event {
+            Event::Locations {
+                circuit: from,
+                position,
+                locations,
+            } => {
+                assert_eq!((Some(from), &locations), (circuit, &everyone));
+                position
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(matches!(places[..], [newer, older] if older < newer));
+
+    let mut cut = late.clone();
+    cut.pop();
+    world.take_outgoing();
+    world.give_viewer(&[cut]);
+    let answer = Packet::decode(&world.take_outgoing()[0]).unwrap().message;
+    assert!(matches!(answer, Message::PacketAck(acks) if acks.len() == 1));
+    assert!(matches!(
+        world.events()[..],
+        [Event::Message(Message::Unknown { .. })]
+    ));
+
+    world.viewer.send(chat_out(1, "wait"), world.now).unwrap();
+    world.viewer.log_out(world.now);
+    assert_eq!(world.viewer.residence(), None);
+    let late = world
+        .region
+        .send(Message::CoarseLocationUpdate(everyone.clone()));
+    world.give_viewer(&[late]);
+    assert_eq!(world.events(), []);
 }

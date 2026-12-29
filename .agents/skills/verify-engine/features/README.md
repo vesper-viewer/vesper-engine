@@ -26,6 +26,8 @@
 
 [Verify display names](names.md) covers asking for any avatar's name, failures, remembered names, a teleport during a lookup and lookup speed.
 
+[Verify nearby avatars](nearby.md) covers who is in the region, rough positions, arrivals and departures, a teleport, a full region and processor use.
+
 [Rehearse terminal chat](chat-rehearsal.md) covers the opt-in Linux client, one test peer and explicit sends with local fixtures.
 
 [Verify the private Linux chat candidate](supervised-chat.md) covers the separate build, offline checks and the approval required before a human session.

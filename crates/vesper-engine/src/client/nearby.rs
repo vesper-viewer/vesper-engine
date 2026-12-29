@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MPL-2.0
+#[cfg(all(test, feature = "region-events"))]
+pub(crate) mod tests;
+
+use super::{Client, Event, Line, State, lock};
+use crate::{Nearby, clock};
+use vesper_proto::{CircuitId, CoarseLocations};
+
+impl Client {
+    /// Who is in the avatar's region and roughly where, from the region's latest reports. None
+    /// unless the avatar is in a region, as between login and [`Event::Active`]. Asking sends
+    /// nothing. Read positions here, because no event tells that someone moved.
+    ///
+    /// The answer can be ahead of the events the program has read so far. Compare
+    /// [`Nearby::region`] with the region you expect.
+    pub fn nearby_avatars(&self) -> Option<Nearby> {
+        let mut state = lock(&self.state);
+        let region = state.session.region()?.to_owned();
+        Some(state.residence()?.crowd.snapshot(region))
+    }
+}
+
+impl State {
+    fn residence(&mut self) -> Option<&mut Line> {
+        let here = self.session.residence()?;
+        self.line_mut(here)
+    }
+
+    fn line_mut(&mut self, circuit: CircuitId) -> Option<&mut Line> {
+        let mut lines = self.link.as_mut()?.lines.iter_mut();
+        lines.find(|line| line.circuit == circuit)
+    }
+
+    pub(super) fn hear_locations(
+        &mut self,
+        circuit: CircuitId,
+        order: i64,
+        locations: &CoarseLocations,
+    ) {
+        let admitted = self.session.residence() == Some(circuit);
+        if let Some(line) = self.line_mut(circuit) {
+            line.crowd.hear(order, locations, admitted, clock::now());
+        }
+    }
+
+    /// News waits until the avatar is in the region that it is about.
+    pub(super) fn tell_who_is_nearby(&mut self) {
+        let events = self.events.clone();
+        if let Some(line) = self.residence() {
+            for news in line.crowd.take_news() {
+                _ = events.send(Event::Nearby(news));
+            }
+        }
+    }
+
+    /// Call when no report is waiting on a socket.
+    pub(super) fn expire_nearby(&mut self) {
+        for line in self.link.iter_mut().flat_map(|link| &mut link.lines) {
+            line.crowd.expire();
+        }
+        self.tell_who_is_nearby();
+    }
+}
