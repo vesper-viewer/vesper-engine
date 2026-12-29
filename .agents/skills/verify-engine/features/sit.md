@@ -37,8 +37,8 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | Only one of the two arrives | `NoAnswer` after 10 seconds |
 | The region alerts that she cannot sit | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
 | The region says nothing, as for an unknown object | `NoAnswer` after 10 seconds |
-| The program asks for any object within 30 seconds of `NoAnswer` | `Busy`. A late offer, report or refusal in that time gives no event. |
-| An offer arrives that is older than the last known report | Ignored |
+| The program asks for any object within 30 seconds of `NoAnswer` | `Busy`. A late offer, report or refusal gives no `Sat`. If she still had an earlier seat, a report that she left it gives `Stood`. |
+| An offer arrives that is older than the last report known when the program asked | Ignored |
 | She already sits there | `Ok` at once. Nothing is sent. |
 | She was just told to leave that seat, for a teleport or another seat that was refused | She is told to stand, then asks again |
 | She sits elsewhere | She stands first. `Stood`, then the result. A report that still names the old seat proves nothing. |

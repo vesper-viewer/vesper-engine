@@ -56,7 +56,7 @@ The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_mod
 
 "Waits" is how many separate deadlines can pass before the rest of the attempt is silent. With one wait, the first search grows from 150,000 states to 2.5 million. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
 
-The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model.rs) tracks where the avatar really sits, separately from what the program was told. Public documentation does not say when a region seats her, so each search runs three times: the region seats her after its offer, as OpenSimulator does, before it, or when the offer is taken. The region can also refuse, unseat her or repeat its last report at any step. Each datagram arrives at most once.
+The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model.rs) tracks where the avatar really sits, separately from what the program was told. Public documentation does not say when a region seats her, so each search runs three times: the region seats her after its offer, as OpenSimulator does, before it, or when the offer is taken. The region can also refuse or unseat her at any step. In the first two searches it can repeat one report that she sits. No search repeats a report that she stands. Each datagram arrives at most once.
 
 | Test | Steps in any order |
 | --- | --- |
@@ -64,7 +64,7 @@ The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model
 | `seats_can_be_changed` | Two seats, one after the other |
 | `a_seat_that_was_left_can_be_taken_again` | From the first seat to another and back |
 
-A request that may still be answered blocks the next one for 30 seconds, so no search asks again after an unanswered request. The scenario tests cover the end of that wait. The model does not cover an alert about something else that mentions a seat, or an offer that names another object.
+A request that may still be answered blocks the next one for 30 seconds, so no search asks again after an unanswered request. The scenario tests cover the end of that wait. Every search assumes that a copy of a request does not reach the region after a later request. The model does not cover an alert about something else that mentions a seat, or an offer that names another object.
 
 The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs), [teleport_model.rs](../../../crates/vesper-proto/src/session/tests/teleport_model.rs) and [posture_model.rs](../../../crates/vesper-proto/src/session/tests/posture_model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
 
