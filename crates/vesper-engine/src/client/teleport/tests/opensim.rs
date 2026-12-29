@@ -16,21 +16,25 @@ use uuid::Uuid;
 const LIMIT: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(30);
 
-struct Resident {
-    client: Client,
-    events: Receiver<Event>,
-    id: Uuid,
+pub(crate) struct Resident {
+    pub client: Client,
+    pub events: Receiver<Event>,
+    pub id: Uuid,
 }
 
 impl Resident {
-    fn enter(name: &str, password: &str) -> Self {
+    pub(crate) fn enter(name: &str, password: &str) -> Self {
         let (client, events) = Client::new();
         client.listen_for_region_events();
         let id = enter_opensim_with(&client, &events, name, password).unwrap();
         Self { client, events, id }
     }
 
-    fn wait_for<T>(&self, limit: Duration, mut wanted: impl FnMut(Event) -> Option<T>) -> T {
+    pub(crate) fn wait_for<T>(
+        &self,
+        limit: Duration,
+        mut wanted: impl FnMut(Event) -> Option<T>,
+    ) -> T {
         let deadline = Instant::now() + limit;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -42,7 +46,7 @@ impl Resident {
         }
     }
 
-    fn result(&self, asked: SendId) -> Result<String, TeleportFailure> {
+    pub(crate) fn result(&self, asked: SendId) -> Result<String, TeleportFailure> {
         self.wait_for(RETRY, |event| match event {
             Event::Teleported { request, result } if request == asked => Some(result),
             _ => None,
@@ -86,7 +90,7 @@ impl Resident {
         place
     }
 
-    fn go(&self, region: &str, other: &Self) {
+    pub(crate) fn go(&self, region: &str, other: &Self) {
         let asked = Instant::now();
         let request = self.client.teleport(region).unwrap();
         assert_eq!(self.arrive_asking_names(request, other), Ok(region.into()));
@@ -98,7 +102,7 @@ impl Resident {
     }
 }
 
-fn talk(ada: &Resident, ben: &Resident, line: &str) {
+pub(crate) fn talk(ada: &Resident, ben: &Resident, line: &str) {
     for (from, to) in [(ada, ben), (ben, ada)] {
         from.tell(Conversation::Nearby, &format!("{line} nearby"), to);
         from.tell(Conversation::Im(to.id), &format!("{line} by IM"), to);
@@ -118,8 +122,12 @@ fn go_straight_back(ada: &Resident, ben: &Resident) {
     }
 }
 
+pub(crate) fn tell_console(command: &str) {
+    std::fs::write("/proc/1/fd/0", format!("{command}\n")).unwrap();
+}
+
 fn take_offline(region: &str) {
-    std::fs::write("/proc/1/fd/0", format!("remove-region {region}\n")).unwrap();
+    tell_console(&format!("remove-region {region}"));
     let asked = Instant::now();
     let gone = format!("Shutting down the LLUDP server for {region}");
     while !std::fs::read_to_string("OpenSim.log")

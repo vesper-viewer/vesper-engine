@@ -53,6 +53,8 @@ pub mod unattended;
 
 #[cfg(feature = "conferences")]
 pub use client::ConferenceError;
+#[cfg(feature = "sitting")]
+pub use client::SitError;
 #[cfg(feature = "region-events")]
 pub use client::TeleportError;
 pub use client::{
@@ -73,3 +75,5 @@ pub use uuid::Uuid;
 #[cfg(feature = "region-events")]
 pub use vesper_proto::TeleportFailure;
 pub use vesper_proto::{CloseReason, SendId};
+#[cfg(feature = "sitting")]
+pub use vesper_proto::{Seated, SitFailure};

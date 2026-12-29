@@ -469,6 +469,10 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
     {
         shown += &crate::client::nearby_tests::debug_output(&client, &events, &region);
     }
+    #[cfg(feature = "sitting")]
+    {
+        shown += &crate::client::sit_tests::debug_output(&client, &events, &region);
+    }
     let id = client.send(Conversation::Nearby, "hello").unwrap();
     let sent = receive_reliable(&region);
     assert!(matches!(sent.message, Message::ChatFromViewer { .. }));

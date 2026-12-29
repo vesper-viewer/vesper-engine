@@ -33,6 +33,7 @@ struct Limits {
     /// A region can refuse both on the circuit and through its event queue.
     copies_of_a_refusal: u8,
     waits: u8,
+    asks_to_sit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,6 +122,8 @@ struct Seen {
     logging_out: bool,
     closed: Vec<CloseReason>,
     stray_requests: bool,
+    sit: Option<SendId>,
+    sit_results: u8,
     after_close: bool,
 }
 
@@ -305,7 +308,12 @@ impl World {
                 Event::Active
                 | Event::Message(_)
                 | Event::Presence { .. }
-                | Event::Locations { .. } => {}
+                | Event::Locations { .. }
+                | Event::Stood => {}
+                Event::Sat { request, .. } => {
+                    self.outcomes.settle(request);
+                    self.seen.sit_results += 1;
+                }
                 Event::Closed(reason) => {
                     self.outcomes.close(Some(reason.clone()));
                     self.seen.closed.push(reason);
@@ -390,6 +398,12 @@ impl Model for Limits {
             world.silence();
             assert_eq!(world.result(), Some(&Err(expected)));
             on_the_way.append(&mut world.to_region);
+        }
+        if self.asks_to_sit {
+            let request = world.viewer.sit([7; 16], world.now).unwrap();
+            world.outcomes.accepted(request, ());
+            world.seen.sit = Some(request);
+            world.collect();
         }
         if self.asked {
             world.ask();
@@ -566,8 +580,12 @@ impl Model for Limits {
                         .iter()
                         .filter(|id| !w.seen.settled.contains_key(id));
                     let attempts = w.seen.attempts.iter().filter(|a| a.ended.is_none());
-                    let expected: BTreeSet<_> =
-                        waiting.copied().chain(attempts.map(|a| a.id)).collect();
+                    let sit = w.seen.sit.filter(|_| w.seen.sit_results == 0);
+                    let expected: BTreeSet<_> = waiting
+                        .copied()
+                        .chain(attempts.map(|a| a.id))
+                        .chain(sit)
+                        .collect();
                     match lost {
                         Some((ids, _)) => {
                             w.open() && ids.into_keys().collect::<BTreeSet<_>>() == expected
@@ -628,6 +646,14 @@ impl Model for Limits {
                         .values()
                         .filter(|circuit| w.viewer.holds(**circuit));
                     held.count() < 2 || w.attempt_is_open() || w.seen.logging_out
+                },
+            ),
+            Property::always(
+                "a request to sit gets one result before the old region is asked",
+                |_, w: &World| {
+                    let due = !w.seen.asks.is_empty() || !w.open();
+                    w.seen.sit_results <= 1
+                        && (w.seen.sit.is_none() || !due || w.seen.sit_results == 1)
                 },
             ),
             Property::always("nothing is asked without an attempt", |_, w: &World| {
@@ -726,6 +752,7 @@ const ONE_ATTEMPT: Limits = Limits {
     old_region_closes: false,
     copies_of_a_refusal: 1,
     waits: 0,
+    asks_to_sit: false,
 };
 
 #[test]
@@ -736,6 +763,18 @@ fn a_teleport_settles_chat_once() {
         Limits {
             viewer_chats: 1,
             region_chats: 1,
+            ..ONE_ATTEMPT
+        },
+    );
+}
+
+#[test]
+fn a_teleport_ends_a_waiting_request_to_sit() {
+    check(
+        "teleport while asking to sit",
+        MOST_STEPS,
+        Limits {
+            asks_to_sit: true,
             ..ONE_ATTEMPT
         },
     );

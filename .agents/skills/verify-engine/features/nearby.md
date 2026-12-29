@@ -72,6 +72,6 @@ Public documentation does not settle the following. Treat each as a guess until 
 - Whether the reports are complete within 10 seconds of the first. If not, someone who was there first can have `arrived: true`.
 - Whether someone still in the region can be missing for 30 seconds.
 - Whether an unknown height is still 255.
-- Where a seated avatar is reported.
+- Where a seated avatar is reported. OpenSimulator reports the seat, as the [sitting check](sit.md) shows.
 
 Nothing here has contacted Second Life. How the live service behaves is unverified.

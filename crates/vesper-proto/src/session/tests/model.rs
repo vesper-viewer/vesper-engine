@@ -147,7 +147,9 @@ impl World {
                 Event::Message(_)
                 | Event::Presence { .. }
                 | Event::Locations { .. }
-                | Event::Teleported { .. } => {}
+                | Event::Teleported { .. }
+                | Event::Sat { .. }
+                | Event::Stood => {}
                 Event::Closed(reason) => {
                     self.outcomes.close(Some(reason.clone()));
                     self.seen.closed = Some(reason);

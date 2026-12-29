@@ -18,10 +18,10 @@ use super::support::{
     region_password, reply,
 };
 
-const CRASHES: [Crash; 2] = [Crash::Unlocked, Crash::BeforeFlush];
-const QUIET: Duration = Duration::from_millis(300);
+pub(super) const CRASHES: [Crash; 2] = [Crash::Unlocked, Crash::BeforeFlush];
+pub(super) const QUIET: Duration = Duration::from_millis(300);
 
-fn log_in(client: &Client) -> UdpSocket {
+pub(super) fn log_in(client: &Client) -> UdpSocket {
     let region = UdpSocket::bind("127.0.0.1:0").unwrap();
     region.set_read_timeout(Some(WAIT)).unwrap();
     let port = region.local_addr().unwrap().port();
@@ -38,11 +38,11 @@ fn log_in(client: &Client) -> UdpSocket {
     region
 }
 
-fn crash_on_next_packet(client: &Client, crash: Crash) {
+pub(super) fn crash_on_next_packet(client: &Client, crash: Crash) {
     lock(&client.state).crash = Some(crash);
 }
 
-fn until_closed(events: &Receiver<Event>) -> Vec<Event> {
+pub(super) fn until_closed(events: &Receiver<Event>) -> Vec<Event> {
     let mut seen = Vec::new();
     while !matches!(seen.last(), Some(Event::Closed(_))) {
         seen.push(events.recv_timeout(WAIT * 2).unwrap());

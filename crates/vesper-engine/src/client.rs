@@ -11,6 +11,8 @@ mod nearby;
 mod picture;
 #[cfg(feature = "region-events")]
 mod region_events;
+#[cfg(feature = "sitting")]
+mod sit;
 #[cfg(all(
     test,
     feature = "display-names",
@@ -29,6 +31,13 @@ pub(crate) use names::tests as name_tests;
 pub(crate) use nearby::tests as nearby_tests;
 #[cfg(all(
     test,
+    feature = "sitting",
+    feature = "unattended-login",
+    target_os = "linux"
+))]
+pub(crate) use sit::tests as sit_tests;
+#[cfg(all(
+    test,
     feature = "region-events",
     feature = "unattended-login",
     target_os = "linux"
@@ -44,6 +53,8 @@ pub use conferences::ConferenceError;
 #[cfg(feature = "display-names")]
 pub use names::{DisplayName, NameError};
 pub use picture::PictureError;
+#[cfg(feature = "sitting")]
+pub use sit::SitError;
 #[cfg(feature = "region-events")]
 pub use teleport::TeleportError;
 
@@ -257,6 +268,18 @@ pub enum Event {
         request: SendId,
         result: Result<String, vesper_proto::TeleportFailure>,
     },
+    /// The one result of a [`Client::sit`], within ten seconds.
+    #[cfg(feature = "sitting")]
+    Sat {
+        request: SendId,
+        result: Result<vesper_proto::Seated, vesper_proto::SitFailure>,
+    },
+    /// The avatar no longer sits where the last successful [`Event::Sat`] put it. It may sit
+    /// elsewhere. A teleport stands the avatar up when the region is asked, so this can come
+    /// before a teleport that then fails. Arriving in another region ends the seat too, with or
+    /// without this event.
+    #[cfg(feature = "sitting")]
+    Stood,
     /// The one answer to a [`Client::request_display_name`].
     #[cfg(feature = "display-names")]
     DisplayName {
@@ -345,6 +368,8 @@ enum SendKind {
     OfflineRequest,
     #[cfg(feature = "region-events")]
     Teleport,
+    #[cfg(feature = "sitting")]
+    Sit,
 }
 
 struct Owed {
@@ -378,6 +403,11 @@ impl Owed {
             (SendKind::Teleport, _) => Event::Teleported {
                 request: id,
                 result: Err(vesper_proto::TeleportFailure::Closed),
+            },
+            #[cfg(feature = "sitting")]
+            (SendKind::Sit, _) => Event::Sat {
+                request: id,
+                result: Err(vesper_proto::SitFailure::Interrupted),
             },
         });
     }
@@ -1409,6 +1439,15 @@ impl State {
             Proto::Teleported { request, result } => self.teleported(request, result),
             #[cfg(not(feature = "region-events"))]
             Proto::Teleported { .. } => None,
+            #[cfg(feature = "sitting")]
+            Proto::Sat { request, result } => {
+                lock_owed(&self.owed).sends.settle(request)?;
+                Some(Event::Sat { request, result })
+            }
+            #[cfg(feature = "sitting")]
+            Proto::Stood => Some(Event::Stood),
+            #[cfg(not(feature = "sitting"))]
+            Proto::Sat { .. } | Proto::Stood => None,
             Proto::Acknowledged(id) => {
                 lock_owed(&self.owed).settle(id, true);
                 None

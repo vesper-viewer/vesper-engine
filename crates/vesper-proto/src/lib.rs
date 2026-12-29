@@ -9,12 +9,13 @@ mod session;
 mod wire;
 
 pub use message::{
-    AgentData, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
-    RegionHandshake, Uuid,
+    AgentData, Alert, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
+    ObjectId, RegionHandshake, SceneObject, Uuid,
 };
 pub use outcomes::Outcomes;
 pub use session::{
-    CircuitId, CloseReason, Event, SendId, Session, SessionError, SessionPass, TeleportFailure,
+    CircuitId, CloseReason, Event, Seated, SendId, Session, SessionError, SessionPass, SitFailure,
+    TeleportFailure,
 };
 use wire::{Reader, Writer, count};
 
@@ -70,6 +71,10 @@ impl Packet {
                     | Message::RegionHandshake(_)
                     | Message::RegionHandshakeReply { .. }
                     | Message::LogoutReply { .. }
+                    | Message::AgentRequestSit { .. }
+                    | Message::AvatarSitResponse(_)
+                    | Message::AgentUpdate { .. }
+                    | Message::ObjectUpdate(_)
             ),
             extra_header: Vec::new(),
             message,
