@@ -12,6 +12,9 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests.rs) act a
 - A lost message from the ordinary client is resent with the same number and arrives once.
 - Two identical messages stay two messages in both directions.
 - Repeated and reordered packets each show one message.
+- The [record of received packets](../../../../crates/vesper-proto/src/session/tests/received.rs) stays small. A region that numbers its pings leaves a gap in the record every five seconds. After a simulated week the session must take no more room than after an hour.
+- A packet is remembered until at least 31 of the engine's own pings, or 155 seconds, have passed without another copy of it. OpenSimulator repeats a packet every three seconds at the slowest. The [Second Life documentation](https://wiki.secondlife.com/wiki/Packet_Accounting) describes three resends. The count stands still while the device sleeps, so a copy that waited on the socket is still recognized.
+- A gap filled late, a copy from before the numbering restarted and a packet without a number each keep their place in the order. OpenSimulator sends its pings and acknowledgements without a number, so only these tests cover numbered pings.
 - During an active session, the ordinary client reports a missing acknowledgement after three resends.
 - Lost acknowledgements do not end an active session.
 - Logout allows pending messages up to four seconds to settle. On a slow circuit, a late acknowledgement cannot override `Unconfirmed` or restart retries. Repeating logout does not reset the timer.

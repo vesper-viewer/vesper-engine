@@ -61,7 +61,7 @@ impl Trip {
     pub fn events(&mut self) -> Vec<Event> {
         std::iter::from_fn(|| self.viewer.poll_event())
             .filter(|event| {
-                !matches!(event, Event::Message(message)
+                !matches!(event, Event::Message { message, .. }
                     if !matches!(message, Message::ChatFromSimulator { .. }))
             })
             .collect()
@@ -159,7 +159,10 @@ fn arriving_settles_the_old_region_and_moves_the_session() {
     assert_eq!(
         trip.events(),
         [
-            Event::Message(chat_in("last words")),
+            Event::Message {
+                circuit: trip.old_circuit,
+                message: chat_in("last words")
+            },
             Event::Unconfirmed(waiting),
             arrived(request, NEXT_REGION)
         ]

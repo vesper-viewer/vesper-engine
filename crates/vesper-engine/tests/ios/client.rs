@@ -302,7 +302,7 @@ fn queued_reply_keeps_chat_active_after_a_pause() {
     let circuit = state.session.circuit().unwrap();
     state.process(Some((circuit, &ack)), resumed);
     let active = state.process(None, resumed).is_some();
-    let after = state.send_chat(1, "still here", SendKind::Message);
+    let after = state.send_chat(1, "still here", SendKind::Message, None);
     state.process(None, resumed + Duration::from_secs(61));
     drop(state);
     assert_eq!(events.try_recv().unwrap(), Event::Acknowledged(id));

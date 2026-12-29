@@ -188,12 +188,12 @@ def hold_events(region, probe, password, ids, seconds, deaf=False):
         check_removal(region, name, id, start)
 
 
-def teleport(region, probe, password, ids):
+def travel(region, probe, test, password, ids):
     for name in ("Welcome Area", "Harbor", "Mesa"):
         wait_for_log(region, f'Region "{name}" is ready')
     start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
-    name = "client::teleport::tests::opensim::teleport_between_regions"
-    run_probe(region, probe, name, password)
+    name = "client::teleport::tests::opensim::" + test
+    run_probe(region, probe, name, password, timeout=120)
     for name, id in ids.items():
         check_removal(region, name, id, start)
 
@@ -302,7 +302,12 @@ def test(region, binary, probe, unit_probe, nearby_probe, sit_probe, program):
             region, unit_probe, "unattended::tests::sign_in_time_in_region", password
         )
     if "--teleport" in sys.argv:
-        return teleport(region, unit_probe, password, pair)
+        return travel(
+            region, unit_probe, "teleport_between_regions", password, pair
+        )
+    if "--answers" in sys.argv:
+        name = "answers_stay_in_their_region"
+        return travel(region, unit_probe, name, password, pair)
     if "--sit" in sys.argv:
         return sit(region, sit_probe, password, pair)
     if "--nearby" in sys.argv:
@@ -383,6 +388,7 @@ def main():
         "--friends": "friends",
         "--names": "names",
         "--teleport": "travel",
+        "--answers": "travel",
         "--sit": "travel",
     }
     for option, overlay in overlays.items():

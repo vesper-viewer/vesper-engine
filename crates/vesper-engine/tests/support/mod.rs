@@ -138,8 +138,14 @@ pub(crate) fn admit(region: UdpSocket, name: &str) -> UdpSocket {
     reply(&region, 1, Message::PacketAck(vec![open.sequence]));
     let movement = receive_reliable(&region);
     reply(&region, 2, Message::PacketAck(vec![movement.sequence]));
+    greet(&region, name);
+    region
+}
+
+/// Puts the avatar in the region and hears that she knows it.
+pub(crate) fn greet(region: &UdpSocket, name: &str) {
     reply(
-        &region,
+        region,
         3,
         Message::AgentMovementComplete {
             agent: AGENT,
@@ -151,7 +157,7 @@ pub(crate) fn admit(region: UdpSocket, name: &str) -> UdpSocket {
         },
     );
     reply(
-        &region,
+        region,
         4,
         Message::RegionHandshake(Box::new(RegionHandshake {
             region_flags: 0,
@@ -175,7 +181,6 @@ pub(crate) fn admit(region: UdpSocket, name: &str) -> UdpSocket {
             region_info4: None,
         })),
     );
-    let greeting = receive_reliable(&region);
-    reply(&region, 5, Message::PacketAck(vec![greeting.sequence]));
-    region
+    let greeting = receive_reliable(region);
+    reply(region, 5, Message::PacketAck(vec![greeting.sequence]));
 }

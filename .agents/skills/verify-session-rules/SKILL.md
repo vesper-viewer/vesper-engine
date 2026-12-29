@@ -9,7 +9,7 @@ Four promises are easy to break and hard to notice in ordinary tests.
 
 - **Messages.** Each chat or instant message is delivered at most once, and each send ends as acknowledged or unconfirmed. A break shows a message twice, drops it, or tells the user it arrived when it did not.
 - **Ownership.** One [`Session`](../../../crates/vesper-proto/src/session.rs) holds at most one login or circuit, and a second circuit only during a teleport or the logout that ends it. A break leaves the avatar online after a cancelled login, or lets two sessions run together.
-- **Teleports.** The session is in the region that has the avatar, or it closes. Each attempt ends once, in less than 30 seconds. A break leaves the program talking to a region the avatar left, or signs her out for a refusal.
+- **Teleports.** The session is in the region that has the avatar, or it closes. Each attempt ends once, in less than 30 seconds. A send that names a region reaches no other. A break leaves the program talking to a region the avatar left, says an answer to the wrong people, or signs her out for a refusal.
 - **Sitting.** Each request to sit ends once, within ten seconds, and succeeds only if the region seated the avatar there. A break leaves the program believing in a seat she does not have.
 
 ## When to run it
@@ -24,7 +24,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib model -- --nocapture
 ```
 
-Expect sixteen passing tests: six for one region, six for teleports and four for sitting. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
+Expect seventeen passing tests: six for one region, seven for teleports and four for sitting. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
 
 A search keeps every state in memory, so a small change to its limits can use up the machine. A second free teleport attempt did that once. `MOST_STEPS` in each model file stops a search that grows too large and fails the test. For teleports that is at about 4 GB. Lower the limits instead of raising it. Start from a fixed history, as the later teleport searches do. On a shared machine also run `ulimit -v 16000000` first in the same shell.
 
@@ -53,8 +53,9 @@ The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_mod
 | `a_late_answer_does_not_disturb_the_next_teleport` | A second attempt after an unanswered one. The first can still be answered or refused, and each refusal arrives up to twice. | 1 |
 | `a_late_refusal_does_not_disturb_any_later_teleport` | A third attempt after an unanswered one and one that got a late refusal. The second can still be answered or refused. | 1 |
 | `a_teleport_ends_a_waiting_request_to_sit` | One attempt from the request on, with a request to sit before it | 0 |
+| `an_answer_stays_in_the_region_it_names` | One attempt from the request on, with one chat that names the old region. The old region can close at any step. | 1 |
 
-"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. With one wait, the first search grows from 150,000 states to 2.5 million. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
+"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. With one wait, the first search grows from 150,000 states to 2.5 million. The model does not return to a region or log out with an answer to give. The [scenario tests](../../../crates/vesper-proto/src/session/tests/visits.rs) do. It does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
 
 The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model.rs) tracks where the avatar really sits, separately from what the program was told. Public documentation does not say when a region seats her, so each search runs three times: the region seats her after its offer, as OpenSimulator does, before it, or when the offer is taken. The region can also refuse or unseat her at any step. In three searches it can also repeat a report that she sits, twice at most. No search repeats a report that she stands. Each datagram arrives at most once.
 
@@ -79,7 +80,7 @@ The `sometimes` properties fail if the search never reaches a case it is meant t
 
 A pass says nothing about larger counts, longer sessions, malformed packets, sockets or a live grid. The model checks one outcome per send ID, but compares only the total acknowledgements with the number of messages the region heard. It cannot detect a swap of two send IDs.
 
-Single sends request an acknowledgement and wait up to four seconds without retransmission. Other sends retain their normal retry schedule. The model drops the viewer's own pings, so the resend delay stays at one second. Retries alone can finish within four seconds. Use the slow-circuit scenario to verify the four-second cutoff independently of the retry schedule. The model ignores the resent flag and the sequence number of each acknowledgement packet. It keeps the list of acknowledged packets. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering.
+Single sends request an acknowledgement and wait up to four seconds without retransmission. Other sends retain their normal retry schedule. The model drops the viewer's own pings, so the resend delay stays at one second. Retries alone can finish within four seconds. Use the slow-circuit scenario to verify the four-second cutoff independently of the retry schedule. The model ignores the resent flag and the sequence number of each acknowledgement packet. It keeps the list of acknowledged packets. The scripted region acknowledges each packet at once, while OpenSimulator can wait up to half a second. The [scenario tests](../../../crates/vesper-proto/src/session/tests.rs) cover the resent flag, slower circuits, the 60-second timeout and restarted numbering. A search is too short for the session to forget a received packet. The [record tests](../../../crates/vesper-proto/src/session/tests/received.rs) cover that.
 
 ## Read a failure
 
@@ -118,6 +119,8 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Trust refusals after a late one was reported at the limit | A refusal of an earlier attempt does not end this one |
 | Forget the old region's sends on arrival | Each send gets one outcome before the session closes |
 | Allow a teleport 35 seconds | Each attempt gets one result within 30 seconds |
+| Ignore the region that a send names | An answer is never heard in a region it does not name |
+| Report the old region as left while a teleport can still be refused | An answer comes back only once its region is left for good |
 | Log out only the new region halfway | Logout is confirmed only by the region that has the avatar |
 | Keep the old circuit after arrival | Two circuits exist only during a move or logout |
 | Allow a request to sit while an earlier one can still be answered | A refusal of an earlier request does not end this one |

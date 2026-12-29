@@ -18,7 +18,7 @@
 
 [Verify region events](events.md) covers the region's event queue, its failures, stopping, idle processor use and an hour on a local region.
 
-[Verify a teleport](teleport.md) covers going to a region by name, refusals, broken moves and the time until she can chat again.
+[Verify a teleport](teleport.md) covers going to a region by name, refusals, broken moves, the time until she can chat again and answers that stay in the region where they belong.
 
 [Verify conferences](conferences.md) covers a private chat with several people, telling it from a group chat, counting listeners and leaving, against a stand-in server.
 

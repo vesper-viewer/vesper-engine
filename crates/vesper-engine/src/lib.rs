@@ -59,7 +59,7 @@ pub use client::SitError;
 pub use client::TeleportError;
 pub use client::{
     Client, Conversation, Event, Heard, Person, PictureError, Profile, ProfileError, SendError,
-    Speaker, SpeakerKind, Volume,
+    Speaker, SpeakerKind, Visit, Volume,
 };
 #[cfg(feature = "display-names")]
 pub use client::{DisplayName, NameError};

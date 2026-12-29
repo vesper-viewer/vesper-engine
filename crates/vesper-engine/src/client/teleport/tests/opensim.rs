@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    Client, CloseReason, Conversation, DisplayName, Event, SendId, TeleportFailure,
+    Client, CloseReason, Conversation, DisplayName, Event, SendError, SendId, TeleportFailure,
+    Visit,
     client::{
         names::tests::ask_uncached,
         support::{WAIT, enter_opensim_with, region_password},
@@ -136,6 +137,116 @@ fn take_offline(region: &str) {
     {
         assert!(asked.elapsed() < WAIT, "{region} is still online");
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+impl Resident {
+    fn hear(&self, line: &str) -> Visit {
+        self.wait_for(WAIT, |event| match event {
+            Event::Message { text, heard, .. } if text == line => Some(heard?.visit),
+            _ => None,
+        })
+    }
+
+    /// Talks the whole way to another region. Returns what an attempt after her arrival gave.
+    fn talk_on_the_way(
+        &self,
+        region: &str,
+        mut say: impl FnMut(&Client) -> Result<SendId, SendError>,
+    ) -> Result<SendId, SendError> {
+        let request = self.client.teleport(region).unwrap();
+        let mut result = None;
+        let last = loop {
+            for event in self.events.try_iter() {
+                assert!(!matches!(event, Event::Closed(_)), "{event:?}");
+                if let Event::Teleported {
+                    request: r,
+                    result: end,
+                } = event
+                    && r == request
+                {
+                    result = Some(end);
+                }
+            }
+            match say(&self.client) {
+                Err(SendError::NotActive) => thread::sleep(Duration::from_micros(100)),
+                Ok(_) if result.is_none() => thread::sleep(Duration::from_millis(2)),
+                last => break last,
+            }
+        };
+        let result = result.unwrap_or_else(|| self.result(request));
+        assert_eq!(result, Ok(region.into()));
+        last
+    }
+}
+
+/// Ada answers in one region the whole way while she moves to the other. Ben and Cal each stay in
+/// one and hear everything said there.
+#[test]
+#[ignore = "scripts/test-chat --answers supplies the isolated regions and disposable accounts"]
+fn answers_stay_in_their_region() {
+    const TRIPS: usize = 20;
+    let password = region_password();
+    let [ada, ben, cal] = ["Ada", "Ben", "Cal"].map(|name| Resident::enter(name, &password));
+    let request = cal.client.teleport("Mesa").unwrap();
+    assert_eq!(cal.result(request), Ok("Mesa".into()));
+    let mut places = [("Welcome Area", &ben), ("Mesa", &cal)];
+    let mut accepted = 0;
+    for trip in 0..TRIPS {
+        let [(here, near), (there, far)] = places;
+        let question = format!("question {trip}");
+        near.client.send(Conversation::Nearby, &question).unwrap();
+        let visit = ada.hear(&question);
+        let answer = format!("for {here}, trip {trip}");
+        let first = ada.talk_on_the_way(there, |client| {
+            let sent = client.send_in(visit, &answer);
+            accepted += usize::from(sent.is_ok());
+            sent
+        });
+        assert_eq!(first, Err(SendError::LeftRegion));
+        let arrival = format!("for {there}, after trip {trip}");
+        let now = ada.client.visit().unwrap();
+        ada.client.send_in(now, &arrival).unwrap();
+        for (listener, last) in [(near, &answer), (far, &arrival)] {
+            let place = if listener.id == far.id { there } else { here };
+            listener.wait_for(WAIT, |event| match event {
+                Event::Message { from, text, .. } if from.id == ada.id => {
+                    assert!(
+                        text.starts_with(&format!("for {place},")),
+                        "{place}: {text}"
+                    );
+                    (text == *last).then_some(())
+                }
+                _ => None,
+            });
+        }
+        places.reverse();
+        // OpenSimulator refuses her while it still has a copy of her there. A stray line has time
+        // to arrive meanwhile.
+        thread::sleep(Duration::from_secs(2));
+    }
+    for (place, listener) in places {
+        for event in listener.events.try_iter() {
+            if let Event::Message { text, .. } = event {
+                assert!(
+                    text.starts_with(&format!("for {place},")),
+                    "{place}: {text}"
+                );
+            }
+        }
+    }
+    println!("{TRIPS} trips, {accepted} answers sent on the way, none heard in the wrong region");
+
+    let [(here, _), (there, far)] = places;
+    let stray = format!("for {here}, to whoever is near");
+    let first = ada.talk_on_the_way(there, |client| client.send(Conversation::Nearby, &stray));
+    assert!(first.is_ok());
+    far.hear(&stray);
+    println!("Without naming a region, the next one was heard in {there}");
+    for resident in [ada, ben, cal] {
+        resident.client.log_out();
+        let closed = |event| matches!(event, Event::Closed(_));
+        assert!(resident.events.iter().any(closed));
     }
 }
 

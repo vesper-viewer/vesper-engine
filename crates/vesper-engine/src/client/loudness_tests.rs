@@ -33,13 +33,23 @@ fn loudness_in_region() {
     ] {
         {
             let mut state = lock(&ada.state);
-            state.send_chat(chat_type, line, SendKind::Message).unwrap();
+            state
+                .send_chat(chat_type, line, SendKind::Message, None)
+                .unwrap();
             state.flush_and_wake();
         }
         let heard = next_message(&ben_events, ada_id, line);
         println!("Ada sent {line:?}. Ben heard {heard:?}");
         let fully = true;
-        assert_eq!(heard, Some(Heard { volume, fully }));
+        let visit = ben.visit().unwrap();
+        assert_eq!(
+            heard,
+            Some(Heard {
+                volume,
+                fully,
+                visit
+            })
+        );
     }
     ada.send(Conversation::Im(ben_id), "in private").unwrap();
     assert_eq!(next_message(&ben_events, ada_id, "in private"), None);
