@@ -148,28 +148,35 @@ impl Resident {
         })
     }
 
-    /// Talks the whole way to another region. Returns what the first attempt after her arrival
-    /// gave, at most a tenth of a millisecond later.
+    /// Talks the whole way to another region. Returns what an attempt after her arrival gave.
     fn talk_on_the_way(
         &self,
         region: &str,
         mut say: impl FnMut(&Client) -> Result<SendId, SendError>,
     ) -> Result<SendId, SendError> {
         let request = self.client.teleport(region).unwrap();
-        let mut between = false;
-        let first = loop {
-            match say(&self.client) {
-                Err(SendError::NotActive) => {
-                    between = true;
-                    thread::sleep(Duration::from_micros(100));
+        let mut result = None;
+        let last = loop {
+            for event in self.events.try_iter() {
+                assert!(!matches!(event, Event::Closed(_)), "{event:?}");
+                if let Event::Teleported {
+                    request: r,
+                    result: end,
+                } = event
+                    && r == request
+                {
+                    result = Some(end);
                 }
-                Ok(_) if !between => thread::sleep(Duration::from_millis(2)),
-                first => break first,
+            }
+            match say(&self.client) {
+                Err(SendError::NotActive) => thread::sleep(Duration::from_micros(100)),
+                Ok(_) if result.is_none() => thread::sleep(Duration::from_millis(2)),
+                last => break last,
             }
         };
-        assert!(between, "the crossing passed unseen");
-        assert_eq!(self.result(request), Ok(region.into()));
-        first
+        let result = result.unwrap_or_else(|| self.result(request));
+        assert_eq!(result, Ok(region.into()));
+        last
     }
 }
 

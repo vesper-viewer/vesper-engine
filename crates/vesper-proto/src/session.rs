@@ -42,8 +42,9 @@ pub enum Event {
     /// The avatar is in the region. [`Session::send`] works from here until
     /// logout or [`Event::Closed`].
     Active,
-    /// A message from the simulator of this circuit, once per packet, in arrival order. Packets
-    /// can arrive out of order.
+    /// A message from the simulator of this circuit, in arrival order. Packets can arrive out of
+    /// order. A repeated packet gives one message, unless at least 155 seconds pass between two
+    /// copies.
     Message {
         circuit: CircuitId,
         message: Message,
