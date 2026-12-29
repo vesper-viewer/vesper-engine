@@ -28,6 +28,16 @@ pub(crate) fn enter_opensim(
     password: &str,
 ) -> Result<(Client, Receiver<Event>, Uuid), LoginError> {
     let (client, events) = Client::new();
+    let id = enter_opensim_with(&client, &events, name, password)?;
+    Ok((client, events, id))
+}
+
+pub(crate) fn enter_opensim_with(
+    client: &Client,
+    events: &Receiver<Event>,
+    name: &str,
+    password: &str,
+) -> Result<Uuid, LoginError> {
     let person = client.log_in(
         "http://127.0.0.1:9000/",
         Credentials {
@@ -38,7 +48,7 @@ pub(crate) fn enter_opensim(
     )?;
     loop {
         match events.recv_timeout(Duration::from_secs(20)).unwrap() {
-            Event::Active { .. } => return Ok((client, events, person.id)),
+            Event::Active { .. } => return Ok(person.id),
             Event::Closed(reason) => panic!("{reason:?}"),
             _ => {}
         }

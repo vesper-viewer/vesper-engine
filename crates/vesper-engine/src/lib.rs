@@ -14,6 +14,8 @@ mod clock;
     target_os = "linux"
 ))]
 mod device;
+#[cfg(feature = "region-events")]
+mod events;
 #[cfg(any(
     all(feature = "supervised-login", target_os = "linux"),
     all(feature = "unattended-login", target_os = "linux"),

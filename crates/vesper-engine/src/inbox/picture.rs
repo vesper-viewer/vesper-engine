@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Uuid, agni_origin, child, endpoint, field, login};
+use super::{Uuid, agni_origin, child, endpoint, field, granted, login};
 use roxmltree::{Document, Node};
 use std::time::Duration;
 
@@ -41,16 +41,7 @@ impl Source {
     }
 
     fn profile_url(&self, map: Node, avatar: Uuid) -> Option<String> {
-        let cap = field(map, "AgentProfile")?;
-        if !cap.has_tag_name("uri") && !cap.has_tag_name("string") {
-            return None;
-        }
-        let url = cap.text()?;
-        if agni_origin(&self.seed).is_some() {
-            agni_origin(url)?;
-        } else {
-            endpoint(url, &self.origin)?;
-        }
+        let url = granted(map, "AgentProfile", &self.origin, &self.seed)?;
         Some(format!("{}/{avatar}", url.trim_end_matches('/')))
     }
 

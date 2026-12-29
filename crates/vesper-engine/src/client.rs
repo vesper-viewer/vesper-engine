@@ -4,6 +4,8 @@ mod crash_tests;
 #[cfg(test)]
 mod loudness_tests;
 mod picture;
+#[cfg(feature = "region-events")]
+mod region_events;
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 pub(crate) mod support;
@@ -258,7 +260,10 @@ impl Shared {
             crashed: true,
             ..State::new(Arc::clone(&self.owed))
         };
-        let _damaged = std::mem::replace(&mut *state, replacement);
+        let damaged = std::mem::replace(&mut *state, replacement);
+        if let Some(link) = &damaged.link {
+            _ = link.waker.wake();
+        }
         self.state.clear_poison();
         lock_owed(&self.owed).close(None);
         state
@@ -330,8 +335,12 @@ struct State {
     picture_workers: usize,
     events: Sender<Event>,
     crashed: bool,
+    #[cfg(feature = "region-events")]
+    listens: bool,
     #[cfg(test)]
     crash: Option<Crash>,
+    #[cfg(all(test, feature = "region-events"))]
+    region_events: Vec<(String, Option<String>)>,
 }
 
 #[cfg(test)]
@@ -339,6 +348,10 @@ struct State {
 enum Crash {
     Unlocked,
     BeforeFlush,
+    #[cfg(feature = "region-events")]
+    Listener,
+    #[cfg(feature = "region-events")]
+    ListenerUnlocked,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -356,11 +369,13 @@ enum Mode {
 
 struct Link {
     socket: UdpSocket,
-    waker: Waker,
+    waker: Arc<Waker>,
     agent: AgentData,
     name: String,
     region: String,
     mode: Mode,
+    #[cfg(feature = "region-events")]
+    listener: Option<region_events::Listener>,
 }
 
 impl Client {
@@ -589,7 +604,16 @@ impl Client {
         };
         let cancelled = cancelled() || peer.as_bytes() == &grant.pass.agent.agent_id;
         lock(&self.state).session.start_login().expect("new client");
-        Ok(self.activate(mode, grant, transport, cancelled).0)
+        Ok(self
+            .activate(
+                mode,
+                grant,
+                transport,
+                cancelled,
+                #[cfg(feature = "region-events")]
+                None,
+            )
+            .0)
     }
 
     fn enter<E: From<LoginError>>(
@@ -598,6 +622,8 @@ impl Client {
         cancelled: impl Fn() -> bool,
         request: impl FnOnce() -> Result<Grant, E>,
     ) -> Result<(Person, Option<String>), E> {
+        #[cfg(feature = "region-events")]
+        let listener = self.listener().map_err(LoginError::Socket)?;
         {
             let mut state = lock(&self.state);
             if state.crashed {
@@ -609,7 +635,14 @@ impl Client {
             state.session.start_login().map_err(|_| LoginError::Busy)?;
         }
         match connect(mode, request) {
-            Ok((grant, transport)) => Ok(self.activate(mode, grant, transport, cancelled())),
+            Ok((grant, transport)) => Ok(self.activate(
+                mode,
+                grant,
+                transport,
+                cancelled(),
+                #[cfg(feature = "region-events")]
+                listener,
+            )),
             Err(error) => {
                 lock(&self.state)
                     .session
@@ -630,6 +663,7 @@ impl Client {
             waker,
         }: Transport,
         cancelled: bool,
+        #[cfg(feature = "region-events")] listener: Option<region_events::Listener>,
     ) -> (Person, Option<String>) {
         let mut state = lock(&self.state);
         let person = Person {
@@ -644,11 +678,21 @@ impl Client {
             name: person.name.clone(),
             region: String::new(),
             mode,
+            #[cfg(feature = "region-events")]
+            listener: None,
         });
         if cancelled {
             state.session.log_out(clock::now());
         }
         let wanted = state.session.can_answer_challenge();
+        #[cfg(feature = "region-events")]
+        if wanted {
+            let source = state.inbox.event_source();
+            let link = state.link.as_mut().expect("just set");
+            link.listener = listener
+                .zip(source)
+                .and_then(|(listener, source)| listener.start(&self.state, source));
+        }
         let new_trust = grant.new_trust.filter(|_| wanted);
         lock_owed(&state.owed).sends.open(!wanted);
         let now = clock::now();
@@ -768,6 +812,8 @@ impl Client {
         }
         state.pictures.clear();
         state.inbox = Inbox::default();
+        #[cfg(feature = "region-events")]
+        state.stop_listening();
         state.session.log_out(clock::now());
         state.flush_and_wake();
     }
@@ -845,7 +891,7 @@ fn lock_owed(owed: &Mutex<Owed>) -> MutexGuard<'_, Owed> {
 struct Transport {
     socket: UdpSocket,
     start: Sender<(Arc<Shared>, SocketAddr)>,
-    waker: Waker,
+    waker: Arc<Waker>,
 }
 
 fn connect<E: From<LoginError>>(
@@ -975,9 +1021,12 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
     };
     poll.registry()
         .register(&mut socket, Token(0), Interest::READABLE)?;
-    let waker = Waker::new(poll.registry(), Token(1))?;
+    let waker = Arc::new(Waker::new(poll.registry(), Token(1))?);
+    let kept = Arc::clone(&waker);
     let (start, ready) = channel::<(Arc<Shared>, SocketAddr)>();
     thread::Builder::new().spawn(move || {
+        // Linux drops a wake whose descriptor closes before the thread runs.
+        let _kept = kept;
         if let Ok((shared, simulator)) = ready.recv()
             && catch_unwind(AssertUnwindSafe(|| run(&shared, poll, simulator))).is_err()
         {
@@ -1055,8 +1104,12 @@ impl State {
             events,
             owed,
             crashed: false,
+            #[cfg(feature = "region-events")]
+            listens: false,
             #[cfg(test)]
             crash: None,
+            #[cfg(all(test, feature = "region-events"))]
+            region_events: Vec::new(),
         }
     }
 
@@ -1065,6 +1118,10 @@ impl State {
             && !(data.is_some() && self.session.idle_timeout_due(now))
         {
             self.session.tick(now);
+            #[cfg(feature = "region-events")]
+            if self.session.entry_failed() {
+                self.stop_listening();
+            }
             self.flush();
             self.session.deadline()?;
         }
@@ -1385,6 +1442,8 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
         name: "Ada Resident".into(),
         region: String::new(),
         mode: Mode::Local,
+        #[cfg(feature = "region-events")]
+        listener: None,
     });
     state.session.start_login().unwrap();
     state.session.log_out(Duration::ZERO);
@@ -1428,7 +1487,7 @@ fn a_new_login_skips_a_recently_retired_port() {
     let poll = Poll::new().unwrap();
     drop(Link {
         socket: UdpSocket::from_std(retired.try_clone().unwrap()),
-        waker: Waker::new(poll.registry(), Token(1)).unwrap(),
+        waker: Arc::new(Waker::new(poll.registry(), Token(1)).unwrap()),
         agent: AgentData {
             agent_id: [1; 16],
             session_id: [2; 16],
@@ -1436,6 +1495,8 @@ fn a_new_login_skips_a_recently_retired_port() {
         name: String::new(),
         region: String::new(),
         mode: Mode::Local,
+        #[cfg(feature = "region-events")]
+        listener: None,
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {

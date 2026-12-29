@@ -46,7 +46,7 @@ impl Entry {
     }
 }
 
-fn child<'a>(node: Node<'a, 'a>, tag: &str) -> Option<Node<'a, 'a>> {
+pub(crate) fn child<'a>(node: Node<'a, 'a>, tag: &str) -> Option<Node<'a, 'a>> {
     let mut matches = node.children().filter(|n| n.has_tag_name(tag));
     let value = matches.next()?;
     matches.next().is_none().then_some(value)
@@ -100,6 +100,11 @@ impl Inbox {
 
     pub fn picture_source(&self) -> Option<picture::Source> {
         picture::Source::new(self.origin.as_deref()?, self.seed.as_deref()?)
+    }
+
+    #[cfg(feature = "region-events")]
+    pub fn event_source(&self) -> Option<crate::events::Source> {
+        crate::events::Source::new(self.origin.as_deref()?, self.seed.as_deref()?)
     }
 
     pub fn snapshot(&self) -> Option<Vec<Friend>> {
@@ -170,7 +175,7 @@ impl Inbox {
     }
 }
 
-fn field<'a>(map: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+pub(crate) fn field<'a>(map: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     let mut keys = map
         .children()
         .filter(|n| n.has_tag_name("key") && n.text() == Some(name));
@@ -268,7 +273,7 @@ pub(crate) fn fetch(query: Query<'_>) -> Option<String> {
         .ok()
 }
 
-fn validate_seed(origin: &str, seed: &str) -> Option<bool> {
+pub(crate) fn validate_seed(origin: &str, seed: &str) -> Option<bool> {
     endpoint(seed, origin)?;
     let agni = agni_origin(seed) == Some(origin);
     if !agni
@@ -285,6 +290,23 @@ fn validate_seed(origin: &str, seed: &str) -> Option<bool> {
     Some(agni)
 }
 
+pub(crate) fn granted<'a>(
+    map: Node<'a, 'a>,
+    name: &str,
+    origin: &str,
+    seed: &str,
+) -> Option<&'a str> {
+    let url = field(map, name)
+        .filter(|n| n.has_tag_name("string") || n.has_tag_name("uri"))?
+        .text()?;
+    if agni_origin(seed).is_some() {
+        agni_origin(url)?;
+    } else {
+        endpoint(url, origin)?;
+    }
+    Some(url)
+}
+
 pub(crate) struct Directory(String);
 
 impl Directory {
@@ -297,17 +319,12 @@ impl Directory {
         let body = fetch(Query::Seed(seed))?;
         let root = Document::parse(&body).ok()?;
         let map = child(root.root_element(), "map")?;
-        let cap = field(map, "GetDisplayNames")?;
-        if !cap.has_tag_name("string") && !cap.has_tag_name("uri") {
-            return None;
-        }
-        let url = cap.text()?;
-        if agni {
-            agni_origin(url)?;
-            Some(Self(format!("{}/", url.trim_end_matches('/'))))
+        let url = granted(map, "GetDisplayNames", origin, seed)?;
+        Some(Self(if agni {
+            format!("{}/", url.trim_end_matches('/'))
         } else {
-            Some(Self(endpoint(url, origin)?.to_owned()))
-        }
+            url.to_owned()
+        }))
     }
 
     pub fn lookup(

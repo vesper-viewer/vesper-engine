@@ -79,17 +79,16 @@ class Client:
         status = self.expect(r"Logged out|The region did not confirm logout\.")[0]
         expected = 0 if status == "Logged out" else 1
         assert self.process.wait(timeout=10) == expected
-        self.check_removal(region, start)
+        check_removal(region, self.name, self.id, start)
         assert not any("Not confirmed" in line for line in self.lines)
 
-    def check_removal(self, region, start):
-        wait_for_log(region, f"Got a logout request for {self.name} Resident", start)
-        wait_for_log(region, f"User {self.id} is offline", start)
-        wait_for_log(
-            region, f"Removing root agent {self.name} Resident {self.id}", start
-        )
-        wait_for_log(region, f"Remove caps for agent {self.id}", start)
-        print(f"Region removed {self.name} Resident ({self.id})", flush=True)
+
+def check_removal(region, name, id, start):
+    wait_for_log(region, f"Got a logout request for {name} Resident", start)
+    wait_for_log(region, f"User {id} is offline", start)
+    wait_for_log(region, f"Removing root agent {name} Resident {id}", start)
+    wait_for_log(region, f"Remove caps for agent {id}", start)
+    print(f"Region removed {name} Resident ({id})", flush=True)
 
 
 def exchange(sender, other):
@@ -180,13 +179,23 @@ def accounts(region, names, password):
     return ids
 
 
-def run_probe(region, probe, name, password):
+def hold_events(region, probe, password, ids, seconds, deaf=False):
+    start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
+    env = ["-e", f"VESPER_HOLD={seconds}"] + ["-e", "VESPER_DEAF=1"] * deaf
+    name = "client::region_events::tests::opensim::hold_in_region"
+    run_probe(region, probe, name, password, env, seconds + 80)
+    for name, id in ids.items():
+        check_removal(region, name, id, start)
+
+
+def run_probe(region, probe, name, password, env=(), timeout=80):
     subprocess.run(["docker", "cp", probe, region + ":/tmp/client-test"], check=True)
     subprocess.run(
         [
             "docker",
             "exec",
             "-i",
+            *env,
             region,
             "/tmp/client-test",
             "--ignored",
@@ -197,7 +206,7 @@ def run_probe(region, probe, name, password):
         input=password + "\n",
         text=True,
         check=True,
-        timeout=80,
+        timeout=timeout,
     )
 
 
@@ -224,7 +233,7 @@ def unattended(region, program, password, client):
     assert result.returncode == 0
     assert f"Signed in as {client.name} Resident" in result.stdout
     assert "In Welcome Area" in result.stdout
-    client.check_removal(region, start)
+    check_removal(region, client.name, client.id, start)
     assert "Refused: WrongPassword" in attempt("wrong").stdout
     online = Client(region, client.name, password)
     online.enter()
@@ -238,6 +247,7 @@ def test(region, binary, probe, unit_probe, program):
     password = secrets.token_hex(16)
     names = ("Ada", "Ben")
     ids = accounts(region, (*names, "Cal"), password)
+    pair = dict(zip(names, ids))
     if "--friends" in sys.argv:
         return friends(region, password, *ids[:2])
     if "--delivery" in sys.argv:
@@ -246,6 +256,10 @@ def test(region, binary, probe, unit_probe, program):
         return run_probe(
             region, unit_probe, "unattended::tests::sign_in_time_in_region", password
         )
+    if "--events" in sys.argv:
+        seconds = int(sys.argv[sys.argv.index("--events") + 1])
+        deaf = "--deaf" in sys.argv
+        return hold_events(region, unit_probe, password, pair, seconds, deaf)
     a = Client(region, names[0], password)
     a.enter()
     b = Client(region, names[1], password)
@@ -284,7 +298,7 @@ def test(region, binary, probe, unit_probe, program):
     cal.quit(region)
     start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
     run_probe(region, probe, "cancel_in_region", password)
-    cal.check_removal(region, start)
+    check_removal(region, cal.name, cal.id, start)
     again = Client(region, "Cal", password)
     again.enter()
     assert again.id == cal.id
@@ -296,8 +310,9 @@ def test(region, binary, probe, unit_probe, program):
         region, unit_probe, "client::loudness_tests::loudness_in_region", password
     )
     for client in (a, b):
-        client.check_removal(region, start)
+        check_removal(region, client.name, client.id, start)
     run_probe(region, unit_probe, "client::crash_tests::crash_in_region", password)
+    hold_events(region, unit_probe, password, pair, 0)
 
 
 def executable(*args):
@@ -314,7 +329,7 @@ def main():
         COMPOSE.extend(["-f", "tools/opensim/compose.friends.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
-    engine = ["-p", "vesper-engine", "--features", "unattended-login"]
+    engine = ["-p", "vesper-engine", "--features", "unattended-login,region-events"]
     unit_probe = executable("test", "--no-run", *engine, "--lib")
     program = executable("build", *engine, "--example", "unattended")
     try:
