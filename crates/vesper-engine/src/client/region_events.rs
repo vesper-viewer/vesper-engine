@@ -102,6 +102,13 @@ fn deliver(
         drop(state);
         panic!("the test crashes the listening thread");
     }
+    #[cfg(feature = "conferences")]
+    for event in batch {
+        if state.crashed || events::stopped(line) {
+            return;
+        }
+        state.conference_event(event);
+    }
     for event in batch {
         if state.crashed || events::stopped(line) {
             return;
@@ -110,6 +117,8 @@ fn deliver(
         state.record(event);
         state.teleport_event(shared, circuit, event);
     }
+    #[cfg(feature = "conferences")]
+    state.flush_and_wake();
 }
 
 impl super::State {

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+#[cfg(feature = "conferences")]
+mod conferences;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
@@ -27,6 +29,8 @@ pub(crate) use teleport::tests as teleport_tests;
 pub(crate) mod support;
 #[cfg(feature = "region-events")]
 mod teleport;
+#[cfg(feature = "conferences")]
+pub use conferences::ConferenceError;
 #[cfg(feature = "display-names")]
 pub use names::{DisplayName, NameError};
 pub use picture::PictureError;
@@ -80,10 +84,17 @@ const IM_AUTOMATIC_REPLY: u8 = 20;
 const IM_START_TYPING: u8 = 41;
 const IM_STOP_TYPING: u8 = 42;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` hides who it is.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Person {
     pub id: Uuid,
     pub name: String,
+}
+
+impl std::fmt::Debug for Person {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Person([hidden])")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -242,6 +253,12 @@ pub enum Event {
         request: SendId,
         result: Result<DisplayName, NameError>,
     },
+    /// News about a conference, a private chat with several people. It needs
+    /// [`Client::listen_for_region_events`]. A teleport keeps the avatar in its conferences.
+    /// [`Event::Closed`] ends them all without further news, so a later login needs new
+    /// invitations.
+    #[cfg(feature = "conferences")]
+    Conference(crate::ConferenceEvent),
     /// The session ended, and every send has had its outcome. The client can log in again, unless
     /// the engine itself failed. The reason is then [`CloseReason::TimedOut`], or
     /// [`CloseReason::LogoutUnconfirmed`] after a logout request, and only a new [`Client`] can
@@ -319,6 +336,8 @@ struct Owed {
     profile: Option<PendingProfile>,
     #[cfg(feature = "display-names")]
     names: BTreeMap<SendId, names::PendingName>,
+    #[cfg(feature = "conferences")]
+    joining: std::collections::BTreeSet<Uuid>,
     events: Sender<Event>,
 }
 
@@ -372,6 +391,8 @@ impl Owed {
         self.finish_profile(Err(ProfileError::Closed));
         #[cfg(feature = "display-names")]
         self.answer_names(|_| Some(Err(NameError::Closed)));
+        #[cfg(feature = "conferences")]
+        self.stop_joining();
     }
 
     fn expire(&mut self, now: Duration) {
@@ -409,6 +430,8 @@ struct State {
     listens: bool,
     #[cfg(feature = "region-events")]
     next_listener: Option<region_events::Listener>,
+    #[cfg(feature = "conferences")]
+    conferences: Option<crate::conference::Conferences>,
     #[cfg(test)]
     crash: Option<Crash>,
     #[cfg(all(test, feature = "region-events"))]
@@ -462,6 +485,28 @@ struct Line {
 }
 
 impl Link {
+    fn instant_message(&self, to: Uuid, id: Uuid, dialog: u8, text: &str) -> InstantMessage {
+        InstantMessage {
+            agent: self.agent,
+            from_group: false,
+            to_agent_id: to.into_bytes(),
+            parent_estate_id: 0,
+            region_id: [0; 16],
+            position: [0.0; 3],
+            offline: 0,
+            dialog,
+            id: id.into_bytes(),
+            timestamp: 0,
+            from_agent_name: self.name.clone(),
+            message: text.to_owned(),
+            binary_bucket: Vec::new(),
+            estate: Some(Estate {
+                estate_id: 0,
+                metadata: Some(Vec::new()),
+            }),
+        }
+    }
+
     fn line(&self, circuit: CircuitId) -> Option<&Line> {
         self.lines.iter().find(|line| line.circuit == circuit)
     }
@@ -499,6 +544,8 @@ impl Client {
             profile: None,
             #[cfg(feature = "display-names")]
             names: BTreeMap::new(),
+            #[cfg(feature = "conferences")]
+            joining: Default::default(),
             events,
         }));
         let state = Arc::new(Shared {
@@ -806,6 +853,12 @@ impl Client {
             .filter(|_| wanted)
             .zip(state.inbox.event_source())
             .and_then(|(listener, source)| listener.start(&self.state, circuit, source));
+        #[cfg(feature = "conferences")]
+        {
+            state.conferences = listener
+                .is_some()
+                .then(|| crate::conference::Conferences::new(person.id));
+        }
         state.link = Some(Link {
             lines: vec![Line {
                 circuit,
@@ -930,6 +983,8 @@ impl Client {
         state.inbox = Inbox::default();
         #[cfg(feature = "region-events")]
         state.stop_listening();
+        #[cfg(feature = "conferences")]
+        state.leave_conferences();
         state.session.log_out(clock::now());
         state.flush_and_wake();
     }
@@ -1173,6 +1228,8 @@ impl State {
             listens: false,
             #[cfg(feature = "region-events")]
             next_listener: None,
+            #[cfg(feature = "conferences")]
+            conferences: None,
             #[cfg(test)]
             crash: None,
             #[cfg(all(test, feature = "region-events"))]
@@ -1188,6 +1245,10 @@ impl State {
             #[cfg(feature = "region-events")]
             if self.session.entry_failed() {
                 self.stop_listening();
+                #[cfg(feature = "conferences")]
+                {
+                    self.conferences = None;
+                }
             }
             self.flush();
             self.session.deadline()?;
@@ -1200,6 +1261,10 @@ impl State {
             self.flush();
         }
         let deadline = self.session.deadline()?;
+        #[cfg(feature = "conferences")]
+        let deadline = self
+            .expire_conferences(now)
+            .map_or(deadline, |due| due.min(deadline));
         let owed = lock_owed(&self.owed).deadline();
         Some(owed.map_or(deadline, |owed| owed.min(deadline)))
     }
@@ -1229,26 +1294,9 @@ impl State {
     ) -> Result<SendId, SendError> {
         let link = self.link.as_ref().ok_or(SendError::NotActive)?;
         let me = Uuid::from_bytes(link.agent.agent_id);
-        let message = Message::ImprovedInstantMessage(InstantMessage {
-            agent: link.agent,
-            from_group: false,
-            to_agent_id: peer.into_bytes(),
-            parent_estate_id: 0,
-            region_id: [0; 16],
-            position: [0.0; 3],
-            offline: 0,
-            dialog,
-            // Both sides of a conversation derive the same ID.
-            id: (me.as_u128() ^ peer.as_u128()).to_be_bytes(),
-            timestamp: 0,
-            from_agent_name: link.name.clone(),
-            message: text.to_owned(),
-            binary_bucket: Vec::new(),
-            estate: Some(Estate {
-                estate_id: 0,
-                metadata: Some(Vec::new()),
-            }),
-        });
+        // Both sides of a conversation derive the same ID.
+        let id = Uuid::from_u128(me.as_u128() ^ peer.as_u128());
+        let message = Message::ImprovedInstantMessage(link.instant_message(peer, id, dialog, text));
         self.send(message, kind)
     }
 
@@ -1281,19 +1329,28 @@ impl State {
     }
 
     fn flush(&mut self) {
-        let Some(link) = &self.link else { return };
-        while let Some((circuit, datagram)) = self.session.poll_transmit() {
-            if let Some(line) = link.line(circuit) {
-                _ = line.socket.send(&datagram);
-            }
+        if self.link.is_none() {
+            return;
         }
+        self.transmit();
         while let Some(event) = self.session.poll_event() {
             if let Some(event) = self.translate(event) {
                 _ = self.events.send(event);
             }
         }
+        #[cfg(feature = "conferences")]
+        self.tend_conferences();
         if let Some(link) = &mut self.link {
             link.lines.retain(|line| self.session.holds(line.circuit));
+        }
+    }
+
+    fn transmit(&mut self) {
+        let Some(link) = &self.link else { return };
+        while let Some((circuit, datagram)) = self.session.poll_transmit() {
+            if let Some(line) = link.line(circuit) {
+                _ = line.socket.send(&datagram);
+            }
         }
     }
 
@@ -1335,6 +1392,10 @@ impl State {
             Proto::Closed(reason) => {
                 self.pictures.clear();
                 self.inbox = Inbox::default();
+                #[cfg(feature = "conferences")]
+                {
+                    self.conferences = None;
+                }
                 if let Some(link) = self.link.take() {
                     _ = link.waker.wake();
                 }
@@ -1364,6 +1425,13 @@ impl State {
                 }
                 let result = Profile::from_reply(reply);
                 lock_owed(&self.owed).finish_profile(result);
+                None
+            }
+            #[cfg(feature = "conferences")]
+            Proto::Message(Message::ImprovedInstantMessage(im))
+                if im.dialog == conferences::SAY =>
+            {
+                self.conference_line(im);
                 None
             }
             Proto::Message(message) => self.translate_message(message),

@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Run the conference example against a stand-in region that hosts a conference and a group chat."""
+
+import hashlib
+import os
+import queue
+import re
+import runpy
+import secrets
+import socket
+import ssl
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+unattended = runpy.run_path("scripts/test-unattended")
+login, chat = unattended["login"], unattended["chat"]
+rehearsal = unattended["rehearsal"]
+HOST, WAIT = login["HOST"], login["WAIT"]
+
+ADA = uuid.UUID("11111111-1111-1111-1111-111111111111")
+BEN, CAL, DEE = (uuid.uuid4() for _ in range(3))
+ROOM, GROUP, ODD = (uuid.uuid4() for _ in range(3))
+AGENT = ADA.bytes + bytes([0x22]) * 16
+HARBOR = bytes([0x44]) * 16  # The region ID that the rehearsal's region gives.
+SAY, LEAVE = 17, 18
+
+
+def llsd(value):
+    if isinstance(value, bool):
+        return f"<boolean>{int(value)}</boolean>"
+    if isinstance(value, int):
+        return f"<integer>{value}</integer>"
+    if isinstance(value, uuid.UUID):
+        return f"<uuid>{value}</uuid>"
+    if isinstance(value, dict):
+        rows = (f"<key>{key}</key>{llsd(item)}" for key, item in value.items())
+        return f"<map>{''.join(rows)}</map>"
+    if isinstance(value, list):
+        return f"<array>{''.join(map(llsd, value))}</array>"
+    return f"<string>{value}</string>"
+
+
+def invitation(conference, text, timestamp, from_group=False):
+    params = dict(
+        from_id=BEN,
+        from_name="Ben",
+        to_id=ADA,
+        from_group=from_group,
+        id=conference,
+        message=text,
+        offline=0,
+        data=dict(timestamp=timestamp, type=SAY),
+    )
+    message = dict(message_params=params, agent_params={})
+    return "ChatterBoxInvitation", dict(session_id=conference, instantmessage=message)
+
+
+def groups(*ids):
+    rows = [dict(GroupID=group, GroupName="Group") for group in ids]
+    return "AgentGroupDataUpdate", dict(AgentData=[dict(AgentID=ADA)], GroupData=rows)
+
+
+def roster(**changes):
+    names = dict(ben=BEN, cal=CAL, dee=DEE)
+    rows = {names[name]: dict(info={}, transition=t) for name, t in changes.items()}
+    body = dict(session_id=ROOM, agent_updates=rows)
+    return "ChatterBoxSessionAgentListUpdates", body
+
+
+class Region:
+    """One UDP port and an HTTPS server on the same number, as one simulator has."""
+
+    def __init__(self, tls, secret):
+        self.batches, self.joins = queue.Queue(), queue.Queue()
+        self.members = [ADA, BEN, CAL]
+        self.number = 0
+        self.sequence = 100
+        self.failures = []
+        region = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["content-length"])).decode()
+                try:
+                    self.answer(region.post(self.path, body))
+                except (AssertionError, KeyError) as error:
+                    region.failures.append(repr(error))
+                    raise
+
+            def answer(self, value):
+                data = f"<llsd>{llsd(value)}</llsd>".encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_):
+                pass
+
+        while True:
+            self.http = ThreadingHTTPServer((HOST, 0), Handler)
+            self.udp = socket.socket(type=socket.SOCK_DGRAM)
+            try:
+                self.udp.bind(self.http.server_address)
+                break
+            except OSError:
+                self.udp.close()
+                self.http.server_close()
+        self.udp.settimeout(WAIT)
+        self.http.daemon_threads = True
+        self.http.handle_error = lambda *_: None  # She hangs up at logout.
+        self.http.socket = tls.wrap_socket(self.http.socket, server_side=True)
+        self.url = f"https://{HOST}:{self.http.server_port}/{secret}"
+        self.secret = secret
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.batches.put(None)
+        self.http.shutdown()
+        self.http.server_close()
+        self.udp.close()
+
+    def post(self, path, body):
+        if path == f"/{self.secret}":
+            (name,) = re.findall("<string>(.*)</string>", body)
+            assert name in ("EventQueueGet", "ChatSessionRequest"), name
+            return {name: f"{self.url}/{name}"}
+        if path == f"/{self.secret}/ChatSessionRequest":
+            method, conference = re.fullmatch(
+                "<llsd><map><key>method</key><string>(.*)</string>"
+                "<key>session-id</key><uuid>(.*)</uuid></map></llsd>",
+                body,
+            ).groups()
+            assert method == "accept invitation"
+            self.joins.put(uuid.UUID(conference))
+            return dict(agents=self.members)
+        assert path == f"/{self.secret}/EventQueueGet", "an unknown service"
+        batch = self.batches.get()
+        if batch is None:
+            return dict(events=[], id=self.number)
+        self.number += 1
+        events = [dict(message=name, body=event) for name, event in batch]
+        return dict(events=events, id=self.number)
+
+    def queue(self, *events):
+        self.batches.put(events)
+
+    def send(self, body):
+        self.sequence += 1
+        self.udp.sendto(struct.pack(">BIB", 0, self.sequence, 0) + body, self.peer)
+
+    def acknowledge(self, packet):
+        self.send(bytes.fromhex("fffffffb01") + packet[1:5][::-1])
+
+    def hear(self, message, *, acknowledge=True):
+        packet, source = rehearsal["packet"](self.udp)
+        if packet[0] & 0x80:
+            zeros = re.compile(b"\0(.)", re.DOTALL)
+            packet = packet[:6] + zeros.sub(lambda run: bytes(run[1][0]), packet[6:])
+        assert source == self.peer and packet[6:10] == bytes.fromhex(message), packet
+        if acknowledge:
+            self.acknowledge(packet)
+        return packet
+
+    def line(self, *, acknowledge=True):
+        """What she sent to the conference, and which kind of message it was."""
+        packet = self.hear("ffff00fe", acknowledge=acknowledge)
+        body = packet[10:]
+        assert body[:32] == AGENT and body[32] == 0
+        assert body[33:49] == BEN.bytes, "not addressed to the inviter"
+        assert body[53:69] == HARBOR, "not from her region"
+        kind, conference = body[82], body[83:99]
+        assert conference == ROOM.bytes
+        name = body[103]
+        length = struct.unpack_from("<H", body, 104 + name)[0]
+        end = 106 + name + length
+        text = body[106 + name : end - 1].decode()
+        assert body[end : end + 3] == b"\x01\0\0", "no one-byte bucket"
+        return packet, kind, text
+
+    def say(self, speaker, text):
+        body = text.encode() + b"\0"
+        self.send(
+            bytes.fromhex("ffff00fe")
+            + speaker.bytes
+            + bytes(17)
+            + ADA.bytes
+            + bytes(33)
+            + bytes([SAY])
+            + ROOM.bytes
+            + bytes(4)
+            + b"\x04Ben\0"
+            + len(body).to_bytes(2, "little")
+            + body
+            + bytes(2)
+        )
+
+
+class Output:
+    """The program's output as it arrives."""
+
+    def __init__(self, process):
+        self.lines, self.all = queue.Queue(), []
+        self.process = process
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        for line in self.process.stdout:
+            self.all.append(line.decode().rstrip("\n"))
+            if not re.match("(INFO|WARN|ERROR|DEBUG|TRACE) ", self.all[-1]):
+                self.lines.put(self.all[-1])
+
+    def expect(self, *expected):
+        for line in expected:
+            try:
+                got = self.lines.get(timeout=WAIT)
+            except queue.Empty:
+                raise TimeoutError(f"no {line}: {self.all[-5:]}") from None
+            assert re.fullmatch(re.escape(line).replace("ID", r"SendId\(\d+\)"), got), (
+                got,
+                line,
+            )
+
+    def nothing(self):
+        time.sleep(0.3)
+        assert self.lines.empty(), self.lines.get()
+
+
+def news(kind):
+    return f"Conference(ConferenceEvent {{ news: {kind}, .. }})"
+
+
+INVITED, MESSAGE = news("Invited([hidden])"), news("Message([hidden])")
+JOINED = news("Joined(Ok(()))")
+
+
+def listeners(count):
+    return news(f"Listeners(Some({count}))")
+
+
+def converse(region, output):
+    now = int(time.time())
+    first = invitation(ROOM, "come in", now)
+    group = invitation(GROUP, "group secret", now, from_group=True)
+    odd = invitation(ODD, "odd secret", now, from_group=True)
+    region.queue(first, group, odd)
+    region.peer = rehearsal["activate"](region.udp)
+    region.hear("ffff0182")
+    output.expect('Active { region: "Île" }')
+    output.nothing()
+    print("Passed an invitation waits for the group list")
+
+    region.queue(groups(GROUP))
+    unclear = news("Unclear")
+    output.expect(*sorted([INVITED, unclear], reverse=ROOM > ODD))
+    output.expect(JOINED, listeners(2))
+    assert region.joins.get(timeout=WAIT) == ROOM
+    print("Passed joins the conference and neither group")
+
+    region.say(BEN, "hello")
+    output.expect(MESSAGE)
+    _, kind, text = region.line()
+    assert (kind, text) == (SAY, "Ben said hello to 2"), text
+    output.expect("Acknowledged(ID)")
+    region.say(ADA, text)
+    region.queue(roster(dee="ENTER"))
+    output.expect(listeners(3))
+    region.say(DEE, "hi all")
+    output.expect(MESSAGE)
+    assert region.line()[1:] == (SAY, "Ben said hi all to 3")
+    output.expect("Acknowledged(ID)")
+    print("Passed hears, answers and counts")
+
+    region.queue(first, group, roster(dee="ENTER"))
+    region.queue(roster(cal="LEAVE"))
+    output.expect(listeners(2))
+    assert region.joins.empty()
+    print("Passed repeated events change nothing")
+
+    region.say(BEN, "closing")
+    output.expect(MESSAGE)
+    pending, _, _ = region.line(acknowledge=False)
+    region.queue(("ForceCloseChatterBoxSession", dict(session_id=ROOM, reason="")))
+    output.expect(news("Ended"))
+    region.acknowledge(pending)
+    output.expect("Acknowledged(ID)")
+    region.say(BEN, "anyone?")
+    output.nothing()
+    print("Passed a line under way when the conference closes gets one result")
+
+    for number, last in enumerate(("leave", "sign out"), 1):
+        region.queue(invitation(ROOM, "come back", now + number))
+        region.hear("ffff0182")
+        region.queue(groups(GROUP))
+        output.expect(INVITED, JOINED, listeners(2))
+        assert region.joins.get(timeout=WAIT) == ROOM
+        region.say(BEN, last)
+        output.expect(MESSAGE)
+        assert region.line()[1:] == (LEAVE, "")
+    packet = region.hear("ffff00fc", acknowledge=False)
+    assert packet[10:42] == AGENT
+    region.send(bytes.fromhex("ffff00fd") + AGENT + b"\0")
+    output.expect("Closed(LoggedOut)")
+    assert region.joins.empty()
+    print("Passed leaves when asked and before it signs out")
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("Run with Python assertions enabled")
+    program = chat["executable"](
+        "build",
+        "-p",
+        "vesper-engine",
+        "--example",
+        "conference",
+        "--features",
+        "conferences,unattended-login",
+    )
+    password, secret = secrets.token_hex(8), secrets.token_hex(12)
+    digest = hashlib.md5(password.encode()).hexdigest()
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        tempfile.NamedTemporaryFile("w") as stored,
+        socket.create_server((HOST, 0)) as server,
+    ):
+        root, tls = login["certificate"](Path(tmp), HOST)
+        stored.write(f"$1${digest}\n")
+        stored.flush()
+        server.settimeout(WAIT)
+        env = dict(os.environ, SSL_CERT_FILE=str(root))
+        env.pop("SSL_CERT_DIR", None)
+        with Region(tls, secret) as region:
+            url = f"https://{HOST}:{server.getsockname()[1]}/"
+            process = subprocess.Popen(
+                [program, url, "Ada", "Resident", stored.name],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            try:
+                output = Output(process)
+                grant = login["answer"]("success", region.udp, secret, "")
+                unattended["exchange"](server, tls, dict(grant, seed_capability=region.url))
+                converse(region, output)
+                assert process.wait(timeout=WAIT) == 0
+                output.reader.join(timeout=WAIT)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            assert not region.failures, region.failures
+            port = str(region.http.server_port)
+        text = "\n".join(output.all)
+        assert "INFO The logger works." in text, "the program logged nothing"
+        assert not re.search("(DEBUG|TRACE) ", text), "the HTTP client logged traffic"
+        hidden = [password, digest, secret, f":{port}", "Ben", "hello", "come", "secret"]
+        hidden += [str(who) for who in (ADA, BEN, CAL, DEE, ROOM, GROUP, ODD)]
+        for private in hidden:
+            assert private not in text, "the program showed something private"
+        print("Passed names, text, IDs and addresses stay hidden")
+
+
+if __name__ == "__main__":
+    main()

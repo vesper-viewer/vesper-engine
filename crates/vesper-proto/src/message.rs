@@ -166,6 +166,8 @@ pub enum Message {
     },
     ImprovedInstantMessage(InstantMessage),
     RetrieveInstantMessages(AgentData),
+    /// Asks for the avatar's own data and groups again. It changes nothing.
+    AgentDataUpdateRequest(AgentData),
     UuidNameRequest(Vec<Uuid>),
     UuidNameReply(Vec<(Uuid, String, String)>),
     OnlineNotification(Vec<Uuid>),
@@ -226,6 +228,7 @@ const NAME_REPLY: u32 = 0xffff_00ec;
 const RETRIEVE: u32 = 0xffff_00ff;
 const ONLINE: u32 = 0xffff_0142;
 const OFFLINE: u32 = 0xffff_0143;
+const AGENT_DATA_REQUEST: u32 = 0xffff_0182;
 const MAP_NAME_REQUEST: u32 = 0xffff_0198;
 const MAP_BLOCK_REPLY: u32 = 0xffff_0199;
 const ACK: u32 = 0xffff_fffb;
@@ -334,6 +337,7 @@ impl Message {
                 flags: r.u32()?,
             }),
             RETRIEVE => Self::RetrieveInstantMessages(AgentData::read(&mut r)?),
+            AGENT_DATA_REQUEST => Self::AgentDataUpdateRequest(AgentData::read(&mut r)?),
             NAME_REQUEST => Self::UuidNameRequest(r.blocks(Reader::array)?),
             NAME_REPLY => Self::UuidNameReply(
                 r.blocks(|r| Ok((r.array()?, text(r.short()?)?, text(r.short()?)?)))?,
@@ -522,6 +526,10 @@ impl Message {
                 start(w, RETRIEVE);
                 agent.write(w);
             }
+            Self::AgentDataUpdateRequest(agent) => {
+                start(w, AGENT_DATA_REQUEST);
+                agent.write(w);
+            }
             Self::UuidNameReply(names) => {
                 start(w, NAME_REPLY);
                 w.0.push(count(names.len())?);
@@ -597,8 +605,8 @@ impl Message {
                     USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK
                     | COMPLETE_MOVEMENT | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK
                     | PROFILE_REQUEST | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE
-                    | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST | MAP_BLOCK_REPLY
-                    | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED => {
+                    | AGENT_DATA_REQUEST | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST
+                    | MAP_BLOCK_REPLY | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED => {
                         return Err(Error::InvalidMessageId);
                     }
                     3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),

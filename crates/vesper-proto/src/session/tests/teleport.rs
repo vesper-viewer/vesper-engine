@@ -3,7 +3,7 @@
 use super::super::CircuitId;
 use super::simulator::{
     NEXT_HANDLE, NEXT_REGION, REGION, Simulator, agent, chat_in, chat_out, map, map_reply, pass,
-    refusal,
+    refusal, region_id,
 };
 use crate::{CloseReason, Event, Message, Packet, SendId, Session, SessionError, TeleportFailure};
 use std::time::Duration;
@@ -112,6 +112,7 @@ impl Trip {
 
     fn still_chats_in(&mut self, region: &str) {
         assert_eq!(self.viewer.region(), Some(region));
+        assert_eq!(self.viewer.region_id(), Some(region_id(region)));
         let id = self.chat("after");
         self.carry();
         assert_eq!(self.events(), [Event::Acknowledged(id)]);
@@ -492,7 +493,10 @@ fn the_move_goes_on_when_only_the_old_region_is_gone() {
     for reply in trip.new.receive(&opening) {
         trip.viewer.receive(new, &reply, trip.now).unwrap();
     }
-    assert_eq!(trip.viewer.region(), None);
+    assert_eq!(
+        (trip.viewer.region(), trip.viewer.region_id()),
+        (None, None)
+    );
     let (me, old) = (agent(1).agent_id, trip.old_circuit);
     trip.viewer
         .teleport_refused(old, me, "no longer matters".into(), trip.now);

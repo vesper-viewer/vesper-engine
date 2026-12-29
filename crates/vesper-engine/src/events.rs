@@ -122,21 +122,23 @@ impl Source {
     }
 
     fn open(&self, agent: &Agent) -> Step {
-        let request = format!("<llsd><array><string>{CAPABILITY}</string></array></llsd>");
-        post(agent, &self.seed, &request, SEED_TIMEOUT)
-            .ok()
-            .and_then(|answer| self.queue(&answer))
-            .map_or(Step::Nothing, Step::Opened)
+        self.capability(agent, CAPABILITY)
+            .map_or(Step::Nothing, |url| Step::Opened(Queue { url, last: None }))
     }
 
-    fn queue(&self, answer: &str) -> Option<Queue> {
-        let document = Document::parse(answer).ok()?;
+    fn capability(&self, agent: &Agent, name: &str) -> Option<String> {
+        let request = format!("<llsd><array><string>{name}</string></array></llsd>");
+        let answer = post(agent, &self.seed, &request, SEED_TIMEOUT).ok()?;
+        let document = Document::parse(&answer).ok()?;
         let map = child(document.root_element(), "map")?;
-        let url = inbox::granted(map, CAPABILITY, &self.origin, &self.seed)?;
-        Some(Queue {
-            url: url.to_owned(),
-            last: None,
-        })
+        inbox::granted(map, name, &self.origin, &self.seed).map(str::to_owned)
+    }
+
+    #[cfg(feature = "conferences")]
+    pub fn ask(&self, name: &str, request: &str, wanted: impl Fn() -> bool) -> Option<String> {
+        let agent = crate::login::agent(self.scheme()).ok()?;
+        let url = self.capability(&agent, name).filter(|_| wanted())?;
+        post(&agent, &url, request, SEED_TIMEOUT).ok()
     }
 }
 
