@@ -150,6 +150,7 @@ fn second_life_receives_the_bot_identity_and_consent_only_when_it_asks() {
         assert_eq!(request["first"], "A&B");
         assert_eq!(request["passwd"], HASH);
         assert_eq!(request["token"], "");
+        assert_eq!(request["extended_errors"], "1");
         assert!(!request["mac"].is_empty() && !request["id0"].is_empty());
     }
 }
@@ -245,14 +246,25 @@ fn each_refusal_has_its_own_reason() {
 }
 
 #[test]
-fn a_local_region_problem_is_not_a_wrong_password() {
+fn a_local_region_problem_is_not_a_wrong_password_or_an_online_avatar() {
     let wrong = "Could not authenticate your avatar. Please check your username and password";
-    assert!(matches!(
-        refusal(&local(), "key", "", wrong),
-        Refusal::WrongPassword
-    ));
+    for message in [wrong, ""] {
+        assert!(matches!(
+            refusal(&local(), "key", "", message),
+            Refusal::WrongPassword
+        ));
+    }
     assert!(matches!(
         refusal(&local(), "key", "", "The region is not responding."),
+        Refusal::Unavailable
+    ));
+    let online = "You appear to be already logged in. Please wait a minute or two and retry.";
+    assert!(matches!(
+        refusal(&local(), "presence", "", online),
+        Refusal::StillOnline
+    ));
+    assert!(matches!(
+        refusal(&local(), "presence", "", "Logins are currently restricted."),
         Refusal::Unavailable
     ));
     assert!(matches!(

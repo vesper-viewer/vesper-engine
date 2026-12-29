@@ -12,6 +12,10 @@ use crate::{
 /// The channel that every unattended login sends.
 pub const CHANNEL: &str = "Vesper Linux Bot";
 
+/// Asks Second Life for a `message_id` in each refusal.
+const EXTENDED_ERRORS: &str =
+    "<member><name>extended_errors</name><value><int>1</int></value></member>";
+
 const _: () = assert!(
     log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Debug as usize,
     "trace logging in the HTTP client would expose the session ID and seed"
@@ -272,12 +276,13 @@ impl Route {
             | "LoginFailedUnableToCreateSession" => return Refusal::Unavailable,
             _ => {}
         }
+        // OpenSimulator reuses both codes for logins that it cannot take now.
+        let other_than =
+            |usual| !self.live && !denial.message.is_empty() && !denial.message.contains(usual);
         match denial.reason.as_str() {
+            "presence" if other_than("already logged in") => Refusal::Unavailable,
+            "key" if other_than("Could not authenticate") => Refusal::Unavailable,
             "presence" => Refusal::StillOnline,
-            // OpenSimulator reports region and inventory problems with the password code.
-            "key" if !self.live && !denial.message.starts_with("Could not authenticate") => {
-                Refusal::Unavailable
-            }
             "key" if denial.message_id.is_empty() => Refusal::WrongPassword,
             "update" | "optional" => Refusal::ProgramBlocked,
             "connect" | "Internal Error" => Refusal::Unavailable,
@@ -324,7 +329,7 @@ pub(crate) fn authenticate(
                 ("mfa_hash", ""),
             ],
             &format!(
-                "{}{}{}",
+                "{}{EXTENDED_ERRORS}{}{}",
                 route.device,
                 login::consent(agree.terms, agree.notice),
                 login::BUDDY_LIST

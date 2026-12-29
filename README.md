@@ -80,9 +80,9 @@ The optional [`unattended-login` feature](.agents/skills/verify-engine/features/
 | `Socket` | Retry later. The system could not open a UDP socket. |
 | `CustomTls`, `ComputerUnidentified`, `LocalOnly` | Fix the setup. Nothing was sent. |
 
-A live login sends hashed network and disk identifiers, as the Linux terminal clients do. The program must be able to read `/proc/net/route`, `/sys/class/net` and `/dev/disk/by-uuid` and to run `/usr/bin/getconf`. It stops if the environment replaces the TLS certificates or settings.
+A live login sends hashed network and disk identifiers, as the Linux terminal clients do. The program must be able to read `/proc/net/route`, `/proc/sys/kernel/osrelease`, `/sys/class/net` and `/dev/disk/by-uuid` and to run `/usr/bin/getconf`. It stops if the environment replaces the TLS certificates or settings.
 
-The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there.
+The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there. A program that enables this feature cannot also set one of the `max_level` features of `log`. Limit its output when it runs.
 
 ## Use the engine
 
@@ -99,7 +99,7 @@ A nearby `Event::Message` also has `heard`, which is `None` for an IM. `heard.vo
 After each `Event::Active`, call `start_inbox()` to load friends and request stored IMs. Repeated calls have no effect during that login. The terminal client does this automatically.
 
 - Replace the roster on `Event::Friends`. An empty vector means no friends. `None` means no list was available. Apply each `Event::FriendChanged` by `Friend.id`, the same UUID used in `Conversation::Im`. Clear the roster on `Closed`. Membership is a login snapshot.
-- On iOS show the full `display_name` or a neutral placeholder if unavailable. The ordinary local CLI can fall back to `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
+- On Second Life show the full `display_name` or a neutral placeholder if unavailable. The ordinary local CLI can fall back to `account_name` or the UUID. The region may return duplicate labels. Only a positive presence notification sets `online` to true. A false value can also mean the friend has not shared their status.
 - Route `Event::OfflineMessage` by `from.id`, preserving the speaker kind, text and Unix timestamp (zero means unknown). Do not collapse identical lines. `OfflineRequestUnconfirmed` means the request lacked an acknowledgement. The protocol has no end-of-inbox marker.
 
 After starting the inbox, call `request_friend_picture(avatar)` for a visible roster entry. For a visible direct conversation, verify the peer against the current account’s one-to-one avatar conversations and call `request_im_picture(peer)`. This includes restored history. The engine has no conversation history and trusts the caller to select the peer. Exclude groups, objects, system messages and arbitrary IDs.

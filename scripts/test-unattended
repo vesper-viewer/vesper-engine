@@ -92,8 +92,10 @@ def check(program, root, tls, case):
                 for response in [refusal(d, digest) for d in demands] + [last]:
                     sent = exchange(server, tls, response)
                     assert {key: sent[key] for key in consent} == consent
+                    assert {type(sent[key]) for key in consent} == {int}
                     assert sent["channel"] == "Vesper Linux Bot"
                     assert sent["version"] == "0.1.0.1"
+                    assert sent["extended_errors"] == 1
                     assert sent["passwd"] == "$1$" + digest
                     if response["login"] == "false":
                         flag = {"tos": "agree_to_tos", "critical": "read_critical"}
@@ -147,7 +149,7 @@ def main():
         (
             "terms, then still online",
             ["tos"],
-            refusal("presence"),
+            refusal("presence", "You appear to be already logged in."),
             ["Refused: StillOnline. Accepted { terms: true, notice: false }"],
         ),
         (
