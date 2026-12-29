@@ -222,8 +222,13 @@ impl Roster {
             self.unreadable = true;
             return;
         };
+        let unlisted = if self.complete {
+            Presence::Gone
+        } else {
+            Presence::Doubtful
+        };
         for (id, new) in changes {
-            let known = self.present.entry(id).or_insert(new);
+            let known = self.present.entry(id).or_insert(unlisted);
             if *known != new {
                 *known = if repeat { Presence::Doubtful } else { new };
             }
@@ -340,7 +345,8 @@ impl Conferences {
         let dated = invitation.timestamp.as_deref();
         let dated = dated.is_some_and(|time| time != "0");
         let said = (&invitation.text, &invitation.timestamp);
-        let this = digest((conference, invitation.from.id, said));
+        let from = (invitation.from.id, invitation.from_group);
+        let this = digest((conference, from, said));
         let repeat = if dated {
             !self.dated_invitations.insert(this)
         } else {
@@ -425,7 +431,10 @@ impl Conferences {
             .get_mut(&conference)
             .map(|entry| &mut entry.stage)
         {
-            Some(Stage::Joining { heard, .. }) => heard.push((from, text)),
+            Some(Stage::Joining { roster, heard, .. }) => {
+                roster.spoke(from.id);
+                heard.push((from, text));
+            }
             Some(Stage::Joined(roster)) => {
                 roster.spoke(from.id);
                 let count = roster.news(self.me);
@@ -617,7 +626,6 @@ impl Conferences {
         if let Some(members) = members {
             roster.start_from(members);
         }
-        heard.iter().for_each(|(from, _)| roster.spoke(from.id));
         let count = roster.news(self.me);
         entry.stage = Stage::Joined(roster);
         self.tell(conference, ConferenceNews::Joined(Ok(())));
@@ -625,7 +633,7 @@ impl Conferences {
             self.tell(conference, count);
         }
         for (from, text) in heard {
-            self.said(conference, from, text);
+            self.tell(conference, ConferenceNews::Message { from, text });
         }
     }
 

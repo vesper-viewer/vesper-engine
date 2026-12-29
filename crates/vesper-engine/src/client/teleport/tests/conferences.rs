@@ -86,3 +86,22 @@ fn an_unsorted_invitation_is_sorted_in_the_new_region() {
     trip.mesa.poll().respond(list).unwrap();
     assert_eq!(trip.next(), invited("come"));
 }
+
+#[test]
+fn a_refused_teleport_does_not_make_an_old_list_the_answer() {
+    let mut trip = Trip::start();
+    let (_, request) = trip.ask();
+    let info = refused_info("Region full");
+    let refusal = format!("<map><key>Info</key><array><map>{info}</map></array></map>");
+    let batch = [invite("come"), ("TeleportFailed", refusal), no_groups()];
+    trip.harbor.poll().respond(events(1, &batch)).unwrap();
+    assert_eq!(trip.harbor_hears(), Message::AgentDataUpdateRequest(AGENT));
+    let refused = failed(request, TeleportFailure::Refused("Region full".into()));
+    let held = trip.harbor.poll();
+    while trip.next() != refused {}
+    let accepted = trip.client.accept_conference(ROOM);
+    assert_eq!(accepted, Err(ConferenceError::NotInvited));
+    let list = events(2, &[no_groups()]);
+    held.respond(list).unwrap();
+    while trip.next() != invited("come") {}
+}

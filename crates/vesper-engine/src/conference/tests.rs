@@ -273,6 +273,13 @@ fn a_later_invitation_that_claims_a_group_closes_the_way_in() {
     assert!(!world.is_open());
     assert!(world.leaves().is_empty(), "she was never in");
 
+    let mut world = World::new();
+    let plain = |more: &str| invitation(ROOM, BEN, "come", &format!("{more}{}", at(7)));
+    world.event("ChatterBoxInvitation", &plain(""));
+    world.list(&[]);
+    let same = plain("<key>from_group</key><boolean>1</boolean>");
+    assert_eq!(world.event("ChatterBoxInvitation", &same), [Unclear]);
+
     let mut world = World::joined(None);
     assert_eq!(world.event("ChatterBoxInvitation", &claim), [Unclear]);
     assert!(world.known.joined(ROOM).is_none());
@@ -552,6 +559,36 @@ fn a_repeated_update_never_brings_someone_back() {
     let mut world = left();
     world.now += REPLAY_WINDOW;
     assert_eq!(world.moved(&dee_enters), [Listeners(Some(2))], "too late");
+}
+
+#[test]
+fn a_repeat_from_her_last_visit_does_not_settle_who_is_there() {
+    let again = |world: &mut World| {
+        world.known.leave(ROOM);
+        world.invited(CAL, "again");
+        world.list(&[]);
+        world.accept()
+    };
+    for (repeat, news) in [("LEAVE", vec![]), ("ENTER", vec![Listeners(None)])] {
+        let mut world = World::joined(Some(&[ME, BEN]));
+        world.moved(&[(DEE, "ENTER")]);
+        world.moved(&[(DEE, "LEAVE")]);
+        let attempt = again(&mut world);
+        world.admitted(&attempt, Some(&[ME, BEN]));
+        assert_eq!(world.moved(&[(DEE, repeat)]), news);
+    }
+    for speaks in [false, true] {
+        let mut world = World::joined(Some(&[ME, BEN, CAL]));
+        world.moved(&[(BEN, "LEAVE")]);
+        let attempt = again(&mut world);
+        if speaks {
+            world.hear(BEN, "back");
+        }
+        world.moved(&[(BEN, "LEAVE")]);
+        let news = world.admitted(&attempt, Some(&[ME, BEN, CAL]));
+        assert_eq!(news[..2], [Joined(Ok(())), Listeners(None)]);
+        assert_eq!(news.len(), 2 + usize::from(speaks), "no count follows");
+    }
 }
 
 #[test]
