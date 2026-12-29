@@ -420,7 +420,8 @@ impl Session {
     }
 
     /// The circuit of the region that has admitted the avatar, until logout begins. During a
-    /// teleport this is still the region the avatar is leaving.
+    /// teleport this is still the region the avatar is leaving, or none once that region closes
+    /// its circuit.
     pub fn residence(&self) -> Option<CircuitId> {
         let current = self.current()?;
         (current.stage == Stage::Active).then_some(current.id)

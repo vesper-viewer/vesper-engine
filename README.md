@@ -161,7 +161,7 @@ An answer can be ready just as a teleport finishes. Name the [visit](GLOSSARY.md
 | --- | --- |
 | `Ok(id)` | The text is on its way to that region and no other. `Acknowledged` or `Unconfirmed` follows, as for `send`. |
 | `LeftRegion` | Nothing was sent. She has left, or that login has ended. This is final, so drop the rest of the answer. |
-| `NotActive` | Nothing was sent. A teleport is moving her or she is logging out. If the teleport fails, the visit goes on. Try again after `Event::Teleported`. |
+| `NotActive` | Nothing was sent. If a teleport is moving her, try again after `Event::Teleported`, because the visit goes on if it fails. If she is logging out, drop the answer. |
 
 Coming back to a region is another visit, because the people there may have changed. An answer from the earlier one gives `LeftRegion`.
 

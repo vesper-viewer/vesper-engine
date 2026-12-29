@@ -43,7 +43,7 @@ A program can name the visit its nearby answer belongs to with `Client::send_in`
 | When | Result for an answer from the old region |
 | --- | --- |
 | Before the region agrees to the teleport | Sent there. If she arrives before it is confirmed, it is `Unconfirmed`. |
-| Between the regions | `NotActive` |
+| Between the regions | `NotActive`, or `LeftRegion` once the old region has closed the connection |
 | After a refusal | Sent there. The visit went on. |
 | After she arrives | `LeftRegion` |
 | After she comes back | `LeftRegion`. This is another visit. |

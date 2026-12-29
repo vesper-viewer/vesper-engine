@@ -977,8 +977,9 @@ impl Client {
     /// this visit. Otherwise nothing is sent.
     ///
     /// - [`SendError::LeftRegion`] is final. She has left, even if she has come back since.
-    /// - [`SendError::NotActive`] can change. A teleport is moving her and may still fail. Try
-    ///   again after its result.
+    /// - [`SendError::NotActive`] can change while a teleport is moving her, because it may still
+    ///   fail. Try again after its result. During logout it does not change until
+    ///   [`Event::Closed`], so drop the text.
     ///
     /// The engine never holds text back for later. Accepted text is already on its way to that
     /// region and no other. If she leaves before the region confirms it, it becomes
@@ -995,7 +996,7 @@ impl Client {
 
     /// The visit the avatar is on, to say something nearby that answers nobody. None before
     /// [`Event::Active`] and once logout begins. During a teleport it is the one she is leaving,
-    /// until she arrives.
+    /// until she arrives. If that region closes the connection first, it is none until then.
     pub fn visit(&self) -> Option<Visit> {
         let state = lock(&self.state);
         let circuit = state.session.residence()?;
