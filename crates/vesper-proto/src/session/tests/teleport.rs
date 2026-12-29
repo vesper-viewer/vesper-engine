@@ -461,8 +461,13 @@ fn losing_both_regions_halfway_closes_once() {
 fn the_move_goes_on_when_only_the_old_region_is_gone() {
     let mut trip = Trip::active();
     let (_, request) = trip.ask();
-    trip.granted().unwrap();
+    let new = trip.granted().unwrap();
     trip.old_says(Message::CloseCircuit);
+    let mut sent = std::iter::from_fn(|| trip.viewer.poll_transmit());
+    let (_, opening) = sent.find(|(circuit, _)| *circuit == new).unwrap();
+    for reply in trip.new.receive(&opening) {
+        trip.viewer.receive(new, &reply, trip.now).unwrap();
+    }
     assert_eq!(trip.viewer.region(), None);
     let (me, old) = (agent(1).agent_id, trip.old_circuit);
     trip.viewer
