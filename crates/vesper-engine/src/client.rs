@@ -172,7 +172,8 @@ pub struct Heard {
     pub volume: Volume,
     /// True only if the region said the avatar could fully hear it. An unknown answer is false.
     pub fully: bool,
-    /// Where the line was heard. Answer with [`Client::send_in`] so that nobody else hears it.
+    /// Where the line was heard. An answer through [`Client::send_in`] is said there or not at all.
+    /// Everyone within earshot hears it, as with any nearby chat.
     pub visit: Visit,
 }
 
