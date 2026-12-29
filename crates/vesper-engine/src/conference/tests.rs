@@ -81,7 +81,18 @@ impl World {
         self.event("ChatterBoxInvitation", &invitation(ROOM, from, text, ""))
     }
 
+    fn ask(&mut self) {
+        if self.known.list == GroupList::Wanted {
+            self.known.sent(Request::GroupList);
+        }
+    }
+
     fn list(&mut self, ids: &[Uuid]) -> Vec<ConferenceNews> {
+        self.ask();
+        self.unasked_list(ids)
+    }
+
+    fn unasked_list(&mut self, ids: &[Uuid]) -> Vec<ConferenceNews> {
         self.event("AgentGroupDataUpdate", &groups(ME, ids))
     }
 
@@ -157,11 +168,11 @@ fn an_invitation_waits_for_the_group_list() {
     let mut world = World::new();
     assert_eq!(world.invited(BEN, "come"), []);
     assert_eq!(world.known.list, GroupList::Wanted);
-    world.known.list = GroupList::Asked;
     assert_eq!(world.invited(CAL, "yes, come"), []);
     let other = invitation(GROUP, BEN, "group", "");
     world.event("ChatterBoxInvitation", &other);
-    assert_eq!(world.known.list, GroupList::Asked, "one request for all");
+    world.ask();
+    assert_eq!(world.known.next_request(), None, "one request for all");
     assert!(!world.is_open());
     let both = [invited(BEN, "come"), invited(CAL, "yes, come")];
     assert_eq!(world.list(&[GROUP]), both);
@@ -185,10 +196,33 @@ fn a_list_from_before_the_invitation_decides_nothing() {
     world.known.expire(world.now + crate::REQUEST_TIMEOUT);
     assert_eq!(world.news(), [Unclear]);
     assert!(!world.is_open());
-    assert_eq!(world.known.list, GroupList::Unneeded);
+    assert_eq!(world.known.next_request(), None);
     assert_eq!(world.known.deadline(), None);
     assert_eq!(world.list(&[]), [], "a late list changes nothing");
     assert!(!world.is_open());
+}
+
+#[test]
+fn only_a_list_she_asked_for_after_the_invitation_sorts_it() {
+    let mut world = World::new();
+    world.invited(BEN, "come");
+    assert_eq!(world.unasked_list(&[]), [], "an old list");
+    world.ask();
+    let later = invitation(GROUP, BEN, "group", "");
+    world.event("ChatterBoxInvitation", &later);
+    assert_eq!(world.unasked_list(&[]), [invited(BEN, "come")]);
+    assert!(world.known.accept(GROUP).is_err());
+    assert_eq!(world.known.next_request(), Some(Request::GroupList));
+    assert_eq!(world.list(&[GROUP]), []);
+    assert_eq!(world.known.next_request(), None);
+
+    world.known.leave(ROOM);
+    world.leaves();
+    world.invited(CAL, "again");
+    world.ask();
+    world.known.ask_again_in_new_region();
+    assert_eq!(world.unasked_list(&[]), [], "it answers the old region");
+    assert_eq!(world.list(&[]), [invited(CAL, "again")]);
 }
 
 #[test]
@@ -225,6 +259,27 @@ fn an_invitation_that_claims_a_group_she_is_not_in_is_unclear() {
 }
 
 #[test]
+fn a_later_invitation_that_claims_a_group_closes_the_way_in() {
+    let claim = invitation(
+        ROOM,
+        CAL,
+        "come",
+        "<key>from_group</key><boolean>1</boolean>",
+    );
+    let mut world = World::new();
+    world.invited(BEN, "come");
+    world.list(&[]);
+    assert_eq!(world.event("ChatterBoxInvitation", &claim), [Unclear]);
+    assert!(!world.is_open());
+    assert!(world.leaves().is_empty(), "she was never in");
+
+    let mut world = World::joined(None);
+    assert_eq!(world.event("ChatterBoxInvitation", &claim), [Unclear]);
+    assert!(world.known.joined(ROOM).is_none());
+    assert_eq!(world.leaves(), [ROOM]);
+}
+
+#[test]
 fn an_unreadable_or_foreign_group_list_does_not_count() {
     let missing = format!(
         "<map><key>AgentData</key><array><map><key>AgentID</key><uuid>{ME}</uuid></map></array></map>"
@@ -239,6 +294,7 @@ fn an_unreadable_or_foreign_group_list_does_not_count() {
     ] {
         let mut world = World::new();
         world.invited(BEN, "come");
+        world.ask();
         assert_eq!(world.event("AgentGroupDataUpdate", &list), [], "{list}");
         assert!(!world.is_open());
     }
@@ -274,7 +330,7 @@ fn a_repeated_invitation_is_one_invitation_even_after_she_left() {
     assert_eq!(world.list(&[]), [invited(BEN, "come")]);
     assert_eq!(world.event("ChatterBoxInvitation", &first), []);
     assert!(world.known.leave(ROOM));
-    world.now += UNDATED_REPLAY_WINDOW * 100;
+    world.now += REPLAY_WINDOW * 100;
     assert_eq!(world.event("ChatterBoxInvitation", &first), []);
     assert_eq!(world.known.deadline(), None);
 
@@ -291,7 +347,7 @@ fn an_undated_invitation_is_forgotten_after_a_while() {
         world.event("ChatterBoxInvitation", &invitation);
         world.list(&[]);
         world.known.leave(ROOM);
-        world.now += UNDATED_REPLAY_WINDOW - SECOND;
+        world.now += REPLAY_WINDOW - SECOND;
         world.event("ChatterBoxInvitation", &invitation);
         assert_eq!(world.list(&[]), []);
         world.now += SECOND;
@@ -338,12 +394,7 @@ fn lines_spoken_while_she_joins_follow_her_in() {
     );
     assert_eq!(world.hear(CAL, "hi"), []);
     let news = world.admitted(&attempt, Some(&[ME, BEN]));
-    let expected = [
-        Joined(Ok(())),
-        Listeners(Some(1)),
-        Listeners(Some(2)),
-        said(CAL, "hi"),
-    ];
+    let expected = [Joined(Ok(())), Listeners(Some(2)), said(CAL, "hi")];
     assert_eq!(news, expected);
     assert_eq!(
         world.known.accept(ROOM).ok().map(|a| a.is_some()),
@@ -415,14 +466,31 @@ fn a_closed_conference_ends_once() {
     world.invited(BEN, "come");
     assert_eq!(close(&mut world), []);
     assert_eq!(world.list(&[]), []);
+    world.now += REPLAY_WINDOW;
     world.invited(CAL, "come");
     world.list(&[]);
     assert_eq!(close(&mut world), [Ended]);
     assert!(!world.is_open());
+    world.now += REPLAY_WINDOW;
     world.invited(DEE, "come");
     world.list(&[]);
     world.accept();
     assert_eq!(close(&mut world), [Joined(Err(JoinError::Closed))]);
+}
+
+#[test]
+fn a_repeated_close_does_not_end_the_next_conference() {
+    let close = |world: &mut World| world.event("ForceCloseChatterBoxSession", &about(ROOM, ""));
+    let mut world = World::joined(None);
+    assert_eq!(close(&mut world), [Ended]);
+    world.invited(CAL, "again");
+    world.list(&[]);
+    let attempt = world.accept();
+    world.admitted(&attempt, None);
+    assert_eq!(close(&mut world), []);
+    assert!(world.known.joined(ROOM).is_some());
+    world.now += REPLAY_WINDOW;
+    assert_eq!(close(&mut world), [Ended]);
 }
 
 #[test]
@@ -453,16 +521,37 @@ fn listeners_are_the_others_who_are_there() {
     let batch = [(DEE, "ENTER"), (BEN, "LEAVE")];
     assert_eq!(world.moved(&batch), []);
     assert_eq!(world.moved(&[(DEE, "LEAVE")]), [Listeners(Some(1))]);
-    assert_eq!(world.moved(&batch), [Listeners(Some(2))], "a repeat");
-    assert_eq!(
-        world.moved(&[(DEE, "LEAVE")]),
-        [Listeners(Some(1))],
-        "and the rest of it"
-    );
     assert_eq!(world.moved(&[(ME, "LEAVE"), (ME, "ENTER")]), []);
     assert_eq!(world.hear(BEN, "late"), [said(BEN, "late")], "he left");
     let ada = Uuid::from_u128(9);
     assert_eq!(world.hear(ada, "hi"), [Listeners(Some(2)), said(ada, "hi")]);
+}
+
+#[test]
+fn a_repeated_update_never_brings_someone_back() {
+    let dee_enters = [(DEE, "ENTER"), (BEN, "LEAVE")];
+    let left = || {
+        let mut world = World::joined(Some(&[ME, BEN, CAL]));
+        assert_eq!(world.moved(&dee_enters), []);
+        assert_eq!(world.moved(&dee_enters), [], "nothing new");
+        assert_eq!(world.moved(&[(DEE, "LEAVE")]), [Listeners(Some(1))]);
+        world
+    };
+    let mut world = left();
+    assert_eq!(world.moved(&dee_enters), [Listeners(None)], "or is she?");
+    assert_eq!(world.moved(&[(DEE, "LEAVE")]), []);
+    assert_eq!(
+        world.hear(DEE, "hi"),
+        [Listeners(Some(2)), said(DEE, "hi")],
+        "she is"
+    );
+    let mut world = left();
+    world.moved(&dee_enters);
+    let other = [(DEE, "LEAVE"), (BEN, "LEAVE")];
+    assert_eq!(world.moved(&other), [Listeners(Some(1))], "new and clear");
+    let mut world = left();
+    world.now += REPLAY_WINDOW;
+    assert_eq!(world.moved(&dee_enters), [Listeners(Some(2))], "too late");
 }
 
 #[test]
@@ -471,20 +560,16 @@ fn an_update_during_the_accept_beats_the_older_list() {
     world.invited(BEN, "come");
     world.list(&[]);
     let attempt = world.accept();
-    assert_eq!(world.moved(&[(BEN, "LEAVE"), (DEE, "ENTER")]), []);
+    assert_eq!(world.moved(&[(BEN, "LEAVE")]), []);
     let news = world.admitted(&attempt, Some(&[ME, BEN, CAL]));
-    assert_eq!(news, [Joined(Ok(())), Listeners(Some(2))]);
+    assert_eq!(news, [Joined(Ok(())), Listeners(Some(1))]);
 }
 
 #[test]
-fn without_a_list_the_count_stays_unknown_until_an_update_names_her_and_others() {
+fn without_a_list_the_count_stays_unknown() {
     let mut world = World::joined(None);
     assert_eq!(world.moved(&[(DEE, "ENTER")]), []);
-    assert_eq!(world.moved(&[(ME, "ENTER")]), []);
-    assert_eq!(
-        world.moved(&[(ME, "ENTER"), (BEN, "ENTER")]),
-        [Listeners(Some(2))]
-    );
+    assert_eq!(world.moved(&[(ME, "ENTER"), (BEN, "ENTER")]), []);
 }
 
 #[test]
@@ -494,12 +579,12 @@ fn an_invitation_during_a_pending_goodbye_is_kept_until_the_grid_answers() {
         world.invited(BEN, "first");
         world.list(&[]);
         let attempt = world.accept();
-        let close =
-            |world: &mut World| world.event("ForceCloseChatterBoxSession", &about(ROOM, ""));
-        assert_eq!(close(&mut world), [Joined(Err(JoinError::Closed))]);
+        world.known.leave(ROOM);
+        assert_eq!(world.news(), [Joined(Err(JoinError::Closed))]);
         assert_eq!(world.invited(CAL, "again"), []);
         if withdrawn {
-            assert_eq!(close(&mut world), []);
+            let close = world.event("ForceCloseChatterBoxSession", &about(ROOM, ""));
+            assert_eq!(close, []);
         }
         assert_eq!(world.admitted(&attempt, None), []);
         assert_eq!(world.leaves(), [ROOM]);
@@ -522,6 +607,11 @@ fn an_unreadable_update_makes_the_count_unknown() {
         good.replace(&ben, "ben"),
         about(ROOM, ""),
         about(ROOM, "<key>agent_updates</key><array/>"),
+        good.replace(&ben, &Uuid::nil().to_string()),
+        about(
+            ROOM,
+            &format!("<key>agent_updates</key><map><key>{ben}</key><string>LEAVE</string></map>"),
+        ),
     ] {
         let mut world = World::joined(Some(&[ME, BEN]));
         let news = world.event("ChatterBoxSessionAgentListUpdates", &bad);
@@ -552,6 +642,8 @@ fn members_come_as_a_map_or_a_list() {
     assert_eq!(answer(&list), Some(vec![BEN, CAL]));
     assert_eq!(answer(&list.replace(&CAL.to_string(), "cal")), None);
     assert_eq!(answer(&map.replace(&CAL.to_string(), "cal")), None);
+    let nil = Uuid::nil().to_string();
+    assert_eq!(answer(&map.replace(&CAL.to_string(), &nil)), None);
     assert_eq!(answer(""), None);
     assert_eq!(members("<llsd><undef/></llsd>"), None);
     assert_eq!(members("not XML"), None);
@@ -594,7 +686,7 @@ fn debug_hides_ids_names_and_text() {
             news,
         });
     }
-    let shown = format!("{events:?} {events:#?}");
+    let shown = format!("{events:?} {events:#?} {:?}", person(BEN));
     assert!(shown.contains("Unavailable") && shown.contains("Listeners(Some(3))"));
     for secret in ["come", "Ben", &ROOM.to_string(), &BEN.to_string()] {
         assert!(!shown.contains(secret), "{shown}");

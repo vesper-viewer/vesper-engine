@@ -178,18 +178,18 @@ With the optional `conferences` feature, a program can accept an invitation to a
 | `ConferenceNews` | Meaning |
 | --- | --- |
 | `Invited { by, text }` | Someone invites the avatar by saying this. |
-| `Unclear` | The invitation may be to a group chat. It cannot be accepted. |
+| `Unclear` | This may be a group chat. It cannot be accepted, and an avatar who is already in leaves. |
 | `Joined(result)` | The one answer to an accepted invitation, in about a minute at most. After `Unavailable`, accept again or leave. |
-| `Listeners(count)` | How many others are there, without the avatar. `None` means that the grid has not said. It follows `Joined(Ok(()))` and every change. |
+| `Listeners(count)` | How many others are there, without the avatar. `None` means that the count is unknown. It follows `Joined(Ok(()))` and every change. |
 | `Message { from, text }` | Someone else said this. Identify speakers by `from.id`. |
 | `Refused` | The grid says that something the avatar did here failed. It does not say what. |
 | `Ended` | The conference closed or the invitation was withdrawn. |
 
-- **Group chat stays out.** A Second Life group invites in the same way as a conference. For each invitation the engine asks for the avatar's group list and waits up to a minute for it. It drops an invitation from one of her groups. If no list arrives, or the invitation claims to be from a group that is not on the list, the news is `Unclear`.
+- **Group chat stays out.** A Second Life group invites in the same way as a conference. For each invitation the engine asks for the avatar's group list and waits up to a minute for it. A list counts only if it arrives after the engine asked. It drops an invitation from one of her groups. If no list arrives, or an invitation claims to be from a group that is not on the list, the news is `Unclear`. If a later list names a conference she is in, she leaves.
 - **Results.** Each accepted send gets one `Acknowledged` or `Unconfirmed`, even if the conference ends first. `Acknowledged` means only that the region received the text. It does not show that anyone in the conference saw it.
 - **Teleport.** The avatar stays in her conferences, and the count carries over. While she crosses, accepting and sending return `NotActive`. A line still waiting when she arrives becomes `Unconfirmed`.
-- **Logout and reconnecting.** `log_out` leaves every conference first, unless a teleport is just moving her between regions. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
-- **Repeats.** An invitation that the region sends twice is reported once. A later conference with the same people has the same ID, so do not take a known ID for a repeat.
+- **Logout and reconnecting.** `log_out` leaves every conference first. The grid may still count her in if a teleport is just moving her between regions, or if it lets her in only after the leave. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
+- **Repeats.** An event that the region sends twice changes nothing. A later conference can have the same ID, so do not take a known ID for a repeat. Most events carry no date, so for ten minutes the engine takes the same close for a repeat. If someone who left seems to return in the same way as before, the count is `None` until they speak or a new update names them.
 - **Counting.** The count is the last word from the grid when you read it. Someone can enter before your next line arrives.
 - `Debug` output of a `ConferenceEvent` hides IDs, names and text. None of them appear in errors or logs.
 

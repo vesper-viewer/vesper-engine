@@ -112,6 +112,8 @@ fn deliver(
         #[cfg(feature = "conferences")]
         state.conference_event(event);
     }
+    #[cfg(feature = "conferences")]
+    state.flush_and_wake();
 }
 
 impl super::State {

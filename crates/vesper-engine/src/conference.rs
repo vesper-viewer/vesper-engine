@@ -17,14 +17,15 @@ use uuid::Uuid;
 
 pub(crate) const CAPABILITY: &str = "ChatSessionRequest";
 
-const UNDATED_REPLAY_WINDOW: Duration = Duration::from_secs(600);
+/// The region can repeat an old event under a new number, and few events carry a date.
+const REPLAY_WINDOW: Duration = Duration::from_secs(600);
 /// The grid can send one line both as an invitation and as a message.
 const COPY_WINDOW: Duration = Duration::from_secs(10);
 
 /// News about one conference. `Debug` hides who and where it is, and what was said.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConferenceEvent {
-    /// The grid gives a later conference with the same people the same ID.
+    /// A later conference can have the same ID.
     pub conference: Uuid,
     pub news: ConferenceNews,
 }
@@ -37,14 +38,14 @@ pub enum ConferenceNews {
     /// [`leave_conference`](crate::Client::leave_conference), or do nothing. Another line can
     /// bring another invitation.
     Invited { by: Person, text: String },
-    /// An invitation that may be to a group chat, because the grid did not list the avatar's
-    /// groups within a minute or the invitation contradicts the list. It cannot be accepted.
+    /// This may be a group chat, because the grid did not list the avatar's groups within a minute
+    /// or an invitation contradicts the list. It cannot be accepted. An avatar already in leaves.
     Unclear,
     /// The one answer to an accepted invitation.
     Joined(Result<(), JoinError>),
     /// How many others are there, as far as the grid has said. The avatar is not counted. It
     /// follows each successful [`Joined`](Self::Joined) and every later change. None means the
-    /// grid has not said, or said something unreadable.
+    /// grid has not said, or said something unreadable or doubtful.
     Listeners(Option<usize>),
     /// Someone else said this. The avatar's own lines are left out.
     Message { from: Person, text: String },
@@ -102,15 +103,24 @@ pub(crate) struct Conferences {
     me: Uuid,
     groups: BTreeSet<Uuid>,
     known: BTreeMap<Uuid, Conference>,
-    invitations: BTreeMap<u64, Seen>,
+    dated_invitations: BTreeSet<u64>,
+    recent: Recent,
     pub news: VecDeque<ConferenceEvent>,
     list: GroupList,
     leaves: VecDeque<Address>,
 }
 
-struct Seen {
-    at: Duration,
-    dated: bool,
+#[derive(Default)]
+struct Recent(BTreeMap<u64, Duration>);
+
+impl Recent {
+    fn is_repeat(&mut self, event: impl Hash, now: Duration) -> bool {
+        self.0.retain(|_, at| *at + REPLAY_WINDOW > now);
+        let event = digest(event);
+        let repeat = self.0.contains_key(&event);
+        self.0.entry(event).or_insert(now);
+        repeat
+    }
 }
 
 #[derive(Clone)]
@@ -159,6 +169,7 @@ struct Conference {
 enum Stage {
     Unsorted {
         until: Duration,
+        asked: bool,
         lines: Vec<(Person, String)>,
         from_group: bool,
     },
@@ -189,39 +200,58 @@ pub(crate) struct Invitation {
     from_group: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Presence {
+    Here,
+    Gone,
+    Doubtful,
+}
+
 #[derive(Default)]
 struct Roster {
-    present: BTreeMap<Uuid, bool>,
+    present: BTreeMap<Uuid, Presence>,
     complete: bool,
     unreadable: bool,
     told: Option<Option<usize>>,
 }
 
 impl Roster {
-    fn change(&mut self, me: Uuid, changes: Option<Vec<(Uuid, bool)>>) {
+    /// Someone who returns causes the same update as a repeat of an old one.
+    fn change(&mut self, changes: Option<Vec<(Uuid, Presence)>>, repeat: bool) {
         let Some(changes) = changes else {
             self.unreadable = true;
             return;
         };
-        let entered = |id| changes.contains(&(id, true));
-        self.complete |= entered(me) && changes.iter().any(|&(id, here)| here && id != me);
-        self.present.extend(changes);
+        for (id, new) in changes {
+            let known = self.present.entry(id).or_insert(new);
+            if *known != new {
+                *known = if repeat { Presence::Doubtful } else { new };
+            }
+        }
+    }
+
+    fn spoke(&mut self, id: Uuid) {
+        let known = self.present.entry(id).or_insert(Presence::Here);
+        if *known == Presence::Doubtful {
+            *known = Presence::Here;
+        }
     }
 
     /// The grid may have made this list before the latest changes.
     fn start_from(&mut self, list: Vec<Uuid>) {
         for id in list {
-            self.present.entry(id).or_insert(true);
+            self.present.entry(id).or_insert(Presence::Here);
         }
         self.complete = true;
     }
 
     fn news(&mut self, me: Uuid) -> Option<ConferenceNews> {
-        let others = self
-            .present
-            .iter()
-            .filter(|(id, here)| **here && **id != me);
-        let count = (self.complete && !self.unreadable).then_some(others.count());
+        let others = |wanted| {
+            let others = self.present.iter().filter(|(id, _)| **id != me);
+            others.filter(|(_, presence)| **presence == wanted).count()
+        };
+        let sure = self.complete && !self.unreadable && others(Presence::Doubtful) == 0;
+        let count = sure.then(|| others(Presence::Here));
         (self.told.replace(count) != Some(count)).then_some(ConferenceNews::Listeners(count))
     }
 }
@@ -258,7 +288,8 @@ impl Conferences {
             me,
             groups: BTreeSet::new(),
             known: BTreeMap::new(),
-            invitations: BTreeMap::new(),
+            dated_invitations: BTreeSet::new(),
+            recent: Recent::default(),
             news: VecDeque::new(),
             list: GroupList::Unneeded,
             leaves: VecDeque::new(),
@@ -275,12 +306,14 @@ impl Conferences {
             "AgentGroupDataUpdate" => self.learn_groups(body),
             "ChatterBoxSessionAgentListUpdates" => {
                 if let Some(conference) = field(body, "session_id").and_then(id) {
-                    self.roster_changed(conference, transitions(body));
+                    self.roster_changed(conference, transitions(body), now);
                 }
             }
             "ForceCloseChatterBoxSession" => {
-                if let Some(conference) = field(body, "session_id").and_then(id) {
-                    self.closed(conference);
+                let conference = field(body, "session_id").and_then(id);
+                let conference = conference.filter(|id| !self.recent.is_repeat((name, id), now));
+                if let Some(conference) = conference {
+                    self.close(conference, ConferenceNews::Ended);
                 }
             }
             "ChatterBoxSessionEventReply" => {
@@ -304,16 +337,18 @@ impl Conferences {
         if invitation.from.id == self.me || self.groups.contains(&conference) {
             return;
         }
-        self.invitations
-            .retain(|_, seen| seen.dated || seen.at + UNDATED_REPLAY_WINDOW > now);
         let dated = invitation.timestamp.as_deref();
         let dated = dated.is_some_and(|time| time != "0");
         let said = (&invitation.text, &invitation.timestamp);
         let this = digest((conference, invitation.from.id, said));
-        if self.invitations.contains_key(&this) {
+        let repeat = if dated {
+            !self.dated_invitations.insert(this)
+        } else {
+            self.recent.is_repeat(this, now)
+        };
+        if repeat {
             return;
         }
-        self.invitations.insert(this, Seen { at: now, dated });
         let stage = self
             .known
             .get_mut(&conference)
@@ -342,6 +377,7 @@ impl Conferences {
                 inviter,
                 stage: Stage::Unsorted {
                     until: now + crate::REQUEST_TIMEOUT,
+                    asked: false,
                     lines: Vec::new(),
                     from_group: false,
                 },
@@ -349,6 +385,10 @@ impl Conferences {
                 lines: VecDeque::new(),
             }
         });
+        if from_group && !matches!(entry.stage, Stage::Unsorted { .. }) {
+            self.withdraw(conference, ConferenceNews::Unclear);
+            return;
+        }
         if entry.is_copy_from_other_path(Path::Invitation, &from, &text, now) {
             return;
         }
@@ -387,7 +427,7 @@ impl Conferences {
         {
             Some(Stage::Joining { heard, .. }) => heard.push((from, text)),
             Some(Stage::Joined(roster)) => {
-                roster.present.entry(from.id).or_insert(true);
+                roster.spoke(from.id);
                 let count = roster.news(self.me);
                 for news in count
                     .into_iter()
@@ -417,24 +457,24 @@ impl Conferences {
         }
         let mistaken: Vec<_> = self.groups.iter().copied().collect();
         for group in mistaken {
-            self.withdraw_group(group);
+            self.withdraw(group, ConferenceNews::Ended);
         }
         if complete {
-            self.sort(true, |_| true);
+            self.sort(true, |_, asked| asked);
         }
     }
 
-    fn withdraw_group(&mut self, group: Uuid) {
-        let Some(entry) = self.known.get(&group) else {
+    fn withdraw(&mut self, conference: Uuid, news: ConferenceNews) {
+        let Some(entry) = self.known.get(&conference) else {
             return;
         };
         if entry.join_requested && matches!(entry.stage, Stage::Invited | Stage::Joined(_)) {
             self.leaves.push_back(Address {
-                conference: group,
+                conference,
                 inviter: entry.inviter,
             });
         }
-        self.closed(group);
+        self.close(conference, news);
     }
 
     pub fn deadline(&self) -> Option<Duration> {
@@ -446,21 +486,22 @@ impl Conferences {
     }
 
     pub fn expire(&mut self, now: Duration) {
-        self.sort(false, |until| until <= now);
+        self.sort(false, |until, _| until <= now);
     }
 
-    fn sort(&mut self, listed: bool, due: impl Fn(Duration) -> bool) {
+    fn sort(&mut self, listed: bool, due: impl Fn(Duration, bool) -> bool) {
         let mut sorted = Vec::new();
         self.known.retain(|&conference, entry| {
             let Stage::Unsorted {
                 until,
+                asked,
                 lines,
                 from_group,
             } = &mut entry.stage
             else {
                 return true;
             };
-            if !due(*until) {
+            if !due(*until, *asked) {
                 return true;
             }
             let clear = listed && !*from_group;
@@ -477,9 +518,19 @@ impl Conferences {
         for (conference, news) in sorted {
             self.tell(conference, news);
         }
-        if self.deadline().is_none() {
-            self.list = GroupList::Unneeded;
-        }
+        self.list = match self.asked().max() {
+            None => GroupList::Unneeded,
+            Some(false) => GroupList::Wanted,
+            Some(true) => self.list,
+        };
+    }
+
+    fn asked(&mut self) -> impl Iterator<Item = &mut bool> {
+        let stages = self.known.values_mut().map(|entry| &mut entry.stage);
+        stages.filter_map(|stage| match stage {
+            Stage::Unsorted { asked, .. } => Some(asked),
+            _ => None,
+        })
     }
 
     pub fn next_request(&self) -> Option<Request> {
@@ -490,13 +541,17 @@ impl Conferences {
     pub fn sent(&mut self, request: Request) {
         match request {
             Request::Leave(_) => _ = self.leaves.pop_front(),
-            Request::GroupList => self.list = GroupList::Asked,
+            Request::GroupList => {
+                self.list = GroupList::Asked;
+                self.asked().for_each(|asked| *asked = true);
+            }
         }
     }
 
     pub fn ask_again_in_new_region(&mut self) {
         if self.list == GroupList::Asked {
             self.list = GroupList::Wanted;
+            self.asked().for_each(|asked| *asked = false);
         }
     }
 
@@ -562,6 +617,7 @@ impl Conferences {
         if let Some(members) = members {
             roster.start_from(members);
         }
+        heard.iter().for_each(|(from, _)| roster.spoke(from.id));
         let count = roster.news(self.me);
         entry.stage = Stage::Joined(roster);
         self.tell(conference, ConferenceNews::Joined(Ok(())));
@@ -573,15 +629,21 @@ impl Conferences {
         }
     }
 
-    fn roster_changed(&mut self, conference: Uuid, changes: Option<Vec<(Uuid, bool)>>) {
+    fn roster_changed(
+        &mut self,
+        conference: Uuid,
+        changes: Option<Vec<(Uuid, Presence)>>,
+        now: Duration,
+    ) {
+        let repeat = self.recent.is_repeat((conference, &changes), now);
         let stage = self
             .known
             .get_mut(&conference)
             .map(|entry| &mut entry.stage);
         match stage {
-            Some(Stage::Joining { roster, .. }) => roster.change(self.me, changes),
+            Some(Stage::Joining { roster, .. }) => roster.change(changes, repeat),
             Some(Stage::Joined(roster)) => {
-                roster.change(self.me, changes);
+                roster.change(changes, repeat);
                 if let Some(count) = roster.news(self.me) {
                     self.tell(conference, count);
                 }
@@ -629,7 +691,7 @@ impl Conferences {
         }
     }
 
-    fn closed(&mut self, conference: Uuid) {
+    fn close(&mut self, conference: Uuid, news: ConferenceNews) {
         let Some(entry) = self.known.get_mut(&conference) else {
             return;
         };
@@ -639,7 +701,7 @@ impl Conferences {
             Stage::Unsorted { .. } => _ = self.known.remove(&conference),
             Stage::Invited | Stage::Joined(_) => {
                 self.known.remove(&conference);
-                self.tell(conference, ConferenceNews::Ended);
+                self.tell(conference, news);
             }
         }
     }
@@ -692,30 +754,33 @@ fn pairs<'a>(map: Node<'a, 'a>) -> impl Iterator<Item = (Option<&'a str>, Node<'
 }
 
 fn avatar(key: Option<&str>) -> Option<Uuid> {
-    Uuid::parse_str(key?).ok()
+    Uuid::parse_str(key?).ok().filter(|id| !id.is_nil())
 }
 
 /// A row can also be about something else, such as a moderator.
-fn transitions(body: Node<'_, '_>) -> Option<Vec<(Uuid, bool)>> {
+fn transitions(body: Node<'_, '_>) -> Option<Vec<(Uuid, Presence)>> {
     let detailed = field(body, "agent_updates");
     let rows = detailed.or_else(|| field(body, "updates"));
     let rows = rows.filter(|rows| rows.has_tag_name("map"))?;
     let mut changes = Vec::new();
     for (key, row) in pairs(rows) {
         let transition = if detailed.is_some() {
-            field(row, "transition")
+            field(
+                Some(row).filter(|row| row.has_tag_name("map"))?,
+                "transition",
+            )
         } else {
             Some(row)
         };
         let Some(transition) = transition else {
             continue;
         };
-        let here = match transition.text().map(str::trim) {
-            Some("ENTER") => true,
-            Some("LEAVE") => false,
+        let presence = match transition.text().map(str::trim) {
+            Some("ENTER") => Presence::Here,
+            Some("LEAVE") => Presence::Gone,
             _ => return None,
         };
-        changes.push((avatar(key)?, here));
+        changes.push((avatar(key)?, presence));
     }
     Some(changes)
 }

@@ -165,10 +165,11 @@ impl Owed {
 }
 
 impl State {
+    /// Requests wait for the end of the batch, because nothing in it can answer them.
     pub(super) fn conference_event(&mut self, event: &RegionEvent<'_>) {
         if let Some(conferences) = &mut self.conferences {
             conferences.handle(event.name, event.body, clock::now());
-            self.flush_and_wake();
+            self.report_conferences();
         }
     }
 

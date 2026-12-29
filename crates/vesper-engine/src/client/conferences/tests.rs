@@ -226,6 +226,23 @@ fn an_invitation_before_she_is_in_the_region_waits_for_the_region_and_the_list()
 }
 
 #[test]
+fn a_list_in_the_same_batch_as_the_invitation_is_not_the_answer() {
+    let mut visit = Visit::start();
+    let batch = queued(1, &[invite("come"), no_groups()]);
+    visit.region.poll().respond(batch).unwrap();
+    let asked = visit.hears().message;
+    assert_eq!(asked, Message::AgentDataUpdateRequest(AGENT));
+    let held = visit.region.poll();
+    visit.quiet();
+    held.respond(queued(2, &[("AgentGroupDataUpdate", groups(ME, &[ROOM]))]))
+        .unwrap();
+    let _held = visit.region.poll();
+    visit.quiet();
+    let accepted = visit.client.accept_conference(ROOM);
+    assert_eq!(accepted, Err(ConferenceError::NotInvited));
+}
+
+#[test]
 fn no_list_within_a_minute_means_unclear() {
     let visit = Visit::start();
     visit
@@ -235,10 +252,15 @@ fn no_list_within_a_minute_means_unclear() {
         .unwrap();
     receive_reliable(&visit.region.socket);
     let _held = visit.region.poll();
-    let later = clock::now() + crate::REQUEST_TIMEOUT - Duration::from_secs(1);
-    let next = lock(&visit.client.state).expire_conferences(later);
-    assert!(next.is_some_and(|due| due > later));
-    lock(&visit.client.state).expire_conferences(later + Duration::from_secs(1));
+    let mut state = lock(&visit.client.state);
+    let due = state.conferences.as_ref().unwrap().deadline().unwrap();
+    let circuit = state.session.circuit().unwrap();
+    let chatter = Packet::new(30, line(BEN, "elsewhere")).encode().unwrap();
+    let mut hear_at = |now| state.process(Some((circuit, &chatter)), now);
+    assert!(hear_at(due - Duration::from_millis(1)).unwrap() <= due);
+    visit.quiet();
+    hear_at(due);
+    drop(state);
     assert_eq!(visit.next(), news(ConferenceNews::Unclear));
     let accepted = visit.client.accept_conference(ROOM);
     assert_eq!(accepted, Err(ConferenceError::NotInvited));

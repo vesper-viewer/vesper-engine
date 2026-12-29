@@ -24,9 +24,11 @@ fn send_from_mesa(trip: &Trip, text: &str) -> SendId {
 #[test]
 fn she_stays_in_the_conference_and_a_pending_line_is_unconfirmed() {
     let mut trip = Trip::start();
-    let arrival = events(1, &[invite("come"), no_groups()]);
+    let arrival = events(8, &[invite("come")]);
     trip.harbor.poll().respond(arrival).unwrap();
     assert_eq!(trip.harbor_hears(), Message::AgentDataUpdateRequest(AGENT));
+    let list = events(9, &[no_groups()]);
+    trip.harbor.poll().respond(list).unwrap();
     assert_eq!(trip.next(), invited("come"));
     let held = trip.harbor.poll();
     trip.client.accept_conference(ROOM).unwrap();

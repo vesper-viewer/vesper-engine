@@ -84,10 +84,17 @@ const IM_AUTOMATIC_REPLY: u8 = 20;
 const IM_START_TYPING: u8 = 41;
 const IM_STOP_TYPING: u8 = 42;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` hides who it is.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Person {
     pub id: Uuid,
     pub name: String,
+}
+
+impl std::fmt::Debug for Person {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Person([hidden])")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
