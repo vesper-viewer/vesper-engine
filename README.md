@@ -116,6 +116,16 @@ Call `log_out` to cancel a login or end a session. A late success queues circuit
 
 If the engine's network thread panics, every pending send still gets its one outcome and then `Closed` arrives once. The reason is `TimedOut`, or `LogoutUnconfirmed` if you had called `log_out`. The engine discards the damaged session, so sends and logins on this client return an ordinary error. Create a new `Client` to log in again. Nothing tells the region that the avatar left, so it can refuse the first login. Try again after a pause.
 
+## Region events
+
+The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine reads the queue but does not yet report anything from it. It has not been tried on Second Life.
+
+Call `listen_for_region_events` on a new `Client` before you log in. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends. A client that does not call it never contacts the queue.
+
+A queue failure never ends the session. The engine retries, waiting up to 8 seconds between attempts. If the listening thread panics, the session ends as it does after a panic on the network thread.
+
+Service addresses and event contents never appear in errors, `Debug` output or logs. This feature removes trace messages of the `log` crate from the whole program, as [unattended sign-in](#unattended-linux-sign-in) does.
+
 ## Development
 
 On Linux the TLS dependency builds OpenSSL from source. Install a C compiler, Make and Perl. Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.

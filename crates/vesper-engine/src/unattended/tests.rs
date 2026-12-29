@@ -21,6 +21,10 @@ const PASSWORD: &str = "only for this test";
 const HASH: &str = "$1$67c210359751dc0a0f28eb0a0e14685c";
 const SESSION: &str = "22222222-2222-2222-2222-222222222222";
 const SEED_PATH: &str = "seed-0a1b2c3d";
+#[cfg(feature = "region-events")]
+const QUEUE_PATH: &str = "queue-4e5f6a7b";
+#[cfg(feature = "region-events")]
+const PRIVATE_TEXT: &str = "between the two of us";
 const LOGIN_URL: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 
 fn login() -> Login {
@@ -302,6 +306,45 @@ fn assert_no_secret(text: &str) {
     for secret in [PASSWORD, HASH, &HASH[3..], SESSION, SEED_PATH] {
         assert!(!text.contains(secret), "found {secret}");
     }
+    #[cfg(feature = "region-events")]
+    for secret in [QUEUE_PATH, PRIVATE_TEXT] {
+        assert!(!text.contains(secret), "found {secret}");
+    }
+}
+
+#[cfg(feature = "region-events")]
+fn answer_event_queue(http: Server) -> thread::JoinHandle<tiny_http::Request> {
+    let port = http.server_addr().to_ip().unwrap().port();
+    thread::spawn(move || {
+        let queue = format!("http://127.0.0.1:{port}/{QUEUE_PATH}");
+        let event = format!(
+            "<map><key>message</key><string>Test</string>\
+             <key>body</key><map><key>text</key><string>{PRIVATE_TEXT}</string></map></map>"
+        );
+        for (path, status, answer) in [
+            (
+                SEED_PATH,
+                200,
+                format!("<llsd><map><key>EventQueueGet</key><string>{queue}</string></map></llsd>"),
+            ),
+            (
+                QUEUE_PATH,
+                200,
+                format!(
+                    "<llsd><map><key>events</key><array>{event}</array>\
+                     <key>id</key><integer>1</integer></map></llsd>"
+                ),
+            ),
+            (QUEUE_PATH, 500, format!("{QUEUE_PATH} {PRIVATE_TEXT}")),
+        ] {
+            let request = http.recv_timeout(WAIT).unwrap().unwrap();
+            assert_eq!(request.url(), format!("/{path}"));
+            request
+                .respond(Response::from_string(answer).with_status_code(status))
+                .unwrap();
+        }
+        http.recv_timeout(WAIT).unwrap().unwrap()
+    })
 }
 
 #[test]
@@ -310,10 +353,17 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
     log::set_max_level(log::LevelFilter::Trace);
     let server = Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", server.server_addr());
+    #[cfg(feature = "region-events")]
+    let (region, http) = crate::events::tests::region_sockets();
+    #[cfg(not(feature = "region-events"))]
     let region = UdpSocket::bind("127.0.0.1:0").unwrap();
     region.set_read_timeout(Some(WAIT)).unwrap();
     let port = region.local_addr().unwrap().port();
+    #[cfg(feature = "region-events")]
+    let event_queue = answer_event_queue(http);
     let (client, events) = Client::new();
+    #[cfg(feature = "region-events")]
+    client.listen_for_region_events();
     let login = login();
     let mut shown = format!("{login:?} {:?}", login.password);
 
@@ -343,6 +393,8 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
     shown += &format!("{signed_in:?}");
 
     let region = activate(region, &events);
+    #[cfg(feature = "region-events")]
+    let _held = event_queue.join().unwrap();
     let id = client.send(Conversation::Nearby, "hello").unwrap();
     let sent = receive_reliable(&region);
     assert!(matches!(sent.message, Message::ChatFromViewer { .. }));
