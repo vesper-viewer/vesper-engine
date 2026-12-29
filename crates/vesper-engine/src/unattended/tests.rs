@@ -25,6 +25,12 @@ const SEED_PATH: &str = "seed-0a1b2c3d";
 const QUEUE_PATH: &str = "queue-4e5f6a7b";
 #[cfg(feature = "region-events")]
 const NEXT_SEED_PATH: &str = "seed-8c9d0e1f";
+#[cfg(all(feature = "display-names", feature = "region-events"))]
+const NAMES_PATH: &str = "names-secret";
+#[cfg(all(feature = "display-names", feature = "region-events"))]
+const PRIVATE_NAME: &str = "Mystery Guest";
+#[cfg(all(feature = "display-names", feature = "region-events"))]
+const PRIVATE_AVATAR: &str = "5c1e7f0a-93d2-4b6e-8a47-1f2d3c4b5a69";
 #[cfg(feature = "region-events")]
 const PRIVATE_TEXT: &str = "between the two of us";
 const CIRCUIT_CODE: &str = "4294967295";
@@ -313,6 +319,55 @@ fn assert_no_secret(text: &str) {
     for secret in [QUEUE_PATH, NEXT_SEED_PATH, PRIVATE_TEXT] {
         assert!(!text.contains(secret), "found {secret}");
     }
+    #[cfg(all(feature = "display-names", feature = "region-events"))]
+    for secret in [NAMES_PATH, PRIVATE_NAME, PRIVATE_AVATAR] {
+        assert!(!text.contains(secret), "found {secret}");
+    }
+}
+
+#[cfg(all(feature = "display-names", feature = "region-events"))]
+fn debug_output_of_name_lookups(
+    client: &Client,
+    events: &std::sync::mpsc::Receiver<Event>,
+    http: &Server,
+) -> String {
+    let avatar = PRIVATE_AVATAR.parse().unwrap();
+    let mut shown = String::new();
+    for status in [200, 500] {
+        client.request_display_name(avatar).unwrap();
+        loop {
+            let mut request = http.recv_timeout(WAIT).unwrap().unwrap();
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let (answer, status) = if request.url().contains(NAMES_PATH) {
+                let row = crate::client::name_tests::row(avatar, PRIVATE_NAME, "");
+                let page = format!("<llsd><map><key>agents</key><array>{row}</array></map></llsd>");
+                (page, status)
+            } else if body.contains("GetDisplayNames") {
+                let url = format!("http://{}/{NAMES_PATH}", http.server_addr());
+                let map = format!("<key>GetDisplayNames</key><string>{url}</string>");
+                (format!("<llsd><map>{map}</map></llsd>"), 200)
+            } else {
+                (String::new(), 500)
+            };
+            let done = request.url().contains(NAMES_PATH);
+            let answer = Response::from_string(answer).with_status_code(status);
+            request.respond(answer).unwrap();
+            if done {
+                break;
+            }
+        }
+        let event = events.recv_timeout(WAIT).unwrap();
+        let Event::DisplayName { result, .. } = &event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(result.is_ok(), status == 200);
+        shown += &format!("{event:?}");
+        if let Err(error) = result {
+            shown += &format!("{error} {error:?}");
+        }
+    }
+    shown
 }
 
 #[cfg(feature = "region-events")]
@@ -401,6 +456,10 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
         let held = event_queue.join().unwrap();
         crate::client::teleport_tests::travel(&client, &events, &region, held, NEXT_SEED_PATH)
     };
+    #[cfg(all(feature = "display-names", feature = "region-events"))]
+    {
+        shown += &debug_output_of_name_lookups(&client, &events, &new_queue);
+    }
     #[cfg(feature = "region-events")]
     let service_port = new_queue.server_addr().to_ip().unwrap().port();
     #[cfg(not(feature = "region-events"))]

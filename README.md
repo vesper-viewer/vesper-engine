@@ -146,6 +146,26 @@ Once the region agrees, `send` returns `NotActive` until the result, usually for
 
 The engine follows only the teleports that your program asks for. If someone else moves the avatar, it does not follow her, and the region she left normally closes the session.
 
+## Display names
+
+With the optional `display-names` feature, a program can ask what to call any avatar, friend or not. This has been tested on local OpenSimulator regions only. See the [display name checks](.agents/skills/verify-engine/features/names.md).
+
+Call `request_display_name(avatar)` while the session is active. It returns a request ID. `Event::DisplayName { request, result }` with that ID arrives once, within a minute. The event has no avatar ID, so keep your own note of who you asked about. Write the note before you read the next event.
+
+| Result | Meaning |
+| --- | --- |
+| `Ok(DisplayName::Chosen(name))` | The avatar chose this name. |
+| `Ok(DisplayName::NotSet { account_name })` | The avatar has set no display name. The grid shows this name instead. |
+| `Err(NameError::Unavailable)` | The name service failed or gave no usable name for this avatar. Ask again later. |
+| `Err(NameError::Closed)` | The session ended first. |
+
+Call `text()` on a `DisplayName` when it does not matter whether the avatar chose it. Display names are not unique, so identify people by avatar ID.
+
+- Ask for as many names as you need. The engine looks up 40 at a time and never looks up the same name twice at once in one region. A slow service delays neither chat nor other events.
+- The engine remembers a name only if the service says for how long, and then for no longer. It keeps at most 1,000 names and forgets them when the session ends.
+- A name that is still on its way when the avatar arrives in another region is asked for again there. While she crosses, asking returns `NotActive`, as `send` does.
+- Requested names, their avatar IDs and service addresses never appear in errors, `Debug` output or logs. `Debug` output of a `Friend` hides them too. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
+
 ## Development
 
 On Linux the TLS dependency builds OpenSSL from source. Install a C compiler, Make and Perl. Install [rustup](https://rustup.rs/). Use its Cargo executable first on your PATH. From the repository root, run the following commands.

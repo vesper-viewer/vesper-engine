@@ -262,6 +262,11 @@ def test(region, binary, probe, unit_probe, program):
         return friends(region, password, *ids[:2])
     if "--delivery" in sys.argv:
         return run_probe(region, probe, "delivery_time_in_region", password)
+    if "--names" in sys.argv:
+        tests = "client::names::tests::opensim::"
+        run_probe(region, unit_probe, tests + "batched_names_per_second", password)
+        name = tests + "names_and_delivery_in_region"
+        return run_probe(region, unit_probe, name, password)
     if "--sign-in" in sys.argv:
         return run_probe(
             region, unit_probe, "unattended::tests::sign_in_time_in_region", password
@@ -323,6 +328,8 @@ def test(region, binary, probe, unit_probe, program):
     )
     for client in (a, b):
         check_removal(region, client.name, client.id, start)
+    name = "client::names::tests::opensim::look_up_strangers_in_region"
+    run_probe(region, unit_probe, name, password)
     run_probe(region, unit_probe, "client::crash_tests::crash_in_region", password)
     hold_events(region, unit_probe, password, pair, 0)
 
@@ -337,12 +344,14 @@ def executable(*args):
 
 
 def main():
-    for overlay, option in [("friends", "--friends"), ("travel", "--teleport")]:
+    overlays = {"friends": "--friends", "names": "--names", "travel": "--teleport"}
+    for overlay, option in overlays.items():
         if option in sys.argv:
             COMPOSE.extend(["-f", f"tools/opensim/compose.{overlay}.yaml"])
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
-    engine = ["-p", "vesper-engine", "--features", "unattended-login,region-events"]
+    features = "unattended-login,region-events,display-names"
+    engine = ["-p", "vesper-engine", "--features", features]
     unit_probe = executable("test", "--no-run", *engine, "--lib")
     program = executable("build", *engine, "--example", "unattended")
     try:

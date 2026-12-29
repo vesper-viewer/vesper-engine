@@ -53,6 +53,8 @@ pub use client::{
     Client, Conversation, Event, Heard, Person, PictureError, Profile, ProfileError, SendError,
     Speaker, SpeakerKind, Volume,
 };
+#[cfg(feature = "display-names")]
+pub use client::{DisplayName, NameError};
 pub use inbox::Friend;
 #[cfg(feature = "chat-rehearsal")]
 pub use login::Fixture;

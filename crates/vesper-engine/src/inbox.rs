@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
+mod names;
 mod picture;
 
+pub(crate) use names::{Directory, Names, Row, Worker};
+
 use crate::{Event, SendId, Uuid, login};
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 #[cfg(feature = "region-events")]
 use std::net::SocketAddrV4;
-use std::{collections::BTreeMap, sync::mpsc::Sender};
+use std::{collections::BTreeMap, sync::mpsc::Sender, time::Duration};
 use vesper_proto::CircuitId;
 
 /// A login roster entry. Use the ID for conversations, even when two labels match.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` hides the ID and the names.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Friend {
     pub id: Uuid,
     /// Account-name fallback for local clients. Absent on Second Life.
@@ -21,6 +25,13 @@ pub struct Friend {
     pub online: bool,
 }
 
+impl std::fmt::Debug for Friend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut friend = f.debug_struct("Friend");
+        friend.field("online", &self.online).finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Inbox {
     friends: Option<BTreeMap<Uuid, Entry>>,
@@ -28,6 +39,7 @@ pub(crate) struct Inbox {
     pub origin: Option<String>,
     pub request: Option<SendId>,
     pub display_only: bool,
+    pub names: Names,
 }
 
 struct Entry {
@@ -108,6 +120,7 @@ impl Inbox {
             origin: None,
             request: None,
             display_only: false,
+            names: Names::default(),
         }
     }
 
@@ -150,6 +163,7 @@ impl Inbox {
     pub fn move_to(&mut self, services: Services) {
         self.origin = Some(services.origin);
         self.seed = Some(services.seed);
+        self.names.forget_region();
     }
 
     /// A teleport ended. Only this circuit still reports who is online.
@@ -297,7 +311,13 @@ pub(crate) enum Query<'a> {
     Names(&'a str, &'a [Uuid]),
 }
 
-pub(crate) fn fetch(query: Query<'_>) -> Option<String> {
+pub(crate) struct Reply {
+    pub body: String,
+    #[cfg(feature = "display-names")]
+    pub keep_for: Option<Duration>,
+}
+
+pub(crate) fn fetch(query: Query<'_>, limit: Duration) -> Option<Reply> {
     let url = match query {
         Query::Seed(url) | Query::Names(url, _) => url,
     };
@@ -305,6 +325,9 @@ pub(crate) fn fetch(query: Query<'_>) -> Option<String> {
     let mut response = match query {
         Query::Seed(_) => agent
             .post(url)
+            .config()
+            .timeout_global(Some(limit))
+            .build()
             .content_type("application/llsd+xml")
             .header("accept", "application/llsd+xml")
             .send("<llsd><array><string>GetDisplayNames</string></array></llsd>")
@@ -314,18 +337,31 @@ pub(crate) fn fetch(query: Query<'_>) -> Option<String> {
             for id in ids {
                 request = request.query("ids", id.to_string());
             }
+            let request = request.config().timeout_global(Some(limit)).build();
             request.call().ok()?
         }
     };
     if response.status() != 200 {
         return None;
     }
-    response
+    #[cfg(feature = "display-names")]
+    let keep_for = {
+        let values = response.headers().get_all("cache-control");
+        let values = values.iter().filter_map(|value| value.to_str().ok());
+        let age = response.headers().get("age").map(|age| age.to_str().ok());
+        names::keep_for(values, age.map(Option::unwrap_or_default))
+    };
+    let body = response
         .body_mut()
         .with_config()
         .limit(512 * 1024)
         .read_to_string()
-        .ok()
+        .ok()?;
+    Some(Reply {
+        body,
+        #[cfg(feature = "display-names")]
+        keep_for,
+    })
 }
 
 pub(crate) fn validate_seed(origin: &str, seed: &str) -> Option<bool> {
@@ -360,72 +396,6 @@ pub(crate) fn granted<'a>(
         endpoint(url, origin)?;
     }
     Some(url)
-}
-
-pub(crate) struct Directory(String);
-
-impl Directory {
-    pub fn open(
-        origin: &str,
-        seed: &str,
-        fetch: &mut impl FnMut(Query<'_>) -> Option<String>,
-    ) -> Option<Self> {
-        let agni = validate_seed(origin, seed)?;
-        let body = fetch(Query::Seed(seed))?;
-        let root = Document::parse(&body).ok()?;
-        let map = child(root.root_element(), "map")?;
-        let url = granted(map, "GetDisplayNames", origin, seed)?;
-        Some(Self(if agni {
-            format!("{}/", url.trim_end_matches('/'))
-        } else {
-            url.to_owned()
-        }))
-    }
-
-    pub fn lookup(
-        &self,
-        batch: &[Uuid],
-        fetch: &mut impl FnMut(Query<'_>) -> Option<String>,
-    ) -> Option<Vec<(Uuid, String)>> {
-        let body = fetch(Query::Names(&self.0, batch))?;
-        let doc = Document::parse(&body).ok()?;
-        let map = child(doc.root_element(), "map")?;
-        let agents = field(map, "agents")?;
-        if !agents.has_tag_name("array") {
-            return None;
-        }
-        let mut names: Vec<(Uuid, Option<&str>)> = Vec::new();
-        for row in agents.children().filter(|n| n.has_tag_name("map")) {
-            if let Some(id) = field(row, "id")
-                .and_then(|v| v.text())
-                .and_then(|v| Uuid::parse_str(v).ok())
-                && batch.contains(&id)
-                && let Some(name) = field(row, "display_name")
-                    .filter(|v| v.has_tag_name("string") && v.first_element_child().is_none())
-                    .and_then(|n| n.text())
-                    .map(str::trim)
-                    .filter(|s| {
-                        !s.is_empty()
-                            && !s.chars().any(char::is_control)
-                            && Uuid::parse_str(s).is_err()
-                    })
-            {
-                if let Some((_, prior)) = names.iter_mut().find(|(seen, _)| *seen == id) {
-                    if *prior != Some(name) {
-                        *prior = None;
-                    }
-                } else {
-                    names.push((id, Some(name)));
-                }
-            }
-        }
-        Some(
-            names
-                .into_iter()
-                .filter_map(|(id, name)| Some((id, name?.to_owned())))
-                .collect(),
-        )
-    }
 }
 
 #[cfg(all(test, feature = "region-events"))]

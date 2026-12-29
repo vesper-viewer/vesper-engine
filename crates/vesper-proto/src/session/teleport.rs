@@ -150,6 +150,11 @@ impl Session {
         Ok(request)
     }
 
+    /// Whether a teleport still has to get its result.
+    pub fn is_teleporting(&self) -> bool {
+        matches!(&self.phase, Phase::Online(online) if online.journey.is_some())
+    }
+
     /// The event queue reported that this avatar may enter the region with this handle. Returns
     /// the new circuit if the current teleport asked for that region. Connect a new socket to
     /// the region's address for it, or call [`cannot_move`](Self::cannot_move). A repeated or

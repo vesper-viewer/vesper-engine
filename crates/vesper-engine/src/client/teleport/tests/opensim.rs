@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{
-    Client, CloseReason, Conversation, Event, SendId, TeleportFailure,
-    client::support::{WAIT, enter_opensim_with, region_password},
+    Client, CloseReason, Conversation, DisplayName, Event, SendId, TeleportFailure,
+    client::{
+        names::tests::ask_uncached,
+        support::{WAIT, enter_opensim_with, region_password},
+    },
 };
 use std::{
     sync::mpsc::Receiver,
@@ -59,10 +62,34 @@ impl Resident {
         });
     }
 
+    fn arrive_asking_names(&self, asked: SendId, other: &Self) -> Result<String, TeleportFailure> {
+        let ask = || ask_uncached(&self.client, other.id).ok();
+        let mut waiting = ask();
+        let mut place = None;
+        let mut answered = std::collections::BTreeSet::new();
+        let place = self.wait_for(RETRY, |event| {
+            match event {
+                Event::Teleported { request, result } if request == asked => place = Some(result),
+                Event::DisplayName { request, result } => {
+                    assert_eq!(Some(request), waiting, "an answer that nobody waits for");
+                    assert!(matches!(result, Ok(DisplayName::NotSet { .. })));
+                    assert!(answered.insert(request));
+                    waiting = if place.is_none() { ask() } else { None };
+                }
+                _ => {}
+            }
+            place.take_if(|_| waiting.is_none())
+        });
+        assert!(!answered.is_empty());
+        let names = answered.len();
+        println!("{names} names looked up on the way, each answered once");
+        place
+    }
+
     fn go(&self, region: &str, other: &Self) {
         let asked = Instant::now();
         let request = self.client.teleport(region).unwrap();
-        assert_eq!(self.result(request), Ok(region.into()));
+        assert_eq!(self.arrive_asking_names(request, other), Ok(region.into()));
         let arrived = asked.elapsed();
         self.tell(Conversation::Im(other.id), &format!("in {region}"), other);
         let chatting = asked.elapsed();
@@ -94,7 +121,7 @@ fn go_straight_back(ada: &Resident, ben: &Resident) {
 fn take_offline(region: &str) {
     std::fs::write("/proc/1/fd/0", format!("remove-region {region}\n")).unwrap();
     let asked = Instant::now();
-    let gone = format!("Deregistering region {region} ");
+    let gone = format!("Shutting down the LLUDP server for {region}");
     while !std::fs::read_to_string("OpenSim.log")
         .unwrap()
         .contains(&gone)

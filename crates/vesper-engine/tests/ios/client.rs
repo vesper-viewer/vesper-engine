@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Client, Conversation, Event, LoginError, Mode, SendError, SendKind, lock};
-use crate::{CloseReason, Uuid, ios, login};
+use crate::{CloseReason, Uuid, inbox::Reply, ios, login};
 use std::net::UdpSocket;
 use vesper_proto::Message;
 
@@ -453,8 +453,18 @@ fn device_inbox(seed: &str, ids: &[Uuid]) -> crate::inbox::Inbox {
     .inbox
 }
 
-fn caps(names: &str) -> String {
-    format!("<llsd><map><key>GetDisplayNames</key><string>{names}</string></map></llsd>")
+fn caps(names: &str) -> Option<Reply> {
+    answer(format!(
+        "<llsd><map><key>GetDisplayNames</key><string>{names}</string></map></llsd>"
+    ))
+}
+
+fn answer(body: String) -> Option<Reply> {
+    Some(Reply {
+        body,
+        #[cfg(feature = "display-names")]
+        keep_for: None,
+    })
 }
 
 #[test]
@@ -480,7 +490,7 @@ fn only_authenticated_agni_capabilities_can_select_the_directory() {
         assert!(
             Directory::open(&origin, SEED, &mut |q| {
                 assert!(matches!(q, Query::Seed(SEED)));
-                Some(caps(invalid))
+                caps(invalid)
             })
             .is_none()
         );
@@ -491,12 +501,11 @@ fn only_authenticated_agni_capabilities_can_select_the_directory() {
 
 #[test]
 fn agni_names_are_batched_and_stale_or_ambiguous_rows_never_relabel_friends() {
-    use crate::inbox::Query;
+    use crate::inbox::{Query, Worker};
     let (client, events) = Client::new();
     let _peer = activate(region(&client, false), &events);
     let ids: Vec<_> = (1..=41).map(Uuid::from_u128).collect();
     let mut inbox = device_inbox(SEED, &ids);
-    let endpoint = inbox.origin.take().zip(inbox.seed.take());
     let shared = std::sync::Arc::downgrade(&client.state);
     let request = client.send(Conversation::Nearby, "test").unwrap();
     inbox.request = Some(request);
@@ -506,36 +515,43 @@ fn agni_names_are_batched_and_stale_or_ambiguous_rows_never_relabel_friends() {
             "<map><key>id</key><uuid>{id}</uuid><key>username</key><string>ignored</string><key>display_name</key><string>{name}</string></map>"
         )
     };
-    let response =
-        |rows: String| format!("<llsd><map><key>agents</key><array>{rows}</array></map></llsd>");
+    let response = |rows: String| {
+        answer(format!(
+            "<llsd><map><key>agents</key><array>{rows}</array></map></llsd>"
+        ))
+    };
+    let look_up = |ids: &[Uuid], fetch: &mut dyn FnMut(Query<'_>) -> Option<Reply>| {
+        let worker = Worker::new();
+        {
+            let names = &mut lock(&client.state).inbox.names;
+            names.unanswered_friends = Some(ids.to_vec());
+            names.directory = None;
+            names.worker = Some(worker.clone());
+        }
+        super::names::look_up(&shared, &worker, |query, _| fetch(query));
+    };
     let mut sizes = Vec::new();
-    super::resolve_names(
-        &shared,
-        request,
-        endpoint.clone(),
-        &ids,
-        |query| match query {
-            Query::Seed(url) => {
-                assert!(url == SEED);
-                Some(caps(NAMES))
+    look_up(&ids, &mut |query| match query {
+        Query::Seed(url) => {
+            assert!(url == SEED);
+            caps(NAMES)
+        }
+        Query::Names(url, batch) => {
+            assert!(url == format!("{NAMES}/"));
+            sizes.push(batch.len());
+            let mut rows = row(batch[0], "Mélodie 海");
+            if batch.len() > 1 {
+                rows += &row(batch[1], "Mélodie 海");
+                rows += &row(batch[1], "Mélodie 海");
+                rows += &row(batch[2], "conflict");
+                rows += &row(batch[2], "different");
+                rows += &row(batch[3], " ");
+                rows += &row(batch[4], &batch[4].to_string());
+                rows += &row(ids[40], "unrequested");
             }
-            Query::Names(url, batch) => {
-                assert!(url == format!("{NAMES}/"));
-                sizes.push(batch.len());
-                let mut rows = row(batch[0], "Mélodie 海");
-                if batch.len() > 1 {
-                    rows += &row(batch[1], "Mélodie 海");
-                    rows += &row(batch[1], "Mélodie 海");
-                    rows += &row(batch[2], "conflict");
-                    rows += &row(batch[2], "different");
-                    rows += &row(batch[3], " ");
-                    rows += &row(batch[4], &batch[4].to_string());
-                    rows += &row(ids[40], "unrequested");
-                }
-                Some(response(rows))
-            }
-        },
-    );
+            response(rows)
+        }
+    });
     assert_eq!(sizes, [40, 1]);
     for id in [ids[0], ids[1], ids[40]] {
         assert!(
@@ -549,18 +565,18 @@ fn agni_names_are_batched_and_stale_or_ambiguous_rows_never_relabel_friends() {
             .account(ids[3], "Test".into(), "Resident".into())
             .is_none()
     );
-    super::resolve_names(&shared, request, endpoint.clone(), &ids[..1], |q| match q {
-        Query::Seed(_) => Some(caps(NAMES)),
-        Query::Names(_, _) => Some(response(row(ids[0], "New Label"))),
+    look_up(&ids[..1], &mut |q| match q {
+        Query::Seed(_) => caps(NAMES),
+        Query::Names(_, _) => response(row(ids[0], "New Label")),
     });
     assert!(
         matches!(events.try_recv(),Ok(Event::FriendChanged(f)) if f.id==ids[0] && f.display_name.as_deref()==Some("New Label"))
     );
-    super::resolve_names(&shared, request, endpoint, &ids[..1], |q| match q {
-        Query::Seed(_) => Some(caps(NAMES)),
+    look_up(&ids[..1], &mut |q| match q {
+        Query::Seed(_) => caps(NAMES),
         Query::Names(_, _) => {
             client.log_out();
-            Some(response(row(ids[0], "late")))
+            response(row(ids[0], "late"))
         }
     });
     assert!(events.try_recv().is_err());

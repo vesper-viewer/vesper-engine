@@ -3,9 +3,18 @@
 mod crash_tests;
 #[cfg(test)]
 mod loudness_tests;
+mod names;
 mod picture;
 #[cfg(feature = "region-events")]
 mod region_events;
+#[cfg(all(
+    test,
+    feature = "display-names",
+    feature = "region-events",
+    feature = "unattended-login",
+    target_os = "linux"
+))]
+pub(crate) use names::tests as name_tests;
 #[cfg(all(
     test,
     feature = "region-events",
@@ -18,6 +27,8 @@ pub(crate) use teleport::tests as teleport_tests;
 pub(crate) mod support;
 #[cfg(feature = "region-events")]
 mod teleport;
+#[cfg(feature = "display-names")]
+pub use names::{DisplayName, NameError};
 pub use picture::PictureError;
 #[cfg(feature = "region-events")]
 pub use teleport::TeleportError;
@@ -26,7 +37,7 @@ pub use teleport::TeleportError;
 use crate::unattended;
 use crate::{
     Friend, clock,
-    inbox::{self, Inbox},
+    inbox::Inbox,
     login::{self, Credentials, Grant, LoginError},
 };
 use mio::{Interest, Poll, Registry, Token, Waker, net::UdpSocket};
@@ -51,8 +62,6 @@ use vesper_proto::{
 /// The simulator cuts longer text. A terminating zero takes the last of 1024 bytes.
 const MAX_TEXT: usize = 1023;
 const MAX_DATAGRAM: usize = u16::MAX as usize;
-
-const NAME_BATCH: usize = 40;
 
 const WHISPER: u8 = 0;
 const SAY: u8 = 1;
@@ -227,6 +236,12 @@ pub enum Event {
         request: SendId,
         result: Result<String, vesper_proto::TeleportFailure>,
     },
+    /// The one answer to a [`Client::request_display_name`].
+    #[cfg(feature = "display-names")]
+    DisplayName {
+        request: SendId,
+        result: Result<DisplayName, NameError>,
+    },
     /// The session ended, and every send has had its outcome. The client can log in again, unless
     /// the engine itself failed. The reason is then [`CloseReason::TimedOut`], or
     /// [`CloseReason::LogoutUnconfirmed`] after a logout request, and only a new [`Client`] can
@@ -302,6 +317,8 @@ enum SendKind {
 struct Owed {
     sends: Outcomes<SendKind>,
     profile: Option<PendingProfile>,
+    #[cfg(feature = "display-names")]
+    names: BTreeMap<SendId, names::PendingName>,
     events: Sender<Event>,
 }
 
@@ -347,8 +364,34 @@ impl Owed {
         for (id, kind) in unsettled {
             self.report(id, kind, false);
         }
-        self.finish_profile(Err(ProfileError::Closed));
+        self.end_requests();
         _ = self.events.send(Event::Closed(reason));
+    }
+
+    fn end_requests(&mut self) {
+        self.finish_profile(Err(ProfileError::Closed));
+        #[cfg(feature = "display-names")]
+        self.answer_names(|_| Some(Err(NameError::Closed)));
+    }
+
+    fn expire(&mut self, now: Duration) {
+        if self.deadline().is_none_or(|deadline| deadline > now) {
+            return;
+        }
+        if self.profile.as_ref().is_some_and(|p| p.deadline <= now) {
+            self.finish_profile(Err(ProfileError::Unavailable));
+        }
+        #[cfg(feature = "display-names")]
+        self.answer_names(|name| (name.deadline <= now).then_some(Err(NameError::Unavailable)));
+    }
+
+    fn deadline(&self) -> Option<Duration> {
+        let profile = self.profile.as_ref().map(|p| p.deadline);
+        #[cfg(feature = "display-names")]
+        let name = self.names.first_key_value().map(|(_, name)| name.deadline);
+        #[cfg(not(feature = "display-names"))]
+        let name = None;
+        profile.into_iter().chain(name).min()
     }
 }
 
@@ -415,7 +458,7 @@ struct Line {
     listener: Option<region_events::Listener>,
     /// Where names and pictures come from once the avatar arrives.
     #[cfg(feature = "region-events")]
-    services: Option<inbox::Services>,
+    services: Option<crate::inbox::Services>,
 }
 
 impl Link {
@@ -454,6 +497,8 @@ impl Client {
         let owed = Arc::new(Mutex::new(Owed {
             sends: Outcomes::default(),
             profile: None,
+            #[cfg(feature = "display-names")]
+            names: BTreeMap::new(),
             events,
         }));
         let state = Arc::new(Shared {
@@ -816,12 +861,8 @@ impl Client {
         let friends = state.inbox.snapshot();
         let ids: Vec<_> = friends.iter().flatten().map(|friend| friend.id).collect();
         _ = state.events.send(Event::Friends(friends));
+        state.inbox.names.unanswered_friends = (!ids.is_empty()).then_some(ids);
         state.flush_and_wake();
-        if !ids.is_empty() {
-            let shared = Arc::downgrade(&self.state);
-            let endpoint = state.inbox.origin.clone().zip(state.inbox.seed.clone());
-            thread::spawn(move || resolve_names(&shared, request, endpoint, &ids, inbox::fetch));
-        }
         Ok(())
     }
 
@@ -882,7 +923,7 @@ impl Client {
         let mut state = lock(&self.state);
         {
             let mut owed = lock_owed(&state.owed);
-            owed.finish_profile(Err(ProfileError::Closed));
+            owed.end_requests();
             owed.sends.log_out();
         }
         state.pictures.clear();
@@ -898,58 +939,6 @@ impl Drop for Client {
     fn drop(&mut self) {
         self.log_out();
     }
-}
-
-fn resolve_names(
-    shared: &std::sync::Weak<Shared>,
-    request: SendId,
-    endpoint: Option<(String, String)>,
-    ids: &[Uuid],
-    mut fetch: impl FnMut(inbox::Query<'_>) -> Option<String>,
-) {
-    let current = || {
-        shared
-            .upgrade()
-            .is_some_and(|state| lock(&state).inbox.request == Some(request))
-    };
-    if !current() {
-        return;
-    }
-    if let Some((origin, seed)) = endpoint
-        && let Some(directory) = inbox::Directory::open(&origin, &seed, &mut fetch)
-    {
-        for batch in ids.chunks(NAME_BATCH) {
-            if !current() {
-                return;
-            }
-            let Some(names) = directory.lookup(batch, &mut fetch) else {
-                continue;
-            };
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            let mut state = lock(&shared);
-            if state.inbox.request != Some(request) {
-                return;
-            }
-            for (id, name) in names {
-                if let Some(friend) = state.inbox.name(id, name) {
-                    _ = state.events.send(Event::FriendChanged(friend));
-                }
-            }
-        }
-    }
-    let Some(shared) = shared.upgrade() else {
-        return;
-    };
-    let mut state = lock(&shared);
-    if state.inbox.request != Some(request) || state.inbox.display_only {
-        return;
-    }
-    for ids in state.inbox.missing().chunks(NAME_BATCH) {
-        _ = state.send(Message::UuidNameRequest(ids.to_vec()), SendKind::Silent);
-    }
-    state.flush_and_wake();
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, State> {
@@ -1122,7 +1111,7 @@ fn open_socket(mode: Mode) -> io::Result<Transport> {
 }
 
 /// Serves the link with this waker until the link is gone, even if a later login has another.
-fn run(shared: &Shared, mut poll: Poll, waker: &Arc<Waker>) {
+fn run(shared: &Arc<Shared>, mut poll: Poll, waker: &Arc<Waker>) {
     let mut ready = mio::Events::with_capacity(2);
     let mut buffer = vec![0; MAX_DATAGRAM];
     let mut deadline = clock::now();
@@ -1151,6 +1140,7 @@ fn run(shared: &Shared, mut poll: Poll, waker: &Arc<Waker>) {
             let Some(next) = state.process(data, now) else {
                 return;
             };
+            state.start_lookup(shared);
             if data.is_none() {
                 deadline = next;
                 break;
@@ -1202,12 +1192,7 @@ impl State {
             self.flush();
             self.session.deadline()?;
         }
-        {
-            let mut owed = lock_owed(&self.owed);
-            if owed.profile.as_ref().is_some_and(|p| p.deadline <= now) {
-                owed.finish_profile(Err(ProfileError::Unavailable));
-            }
-        }
+        lock_owed(&self.owed).expire(now);
         if let Some((circuit, bytes)) = data {
             _ = self.session.receive(circuit, bytes, now);
             #[cfg(test)]
@@ -1215,12 +1200,8 @@ impl State {
             self.flush();
         }
         let deadline = self.session.deadline()?;
-        Some(
-            lock_owed(&self.owed)
-                .profile
-                .as_ref()
-                .map_or(deadline, |p| p.deadline.min(deadline)),
-        )
+        let owed = lock_owed(&self.owed).deadline();
+        Some(owed.map_or(deadline, |owed| owed.min(deadline)))
     }
 
     fn send_chat(
