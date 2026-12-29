@@ -71,7 +71,8 @@ pub(crate) fn grant(address: &str, port: u16) -> String {
 }
 
 /// Another test's client can still send to a port that this region now has. The region hears only
-/// the client that opens a circuit with it.
+/// the client that opens a circuit with it. A resent opening belongs to another client, because its
+/// own client's first one is never lost here.
 pub(crate) fn receive(region: &UdpSocket) -> Packet {
     let mut bytes = [0; 4096];
     loop {
@@ -82,7 +83,7 @@ pub(crate) fn receive(region: &UdpSocket) -> Packet {
         }
         let packet = Packet::decode(&bytes[..n]).unwrap();
         if known.is_none() {
-            if !matches!(packet.message, Message::UseCircuitCode { .. }) {
+            if packet.resent || !matches!(packet.message, Message::UseCircuitCode { .. }) {
                 continue;
             }
             region.connect(peer).unwrap();
