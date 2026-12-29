@@ -180,7 +180,7 @@ A `Position` has `x` and `y` in whole meters and a `height` in steps of four met
 | `Appeared(avatar)` with `arrived: false` | It was there first, or the reports cannot tell. |
 | `Left(id)` | This avatar was missing from every report for 30 seconds, or the list was full. |
 
-- **Arrivals.** Anyone first seen in the first 10 seconds of reports counts as there first. A report of 60 or more avatars may be cut short, so for 10 seconds after one, newcomers also have `arrived: false`. In a region that stays that full, nobody is reported as arriving.
+- **Arrivals.** Anyone first seen in the first 10 seconds of reports counts as there first. A report of 60 or more avatars may be cut short, so for 10 seconds after one, newcomers also have `arrived: false`. In a region that stays that full, nobody is reported as arriving. If its reports are cut, someone who is still there can also be reported as left.
 - **Departures.** Silence proves nothing. If the region stops reporting, nobody leaves until a later report still does not list them. Someone who returns within 30 seconds normally causes no event. After `Left`, coming back is a new `Appeared` under the same arrival rules. The list holds 255 others, counting those missing. When it is full, those missing longest get `Left` sooner.
 - **Distance.** An avatar can arrive far away and walk closer. No event reports movement, so call `nearby_avatars()` when you need a distance.
 - **Teleport.** The list starts over in another region, without a `Left` for anyone. Drop what you kept when `Teleported` names a new region. A teleport to the region she is already in changes nothing.
