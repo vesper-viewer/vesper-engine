@@ -86,7 +86,7 @@ Public documentation does not settle the following. Treat each as a guess until 
 - Whether the report comes before or after the offer. Either order works if she stands, or once the region reports that she stood up. Otherwise the offer has to come first.
 - Whether the region needs `AgentSit` after the offer.
 - Which ID the offer has, for a linked object or any other. Check `same_object` for the seat she normally takes. If the region offers an unrelated seat, a success with `same_object: false` is wrong and this rule has to change.
-- How the region words a refusal, and whether it uses `AlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions a seat ends a waiting request as `Refused`.
+- How the region words a refusal, and whether it uses `AlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions a seat ends a waiting request as `Refused`. So does a second alert about an earlier refusal.
 - How far away an object can be. The engine does not walk her there.
 - Whether a teleport works from a seat, and whether standing first is needed or enough.
 - Whether the region reports it when something else stands her up.
