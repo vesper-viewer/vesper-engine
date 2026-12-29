@@ -28,8 +28,8 @@ fn she_stays_in_the_conference_and_a_pending_line_is_unconfirmed() {
     trip.harbor.poll().respond(arrival).unwrap();
     assert_eq!(trip.harbor_hears(), Message::AgentDataUpdateRequest(AGENT));
     assert_eq!(trip.next(), invited("come"));
-    trip.client.accept_conference(ROOM).unwrap();
     let held = trip.harbor.poll();
+    trip.client.accept_conference(ROOM).unwrap();
     let members = format!("<key>agents</key><array><uuid>{BEN}</uuid></array>");
     trip.harbor.let_in(&members);
     assert_eq!(trip.next(), news(ConferenceNews::Joined(Ok(()))));
