@@ -25,10 +25,18 @@ enum Region {
     SeatsWhenTheOfferIsTaken,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum History {
+    None,
+    SeatedOnFirst,
+    /// This many requests got no answer in time. The region can still answer them.
+    Unanswered(usize),
+}
+
 struct Limits {
     region: Region,
     wanted: &'static [Uuid],
-    first_unanswered: bool,
+    history: History,
     unseats: u8,
     log_out: bool,
     closes: bool,
@@ -92,6 +100,7 @@ struct Seen {
     refused: BTreeSet<usize>,
     unseated: u8,
     believed: Option<Uuid>,
+    told_to_stand: bool,
     stood: bool,
     latest_heard: usize,
     silenced: bool,
@@ -163,6 +172,9 @@ impl World {
         let id = self.viewer.sit(object, self.now).ok()?;
         self.outcomes.accepted(id, ());
         let mut seats: BTreeSet<_> = self.seat.into_iter().collect();
+        if !self.seen.told_to_stand {
+            seats.extend(self.seen.believed);
+        }
         if let Some(earlier) = self.seen.attempts.last()
             && earlier.object == object
             && matches!(earlier.ended, Some((_, Err(SitFailure::NoAnswer))))
@@ -271,6 +283,7 @@ impl World {
                         self.seen.requests.push(request);
                     }
                 }
+                Message::AgentUpdate { .. } => self.seen.told_to_stand = true,
                 _ => {}
             }
             if !self.region.logged_out {
@@ -286,6 +299,7 @@ impl World {
                     let attempt = attempts.iter_mut().find(|a| a.id == request).unwrap();
                     if result.is_ok() {
                         self.seen.believed = Some(attempt.object);
+                        self.seen.told_to_stand = false;
                     }
                     attempt.results += 1;
                     attempt.ended = Some((self.now, result));
@@ -318,6 +332,19 @@ impl World {
         requests.any(|(s, attempt)| *s == sequence && *attempt < self.seen.latest_heard)
     }
 
+    fn settle(&mut self, region: Region) {
+        while !(self.to_region.is_empty() && self.to_viewer.is_empty() && self.owed.is_empty()) {
+            while let Some(datagram) = self.to_region.pop_first() {
+                self.reach_region(&datagram);
+            }
+            self.offers(region);
+            while let Some(datagram) = self.to_viewer.pop_first() {
+                self.reach_viewer(&datagram);
+            }
+            self.collect();
+        }
+    }
+
     fn silence(&mut self) {
         self.seen.silenced = true;
         self.to_viewer.clear();
@@ -336,14 +363,26 @@ impl Model for Limits {
 
     fn init_states(&self) -> Vec<World> {
         let mut world = World::active();
-        if self.first_unanswered {
-            world.sit(self.wanted[0]).unwrap();
-            world.collect();
-            let request = world.to_region.clone();
-            world.silence();
-            world.to_region = request;
-            world.seen.silenced = false;
-            assert_eq!(world.result(), Some(&Err(SitFailure::NoAnswer)));
+        match self.history {
+            History::None => {}
+            History::SeatedOnFirst => {
+                world.sit(self.wanted[0]).unwrap();
+                world.collect();
+                world.settle(self.region);
+                assert_eq!(world.result(), Some(&Ok(())));
+            }
+            History::Unanswered(count) => {
+                let mut late = BTreeSet::new();
+                for object in &self.wanted[..count] {
+                    world.sit(*object).unwrap();
+                    world.collect();
+                    late.append(&mut world.to_region);
+                    world.silence();
+                    assert_eq!(world.result(), Some(&Err(SitFailure::NoAnswer)));
+                }
+                world.to_region = late;
+                world.seen.silenced = false;
+            }
         }
         vec![world]
     }
@@ -497,12 +536,16 @@ impl Model for Limits {
                 w.result() == Some(&Err(SitFailure::NoAnswer))
             }),
         ];
-        let unprovable = self.first_unanswered
-            && self.wanted[0] != self.wanted[1]
-            && self.region == Region::SeatsThenOffers;
+        let unprovable = match self.history {
+            History::Unanswered(1) => {
+                self.wanted[0] != self.wanted[1] && self.region == Region::SeatsThenOffers
+            }
+            History::Unanswered(_) => true,
+            _ => false,
+        };
         if unprovable {
             properties.push(Property::always(
-                "a report before the offer proves nothing after a doubtful request",
+                "nothing proves a seat that late answers could be about",
                 |_, w: &World| w.result() != Some(&Ok(())),
             ));
             return properties;
@@ -560,7 +603,7 @@ fn sitting_settles_once_whatever_ends_it() {
     check_with_each_region("sit once", |region| Limits {
         region,
         wanted: &[BENCH],
-        first_unanswered: false,
+        history: History::None,
         unseats: 1,
         log_out: true,
         closes: true,
@@ -573,7 +616,7 @@ fn a_late_answer_does_not_decide_about_another_seat() {
     check_with_each_region("another seat", |region| Limits {
         region,
         wanted: &[BENCH, CHAIR],
-        first_unanswered: true,
+        history: History::Unanswered(1),
         unseats: 1,
         log_out: false,
         closes: false,
@@ -586,7 +629,7 @@ fn a_late_answer_does_not_disturb_the_same_seat() {
     check_with_each_region("same seat again", |region| Limits {
         region,
         wanted: &[BENCH, BENCH],
-        first_unanswered: true,
+        history: History::Unanswered(1),
         unseats: 1,
         log_out: false,
         closes: false,
@@ -599,8 +642,34 @@ fn seats_can_be_changed() {
     check_with_each_region("change seats", |region| Limits {
         region,
         wanted: &[BENCH, CHAIR],
-        first_unanswered: false,
+        history: History::None,
         unseats: 1,
+        log_out: false,
+        closes: false,
+        waits: 0,
+    });
+}
+
+#[test]
+fn a_seat_that_was_left_can_be_taken_again() {
+    check_with_each_region("back to the first seat", |region| Limits {
+        region,
+        wanted: &[BENCH, CHAIR, BENCH],
+        history: History::SeatedOnFirst,
+        unseats: 1,
+        log_out: false,
+        closes: false,
+        waits: 0,
+    });
+}
+
+#[test]
+fn late_answers_about_two_seats_do_not_decide_about_either() {
+    check_with_each_region("two unanswered", |region| Limits {
+        region,
+        wanted: &[BENCH, CHAIR, BENCH],
+        history: History::Unanswered(2),
+        unseats: 0,
         log_out: false,
         closes: false,
         waits: 0,

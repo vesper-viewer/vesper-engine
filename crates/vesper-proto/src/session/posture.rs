@@ -50,14 +50,24 @@ pub(super) struct Posture {
 #[derive(Clone, Debug, PartialEq)]
 struct Unanswered {
     until: Duration,
-    only_object: Option<ObjectId>,
+    objects: Vec<ObjectId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Doubt {
     Nothing,
     LateRefusal,
-    LateAnswer,
+    LateOfferOfAnotherSeat,
+    LateOfferOfAnySeat,
+}
+
+impl Doubt {
+    fn includes_offers(self) -> bool {
+        matches!(
+            self,
+            Self::LateOfferOfAnotherSeat | Self::LateOfferOfAnySeat
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +80,7 @@ struct Report {
 struct Seat {
     object: ObjectId,
     parent: u32,
+    told_to_leave: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,10 +117,10 @@ impl Posture {
     fn doubt(&self, object: ObjectId, now: Duration) -> Doubt {
         match &self.unanswered {
             Some(earlier) if now < earlier.until => {
-                if earlier.only_object == Some(object) {
-                    Doubt::LateRefusal
-                } else {
-                    Doubt::LateAnswer
+                match (earlier.objects.contains(&object), earlier.objects.len()) {
+                    (true, 1) => Doubt::LateRefusal,
+                    (true, _) => Doubt::LateOfferOfAnySeat,
+                    (false, _) => Doubt::LateOfferOfAnotherSeat,
                 }
             }
             _ => Doubt::Nothing,
@@ -147,7 +158,7 @@ impl Session {
         self.sends += 1;
         let object = ObjectId(object);
         let seat = here.posture.seat.as_ref();
-        if seat.is_some_and(|seat| seat.object == object) {
+        if seat.is_some_and(|seat| seat.object == object && !seat.told_to_leave) {
             self.events.push_back(Event::Sat {
                 request,
                 result: Ok(()),
@@ -179,7 +190,7 @@ impl Connection {
         }
         let posture = &mut self.posture;
         let doubt = posture.doubt(object, now);
-        let certain = doubt != Doubt::LateAnswer && !posture.is_attached();
+        let certain = !doubt.includes_offers() && !posture.is_attached();
         let latest_before = posture.latest.map_or(i64::MIN, |report| report.position);
         posture.asked_before = true;
         posture.attempt = Some(Attempt {
@@ -205,6 +216,9 @@ impl Connection {
     /// Unreliable, because a copy sent again later could unseat the avatar. The second update
     /// releases the control.
     fn stand_up(&mut self) {
+        if let Some(seat) = &mut self.posture.seat {
+            seat.told_to_leave = true;
+        }
         for control_flags in [STAND_UP, 0] {
             self.circuit.send_unreliable(Message::AgentUpdate {
                 agent: self.agent,
@@ -231,9 +245,16 @@ impl Connection {
         };
         self.circuit.stop_resending(Purpose::Sit);
         if attempt.doubt != Doubt::Nothing || !matches!(failure, SitFailure::Refused(_)) {
+            let earlier = self.posture.unanswered.take();
+            let mut objects = earlier
+                .filter(|_| attempt.doubt != Doubt::Nothing)
+                .map_or_else(Vec::new, |earlier| earlier.objects);
+            if !objects.contains(&attempt.object) {
+                objects.push(attempt.object);
+            }
             self.posture.unanswered = Some(Unanswered {
                 until: now + LATE_ANSWER,
-                only_object: (attempt.doubt != Doubt::LateAnswer).then_some(attempt.object),
+                objects,
             });
         }
         events.push_back(attempt.result(Err(failure)));
@@ -250,7 +271,12 @@ impl Connection {
         let Some(attempt) = &mut self.posture.attempt else {
             return;
         };
-        if attempt.offered || (attempt.doubt == Doubt::LateAnswer && attempt.object != object) {
+        let answers_this_attempt = match attempt.doubt {
+            Doubt::Nothing | Doubt::LateRefusal => true,
+            Doubt::LateOfferOfAnotherSeat => attempt.object == object,
+            Doubt::LateOfferOfAnySeat => false,
+        };
+        if attempt.offered || !answers_this_attempt {
             return;
         }
         attempt.offered = true;
@@ -287,7 +313,7 @@ impl Connection {
             && let Some(attempt) = posture
                 .attempt
                 .as_mut()
-                .filter(|a| a.doubt != Doubt::LateAnswer)
+                .filter(|a| !a.doubt.includes_offers())
         {
             attempt.proof_after.get_or_insert(position);
         }
@@ -308,6 +334,7 @@ impl Connection {
         posture.seat = Some(Seat {
             object: attempt.object,
             parent,
+            told_to_leave: false,
         });
         self.circuit.stop_resending(Purpose::Sit);
         events.push_back(attempt.result(Ok(())));

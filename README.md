@@ -201,7 +201,7 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 | `SitFailure` | What to do |
 | --- | --- |
 | `Refused(reason)` | She did not sit down. Show or log the reason. |
-| `NoAnswer` | Regions often say nothing about an object that is unknown or too far away. Check the ID and wait more than 30 seconds before you ask again. She can still sit down late without another event. |
+| `NoAnswer` | Regions often say nothing about an object that is unknown or too far away. Check the ID and wait more than 30 seconds before you ask again. Until then the engine cannot always tell a late answer from a new one, and can report `NoAnswer` although she sat down. She can still sit down late without another event. |
 | `Interrupted` | A teleport, a logout or the end of the session came first. |
 
 - **Standing up.** `Event::Stood` arrives when the region reports that she left the seat. This adds no network traffic. There is no event for a seat that `Sat` did not confirm.
