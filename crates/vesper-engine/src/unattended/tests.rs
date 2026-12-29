@@ -47,17 +47,15 @@ fn denied(reason: &str, message_id: &str, message: &str) -> String {
 
 fn fields(request: &str) -> HashMap<String, String> {
     let xml = roxmltree::Document::parse(request).unwrap();
-    xml.descendants()
-        .filter(|n| n.has_tag_name("name"))
-        .map(|n| {
-            let value = n.next_sibling_element().unwrap();
-            let value = value.first_element_child().unwrap();
-            (
-                n.text().unwrap().into(),
-                value.text().unwrap_or_default().into(),
-            )
-        })
-        .collect()
+    let mut fields = HashMap::new();
+    for name in xml.descendants().filter(|n| n.has_tag_name("name")) {
+        let value = name.next_sibling_element().unwrap();
+        let value = value.first_element_child().unwrap();
+        let (name, value) = (name.text().unwrap(), value.text().unwrap_or_default());
+        let repeated = fields.insert(name.into(), value.into());
+        assert!(repeated.is_none(), "{name} was sent twice");
+    }
+    fields
 }
 
 fn live() -> Route {

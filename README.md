@@ -82,7 +82,7 @@ The optional [`unattended-login` feature](.agents/skills/verify-engine/features/
 
 A live login sends hashed network and disk identifiers, as the Linux terminal clients do. The program must be able to read `/proc/net/route`, `/proc/sys/kernel/osrelease`, `/sys/class/net` and `/dev/disk/by-uuid` and to run `/usr/bin/getconf`. It stops if the environment replaces the TLS certificates or settings.
 
-The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there. A program that enables this feature cannot also set one of the `max_level` features of `log`. Limit its output when it runs.
+The password hash, session IDs and seed never appear in errors, `Debug` output or logs. To keep that true, the feature removes trace messages of the `log` crate from the whole program, because the HTTP client would print server responses there. A program that enables this feature cannot set a different `max_level` feature of `log`, such as `max_level_info`. Limit its output when it runs.
 
 ## Use the engine
 
