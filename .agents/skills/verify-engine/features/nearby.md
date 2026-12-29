@@ -23,7 +23,7 @@ The [crowd tests](../../../../crates/vesper-engine/src/nearby/tests.rs) feed rep
 | Listed before the avatar was admitted, or in the first 10 seconds of reports after it | `Appeared` with `arrived: false` |
 | First listed after that | `arrived: true` |
 | First listed within 10 seconds of a report with 60 or more avatars | `arrived: false`, because such a list may be cut short |
-| Missing from every report for 30 seconds | `Left`. Coming back is a new `Appeared`. |
+| Missing from every report for 30 seconds | `Left`, within 5 seconds. Coming back is a new `Appeared`. |
 | Missing for 29 seconds, or no reports at all | No event |
 | A report older than the last one, or with unequal numbers of positions and avatars | Ignored |
 | Every report lists 254 new avatars | At most 255 others are kept. Those missing longest get `Left`. |
@@ -32,6 +32,7 @@ The [region tests](../../../../crates/vesper-engine/src/client/teleport/tests/ne
 
 - During a teleport the list stays that of the old region. Reports from the new region wait. On arrival `Teleported` comes first, then the new region's avatars. Late reports from the old region change nothing.
 - A refused teleport keeps the list.
+- After a pause, reports that were waiting are read before anyone counts as gone.
 - Logout ends the list at once. The next login starts over.
 
 The [packet test](../../../../crates/vesper-proto/tests/packets.rs) uses a hand-written sample. A report that cannot be read is still acknowledged and never ends the session. The `whole_session` test looks for IDs and positions in the log, errors and `Debug` output.

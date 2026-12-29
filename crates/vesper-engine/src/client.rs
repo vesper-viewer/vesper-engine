@@ -22,6 +22,7 @@ pub(crate) use names::tests as name_tests;
 #[cfg(all(
     test,
     feature = "nearby-avatars",
+    feature = "region-events",
     feature = "unattended-login",
     target_os = "linux"
 ))]
@@ -1287,10 +1288,6 @@ impl State {
         #[cfg(feature = "conferences")]
         let deadline = self
             .expire_conferences(now)
-            .map_or(deadline, |due| due.min(deadline));
-        #[cfg(feature = "nearby-avatars")]
-        let deadline = self
-            .nearby_deadline()
             .map_or(deadline, |due| due.min(deadline));
         let owed = lock_owed(&self.owed).deadline();
         Some(owed.map_or(deadline, |owed| owed.min(deadline)))

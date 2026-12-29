@@ -157,10 +157,8 @@ fn a_short_absence_goes_unnoticed() {
 fn silence_proves_nothing_about_those_the_last_report_listed() {
     let mut region = Region::settled(&[ADA, BEN]);
     region.lists(&[ADA]);
-    assert_eq!(region.crowd.deadline(), Some(region.now + seconds(30)));
     region.wait(3600);
     assert_eq!(region.news(), [(BEN, None)]);
-    assert_eq!(region.crowd.deadline(), None);
     assert_eq!(region.there(), [ADA]);
 }
 
@@ -187,7 +185,8 @@ fn an_overtaken_report_and_a_contradictory_one_change_nothing() {
     let mut unpaired = report(&[(BEN, HERE), (ADA, [9, 9, 9])]);
     unpaired.positions.pop();
     region.hears(&unpaired);
-    assert_eq!((region.news(), region.crowd.deadline()), (vec![], None));
+    region.wait(3600);
+    assert_eq!(region.news(), []);
     assert_eq!(region.there(), [ADA]);
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-#[cfg(test)]
+#[cfg(all(test, feature = "region-events"))]
 pub(crate) mod tests;
 
 use super::{Client, Event, Line, State, lock};
@@ -54,15 +54,11 @@ impl State {
         }
     }
 
+    /// The session wakes to ping at least every five seconds, so this needs no deadline.
     pub(super) fn expire_nearby(&mut self, now: Duration) {
         for line in self.link.iter_mut().flat_map(|link| &mut link.lines) {
             line.crowd.expire(now);
         }
         self.tell_who_is_nearby();
-    }
-
-    pub(super) fn nearby_deadline(&self) -> Option<Duration> {
-        let lines = self.link.iter().flat_map(|link| &link.lines);
-        lines.filter_map(|line| line.crowd.deadline()).min()
     }
 }

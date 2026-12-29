@@ -107,6 +107,27 @@ fn someone_who_is_no_longer_listed_leaves() {
 }
 
 #[test]
+fn a_report_still_waiting_after_a_pause_is_heard_first() {
+    let mut trip = with_ada();
+    trip.harbor_says(listed(&[]));
+    is_quiet(&trip);
+    let later = clock::now() + Duration::from_secs(31);
+    let ping = Message::StartPingCheck {
+        ping_id: 1,
+        oldest_unacked: 0,
+    };
+    let mut state = lock(&trip.client.state);
+    let harbor = state.session.residence().unwrap();
+    for (sequence, message) in [(80, ping), (81, listed(&[(ADA, THERE)]))] {
+        let waiting = Packet::new(sequence, message).encode().unwrap();
+        state.process(Some((harbor, &waiting)), later);
+    }
+    state.process(None, later);
+    drop(state);
+    is_quiet(&trip);
+}
+
+#[test]
 fn logout_ends_the_list_and_the_next_login_starts_over() {
     let mut trip = with_ada();
     let id = trip.client.send(Conversation::Nearby, "waiting").unwrap();

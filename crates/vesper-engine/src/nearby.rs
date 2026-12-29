@@ -202,11 +202,6 @@ impl Crowd {
         self.news.extend(gone.map(|(id, _)| NearbyEvent::Left(id)));
     }
 
-    pub fn deadline(&self) -> Option<Duration> {
-        let missing = self.others.values().filter_map(|other| other.missing_since);
-        missing.min().map(|since| since + GONE_AFTER)
-    }
-
     pub fn snapshot(&self, region: String) -> Nearby {
         let others = self.others.iter();
         Nearby {
