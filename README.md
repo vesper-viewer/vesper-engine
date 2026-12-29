@@ -137,7 +137,7 @@ With the `region-events` feature, a program can send the avatar to another regio
 
 | `TeleportFailure` | What to do |
 | --- | --- |
-| `Refused(reason)` | She is still where she was. Show or log the reason, then retry later. After another recent failure, a refusal can take 25 seconds to report. |
+| `Refused(reason)` | She is still where she was. Show or log the reason, then retry later. After another recent failure, a refusal can take up to 29 seconds to report. |
 | `Offline`, `NoAnswer`, `Unreachable` | She is still where she was. Retry later. |
 | `UnknownRegion` | She is still where she was. Check the name. |
 | `Closed` | `Event::Closed` follows, because you logged out or the move broke halfway. Log in again unless you logged out. |

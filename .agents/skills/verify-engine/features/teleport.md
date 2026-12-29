@@ -26,14 +26,14 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/teleport.
 | The move breaks after the new region was asked to admit her, and no refusal arrives | `Closed`, then one closing event | Signed out |
 
 - Every attempt has one result in less than 30 seconds. A late or repeated refusal does not end a later attempt.
-- For 30 seconds after an attempt without a clear answer, and for 10 seconds after a refusal, another refusal may be an old one. The engine then goes on and reports it only at the limit, 25 seconds from asking or 29 once the region has agreed. She stays where she was. A caller that asks every 30 seconds can therefore wait 25 seconds for a refusal.
+- For 30 seconds after an attempt without a clear answer, and for 10 seconds after a refusal, another refusal may be an old one. The engine then goes on and reports it only at the limit, 25 seconds from asking or 29 once the region has agreed. She stays where she was. A caller that asks every 30 seconds can therefore wait up to 29 seconds for a refusal.
 - Only the region she is leaving can refuse a move.
 - A message waiting in any of these cases gets one outcome and is never sent again by the move.
 - Packets and events from the region she left are ignored.
 - A second teleport during the first returns `Busy`. Sending returns `NotActive` from the moment the region agrees until the result.
 - A crash or logout during a move reports the teleport as `Closed`, then closes once. Halfway, both regions are asked to log her out. Both must confirm it.
 - An address that is not on loopback is refused in a local session. In a Second Life session it must be a public address on a simulator port, as for a login, with a service address on the grid.
-- A region's refusal keeps its plain words and numbers of up to three digits. `[hidden]` replaces everything else, because it could be an address, a code or an ID. A host name made only of letters still shows.
+- A region's refusal keeps its plain words and numbers of up to three digits. `[hidden]` replaces everything else, because it could be an address, a code or an ID. A host name made only of letters and hyphens still shows, as does a port of up to three digits.
 
 The `whole_session` test includes a teleport. Neither region's service path or port may appear in the log or `Debug` output, nor may the session ID or circuit code.
 
