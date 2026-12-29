@@ -407,6 +407,22 @@ fn a_refusal_after_a_retry_was_granted_keeps_the_session() {
 }
 
 #[test]
+fn a_refusal_from_before_the_region_agreed_does_not_hide_a_broken_move() {
+    let mut trip = Trip::active();
+    trip.ask();
+    trip.wait_for(2);
+    let (_, request) = trip.ask();
+    trip.old_says(refusal("full"));
+    let new = trip.granted().unwrap();
+    let opening = trip.viewer.poll_transmit().unwrap().1;
+    let ack = trip.new.receive(&opening).remove(0);
+    trip.viewer.receive(new, &ack, trip.now).unwrap();
+    let events = trip.wait_for(3);
+    assert!(events.contains(&failed(request, TeleportFailure::Closed)));
+    assert_eq!(events.last(), Some(&Event::Closed(CloseReason::TimedOut)));
+}
+
+#[test]
 fn a_new_region_that_never_answers_leaves_the_session_in_the_old_one() {
     let mut trip = Trip::active();
     let (waiting, request) = trip.ask();
