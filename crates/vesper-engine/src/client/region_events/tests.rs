@@ -227,7 +227,7 @@ fn a_close_and_a_dropped_client_stop_listening() {
 }
 
 #[test]
-fn a_refused_login_leaves_no_thread_and_the_next_one_listens() {
+fn after_a_refused_login_the_next_one_listens() {
     let (client, events) = listening();
     assert!(matches!(
         client.log_in("http://127.0.0.1:1/", credentials()),

@@ -22,10 +22,10 @@ The [queue tests](../../../../crates/vesper-engine/src/events/tests.rs) read a s
 
 The [client tests](../../../../crates/vesper-engine/src/client/region_events/tests.rs) use a scripted region.
 
-- A client that does not ask never contacts the queue. A refused login leaves no thread.
-- Logout, a close, a dropped client and a crash of the network thread each stop the listener. An event from an old region cannot reach the next session.
+- A client that does not ask never contacts the queue. After a refused login, the next one listens.
+- Logout, a failed region entry, a close, a dropped client and a crash of the network thread each stop the listener. An event from an old region cannot reach the next session.
 - A queue failure leaves chat working.
-- A panic on the listening thread gives every pending send one outcome, then one `Closed`. The test panics while holding the session state and while not holding it.
+- A panic on the listening thread gives every pending send one outcome, then one `Closed`. The test panics while holding the session state and while not holding it. The network thread also ends at once.
 
 The `whole_session` test is described in [unattended sign-in](unattended.md#unit-checks). With this feature it also looks for the queue address and event text in the log. Remove the `max_level` features of `log` and the assertions in `events.rs` and `unattended.rs` in a scratch copy. This test must then fail.
 
