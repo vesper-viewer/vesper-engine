@@ -118,7 +118,7 @@ fn go_straight_back(ada: &Resident, ben: &Resident) {
 fn take_offline(region: &str) {
     std::fs::write("/proc/1/fd/0", format!("remove-region {region}\n")).unwrap();
     let asked = Instant::now();
-    let gone = format!("Deregistering region {region} ");
+    let gone = format!("Shutting down the LLUDP server for {region}");
     while !std::fs::read_to_string("OpenSim.log")
         .unwrap()
         .contains(&gone)
