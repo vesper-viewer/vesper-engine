@@ -20,7 +20,7 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests.rs) act a
 - If the circuit code goes unacknowledged, the ordinary client reports `Unreachable` after exhausting its retry budget.
 - If a cancelled login succeeds, the first batch contains the circuit code, movement completion and logout request in that order. No second login can start before it ends.
 
-Then run the six [model checks](../../verify-session-rules/SKILL.md). Confirm these additional results.
+Then run the [model checks](../../verify-session-rules/SKILL.md). Confirm these additional results.
 
 - `single_send_settles_without_retransmission` checks the `send_once` API used by supervised chat and its rehearsal. Without an acknowledgement, the send becomes unconfirmed within four seconds. The client transmits the message only once.
 - `failed_chat_entry_keeps_the_grant_until_logout` checks that a missing circuit acknowledgement triggers logout. Late replies cannot open chat once logout starts.

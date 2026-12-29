@@ -18,6 +18,8 @@
 
 [Verify region events](events.md) covers the region's event queue, its failures, stopping, idle processor use and an hour on a local region.
 
+[Verify a teleport](teleport.md) covers going to a region by name, refusals, broken moves and the time until she can chat again.
+
 [Verify friends and offline messages](friends.md) covers roster identity, name resolution, presence ordering and stored IMs across sign-ins.
 
 [Rehearse terminal chat](chat-rehearsal.md) covers the opt-in Linux client, one test peer and explicit sends with local fixtures.

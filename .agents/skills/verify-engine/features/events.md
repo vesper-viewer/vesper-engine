@@ -1,6 +1,6 @@
 # Verify region events
 
-A region sends teleport results and conference chat through its event queue, a long HTTP request that the region answers when it has news. A program asks for it with the `region-events` feature and `Client::listen_for_region_events`. The engine reads the events and does not act on them yet.
+A region sends teleport results and conference chat through its event queue, a long HTTP request that the region answers when it has news. A program asks for it with the `region-events` feature and `Client::listen_for_region_events`. The engine acts on teleport events only while a program's [teleport](teleport.md) is under way. It ignores the others.
 
 Run these commands on Linux with Python 3, Docker and Docker Compose. Use disposable accounts and local servers only.
 

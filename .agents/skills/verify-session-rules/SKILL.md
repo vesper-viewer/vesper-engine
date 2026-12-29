@@ -1,28 +1,29 @@
 ---
 name: verify-session-rules
-description: Model-check resending, duplicate suppression, session ownership and logout after changing Session, Circuit or the packet header rules they depend on.
+description: Model-check resending, duplicate suppression, session ownership, teleports and logout after changing Session, Circuit or the packet header rules they depend on.
 ---
 
 # Verify the session rules
 
-Two promises are easy to break and hard to notice in ordinary tests.
+Three promises are easy to break and hard to notice in ordinary tests.
 
 - **Messages.** Each chat or instant message is delivered at most once, and each send ends as acknowledged or unconfirmed. A break shows a message twice, drops it, or tells the user it arrived when it did not.
 - **Ownership.** One [`Session`](../../../crates/vesper-proto/src/session.rs) holds at most one login or circuit. A break leaves the avatar online after a cancelled login, or lets two sessions run together.
+- **Teleports.** The session is in the region that has the avatar, or it closes. Each attempt ends once, in less than 30 seconds. A break leaves the program talking to a region the avatar left, or signs her out for a refusal.
 
 ## When to run it
 
-Run it after any change to `crates/vesper-proto/src/session.rs`, `crates/vesper-proto/src/circuit.rs`, `crates/vesper-proto/src/outcomes.rs`, or the sequence, flag and acknowledgement handling in `crates/vesper-proto/src/lib.rs`.
+Run it after any change to `crates/vesper-proto/src/session.rs`, `crates/vesper-proto/src/session/teleport.rs`, `crates/vesper-proto/src/circuit.rs`, `crates/vesper-proto/src/outcomes.rs`, or the sequence, flag and acknowledgement handling in `crates/vesper-proto/src/lib.rs`.
 
 ## Run it
 
 Use the repository root and the pinned Rust toolchain.
 
 ```sh
-cargo test --locked -p vesper-proto --lib session::tests::model -- --nocapture
+cargo test --locked -p vesper-proto --lib model -- --nocapture
 ```
 
-Expect six passing tests. Each prints how many states it explored. The searches use the available cores.
+Expect ten passing tests, six for one region and four for teleports. Each prints how many states it explored. The searches use the available cores.
 
 [Stateright](https://github.com/stateright/stateright) explores every order of steps. It calls the real `Session` and the real packet codec, so there is no second description of the rules to keep in step. The simulator is [scripted](../../../crates/vesper-proto/src/session/tests/simulator.rs) to follow OpenSimulator.
 
@@ -38,6 +39,17 @@ Datagrams can arrive in any order or never. "Deliveries" is how often each one c
 | `incoming_chat_survives_loss_repeats_and_reordering` | Two identical chats from the region and two resends | 2 | 1 s |
 | `logout_settles_sends_first` | One chat each way, a logout, and the region closing the circuit | 2 | 10 s |
 | `logins_never_overlap` | Two logins that succeed or fail. The first can be cancelled or logged out at any step | 1 | 5 s |
+
+The [teleport model](../../../crates/vesper-proto/src/session/tests/teleport_model.rs) adds a second scripted region. It tracks which region really has the avatar, separately from what the session believes. The old region can agree, refuse or stay silent. The new region can admit the avatar, close the circuit or never answer. Each datagram arrives at most once.
+
+| Test | Steps in any order | Waits |
+| --- | --- | --- |
+| `a_teleport_settles_chat_once` | One attempt from the map search on, with one chat each way | 2 |
+| `a_teleport_survives_losing_the_old_region` | One attempt from the request on, with one chat each way. The old region can close at any step. | 1 |
+| `a_teleport_and_a_logout_can_cross` | One attempt from the request on, one chat and a logout at any step | 1 |
+| `a_late_answer_does_not_disturb_the_next_teleport` | A second attempt after an unanswered one. The first can still be answered or refused. | 1 |
+
+"Waits" is how many separate deadlines can pass before the rest of the attempt is silent. The model does not cover an offline or unknown region, a kick, the engine's sockets or a third region. The [teleport checks](../verify-engine/features/teleport.md) cover those.
 
 The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
 
@@ -84,7 +96,13 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Accept `start_login` during an open session | One login or circuit at a time |
 | Forget a region handshake that arrives early | An admitted avatar becomes active |
 | Close when a region-entry packet runs out of resends | Lost acknowledgements never end an active session |
+| Stay in the old region when the deadline passes after a request to enter | The region it names is the one that has the avatar |
+| Treat every refusal as an answer to the current teleport | A refusal of an earlier attempt does not end this one |
+| Forget the old region's sends on arrival | Each send gets one outcome before the session closes |
+| Allow a teleport 35 seconds | Each attempt gets one result within 30 seconds |
+| Log out only the new region halfway | Logout is confirmed only by the region that has the avatar |
+| Keep the old circuit after arrival | Two circuits exist only during a move or logout |
 
 ## Keep it current
 
-The six searches cover circuit ownership, delivery and logout. They model UDP sends only. Run `cargo test --locked -p vesper-proto capability_requests_share` separately. A capability request takes a distinct ID during an active session without sending a datagram, generating an acknowledgement or delaying logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Record the tested revision with the results.
+The searches cover circuit ownership, delivery, teleports and logout. They model UDP sends only. Run `cargo test --locked -p vesper-proto capability_requests_share` separately. A capability request takes a distinct ID during an active session without sending a datagram, generating an acknowledgement or delaying logout. They do not generate presence notifications. Check per-avatar packet ordering and late name replies separately using [friends verification](../verify-engine/features/friends.md). After an intended change to the covered files, compare the properties and the table above with the new rules and rerun the check. Record the tested revision with the results.
