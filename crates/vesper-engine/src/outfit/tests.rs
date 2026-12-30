@@ -507,7 +507,11 @@ fn nothing_is_asked_for_after_the_time_is_up() {
 #[test]
 fn the_last_description_in_a_message_counts() {
     let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
-    scene.shows(vec![attached(SCARF, 0), attached(SCARF, HER_NUMBER)]);
+    let (off, on) = (attached(SCARF, 0), attached(SCARF, HER_NUMBER));
+    scene.shows(vec![on.clone(), off.clone()]);
+    scene.passes(SECOND * 60);
+    scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
+    scene.shows(vec![off, on]);
     scene.ends_with(&[(WORN, 0), (WORN, 0)]);
 }
 

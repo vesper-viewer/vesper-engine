@@ -36,7 +36,8 @@ use vesper_proto::{Alert, Message};
 pub(crate) const HAT: u128 = 1;
 pub(crate) const SCARF: u128 = 2;
 const TAIL: u128 = 3;
-const HER_NUMBER: u32 = 900;
+/// The sitting test reports her with this number too.
+const HER_NUMBER: u32 = 9;
 const ON: PieceState = PieceState::Worn { point: 7 };
 
 pub(crate) fn dressed(items: &[u128]) -> Message {
@@ -100,6 +101,10 @@ struct Room {
 impl Room {
     fn enter(worn: &[u128]) -> Self {
         let (client, events) = Client::new();
+        Self::arrive(client, events, worn)
+    }
+
+    fn arrive(client: Client, events: Receiver<Event>, worn: &[u128]) -> Self {
         let region = activate(log_in(&client), &events);
         let mut room = Self {
             client,
@@ -232,6 +237,38 @@ fn a_piece_that_a_region_only_mentioned_is_asked_about() {
     );
     room.says(puts_on(SCARF));
     assert_eq!(states(&looked(room.next(), request)), [ON, ON]);
+}
+
+#[test]
+fn a_removal_by_the_region_is_forgotten_on_the_next_arrival() {
+    let (mut room, repair) = Room::repairing();
+    room.says(Message::KillObject(vec![HER_NUMBER]));
+    room.says(dressed(&[HAT]));
+    looked(room.next(), repair);
+    room.still_chats();
+    let check = room.client.check_outfit().unwrap();
+    read_as(&room.client, check, &[HAT, SCARF]);
+    much_later(&room.client, 121);
+    let found = states(&looked(room.next(), check));
+    assert_eq!(found, [ON, PieceState::Unknown]);
+    room.client.log_out();
+    assert_eq!(room.hears(), Message::LogoutRequest { agent: AGENT });
+    logout_reply(&room.region);
+    let closed = [Event::Closed(CloseReason::LoggedOut)];
+    assert_eq!(until_closed(&room.events), closed);
+
+    let mut room = Room::arrive(room.client, room.events, &[HAT]);
+    let check = room.client.check_outfit().unwrap();
+    read_as(&room.client, check, &[HAT, SCARF]);
+    much_later(&room.client, 61);
+    let found = states(&looked(room.next(), check));
+    assert_eq!(found, [ON, PieceState::Missing]);
+    let repair = room.client.wear_missing().unwrap();
+    read_as(&room.client, repair, &[HAT, SCARF]);
+    much_later(&room.client, 61);
+    room.is_asked_for(SCARF);
+    room.says(puts_on(SCARF));
+    assert_eq!(states(&looked(room.next(), repair)), [ON, ON]);
 }
 
 fn is_interrupted(event: Event, request: SendId) {

@@ -18,8 +18,6 @@ pub(crate) fn debug_output(
 ) -> String {
     const GONE: u128 = ITEM + 1;
     let item = Uuid::from_u128(ITEM).to_string();
-    let number_while_sitting = 9;
-    reply(region, 51, Message::KillObject(vec![number_while_sitting]));
     reply(region, 52, dressed(&[HAT]));
     wait_until_dressed(client);
     lock(&client.state).inbox.inventory_root = Some(ROOT);

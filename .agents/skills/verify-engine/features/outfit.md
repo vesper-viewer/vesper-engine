@@ -63,6 +63,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | A link leads to an item that no longer exists | `Gone`. It is never asked for. |
 | Two links lead to one item | One piece |
 | The saved outfit has clothing, body parts, gestures, animations or folders | Left out |
+| The region removes her, then reports her again | A piece that is not shown is `Unknown` for the rest of this visit. The next arrival starts afresh, also in the same region. |
 | A large outfit with nothing on her but one piece | Ends within the time limit |
 | The program asks again before the result, or during a teleport | `Busy` |
 | A teleport, logout, closing region or crash | `interrupted: true` with the last known states, before any `Closed`. Chat, teleports and sitting go on as before. |
