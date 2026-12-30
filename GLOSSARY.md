@@ -13,3 +13,7 @@
 **Saved outfit**: the inventory folder that names what the avatar should be wearing. It mostly holds links to items kept elsewhere in the inventory.
 
 **Piece**: one attachment in the saved outfit.
+
+**Username**: the name that identifies an account and that its owner signs in with. No two accounts on the same grid share one.
+
+**Display name**: a name that an avatar shows to others. Anyone can choose one, and several avatars can have the same.

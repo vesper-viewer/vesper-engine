@@ -77,7 +77,8 @@ impl Resident {
                 Event::Teleported { request, result } if request == asked => place = Some(result),
                 Event::DisplayName { request, result } => {
                     assert_eq!(Some(request), waiting, "an answer that nobody waits for");
-                    assert!(matches!(result, Ok(DisplayName::NotSet { .. })));
+                    let name = result.unwrap().display_name;
+                    assert!(matches!(name, DisplayName::NotSet { .. }));
                     assert!(answered.insert(request));
                     waiting = if place.is_none() { ask() } else { None };
                 }

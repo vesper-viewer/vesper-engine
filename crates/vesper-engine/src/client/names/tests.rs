@@ -7,7 +7,7 @@ use super::super::{
     region_events::tests::{QUIET, Region},
     support::{WAIT, activate, credentials, reply},
 };
-use super::{DisplayName, NameError, look_up};
+use super::{AvatarName, DisplayName, NameError, look_up};
 use crate::{CloseReason, SendError, SendId, clock, inbox::Worker};
 use std::{
     collections::BTreeSet,
@@ -83,9 +83,13 @@ impl Region {
 
 pub(crate) fn row(avatar: Uuid, name: &str, rest: &str) -> String {
     format!(
-        "<map><key>username</key><string>ignored</string><key>id</key><uuid>{avatar}</uuid>\
+        "<map><key>id</key><uuid>{avatar}</uuid>\
          <key>display_name</key><string>{name}</string>{rest}</map>"
     )
+}
+
+pub(crate) fn username(text: &str) -> String {
+    format!("<key>username</key><string>{text}</string>")
 }
 
 pub(crate) fn page(rows: &str) -> Page {
@@ -95,9 +99,23 @@ pub(crate) fn page(rows: &str) -> Page {
 }
 
 pub(crate) fn chosen(request: SendId, name: &str) -> Event {
+    found(request, DisplayName::Chosen(name.into()), None)
+}
+
+fn not_set(name: &str) -> DisplayName {
+    DisplayName::NotSet {
+        account_name: name.into(),
+    }
+}
+
+fn found(request: SendId, display_name: DisplayName, username: Option<&str>) -> Event {
+    let name = AvatarName {
+        display_name,
+        username: username.map(Into::into),
+    };
     Event::DisplayName {
         request,
-        result: Ok(DisplayName::Chosen(name.into())),
+        result: Ok(name),
     }
 }
 
@@ -180,25 +198,31 @@ fn a_chosen_name_no_name_set_and_no_answer_differ() {
     let (held, ids) = visit.region.asked();
     assert_eq!(ids, [avatar(1)]);
     let [unset, unset_too, not_default, missing] = [2, 3, 4, 5].map(|number| visit.ask(number));
-    held.respond(page(&row(avatar(1), " Mélodie 海 ", "")))
-        .unwrap();
-    assert_eq!(visit.next(), chosen(first, "Mélodie 海"));
+    let answer = row(avatar(1), " Mélodie 海 ", &username(" ada.stone "));
+    held.respond(page(&answer)).unwrap();
+    let name = DisplayName::Chosen("Mélodie 海".into());
+    assert_eq!(visit.next(), found(first, name, Some("ada.stone")));
 
     let (request, ids) = visit.region.asked();
     assert_eq!(ids, [2, 3, 4, 5].map(avatar));
     let flag =
         |value: &str| format!("<key>is_display_name_default</key><boolean>{value}</boolean>");
     let rows = [
-        row(avatar(2), "Stone Linden", &flag("true")),
-        row(avatar(3), "Stone Linden", &flag("1")),
+        row(avatar(9), "Nobody asked", &username("nobody.asked")),
+        row(
+            avatar(2),
+            "Stone Linden",
+            &(flag("true") + &username("stone.linden")),
+        ),
+        row(avatar(3), "Pebble", &(username("pebble") + &flag("1"))),
         row(avatar(4), "Stone Linden", &flag("0")),
-        row(avatar(9), "Nobody asked", ""),
     ];
     request.respond(page(&rows.concat())).unwrap();
-    for request in [unset, unset_too] {
-        let account_name = "Stone Linden".into();
-        let result = Ok(DisplayName::NotSet { account_name });
-        assert_eq!(visit.next(), Event::DisplayName { request, result });
+    for (request, name, username) in [
+        (unset, "Stone Linden", "stone.linden"),
+        (unset_too, "Pebble", "pebble"),
+    ] {
+        assert_eq!(visit.next(), found(request, not_set(name), Some(username)));
     }
     assert_eq!(visit.next(), chosen(not_default, "Stone Linden"));
     assert_eq!(visit.next(), failed(missing, NameError::Unavailable));
@@ -207,6 +231,51 @@ fn a_chosen_name_no_name_set_and_no_answer_differ() {
     assert_eq!(visit.next(), failed(nobody, NameError::Unavailable));
     visit.region.quiet();
     visit.nothing_follows();
+}
+
+#[test]
+fn a_name_without_a_usable_username_says_so_and_never_invents_one() {
+    let visit = Visit::start();
+    let read = |rest: &str| row(avatar(1), "Stone Linden", rest);
+    let default = "<key>is_display_name_default</key><boolean>1</boolean>\
+                   <key>legacy_first_name</key><string>Stone</string>\
+                   <key>legacy_last_name</key><string>Linden</string>";
+    let [one, other] = ["stone.linden", "pebble"].map(username);
+    let answers = [
+        read(default),
+        read(&(default.to_owned() + &username(""))),
+        read(&(default.to_owned() + &username("  "))),
+        read(&(default.to_owned() + &username("stone&#10;linden"))),
+        read(&(default.to_owned() + &username(&avatar(1).to_string()))),
+        read(&(default.to_owned() + "<key>username</key><integer>7</integer>")),
+        read(&(default.to_owned() + &one + &other)),
+        read(&(default.to_owned() + &one)) + &read(&(default.to_owned() + &other)),
+        read(&(default.to_owned() + &one)) + &read(default),
+        read(&(default.to_owned() + &username(&"a".repeat(256)) + FAR)),
+    ];
+    for (round, answer) in answers.into_iter().enumerate() {
+        let request = visit.ask(1);
+        if round == 0 {
+            visit.region.open_names();
+        }
+        visit.region.asked().0.respond(page(&answer)).unwrap();
+        assert_eq!(visit.next(), found(request, not_set("Stone Linden"), None));
+    }
+    let request = visit.ask(1);
+    assert_eq!(visit.next(), found(request, not_set("Stone Linden"), None));
+    visit.region.quiet();
+}
+
+#[test]
+fn a_comment_inside_a_name_never_shortens_it() {
+    let visit = Visit::start();
+    let request = visit.ask(1);
+    visit.region.open_names();
+    let split = username("ada<!-- note -->.stone");
+    let answer = page(&row(avatar(1), "Ada<!-- note --> S", &split));
+    visit.region.asked().0.respond(answer).unwrap();
+    let name = DisplayName::Chosen("Ada S".into());
+    assert_eq!(visit.next(), found(request, name, Some("ada.stone")));
 }
 
 #[test]
@@ -277,7 +346,7 @@ fn waiting_names_share_lookups_and_no_name_is_asked_for_twice() {
                 panic!("only names are due");
             };
             assert!(waiting.remove(&request));
-            assert_eq!(result, Ok(DisplayName::Chosen("Ben".into())));
+            assert_eq!(result.unwrap().display_name.text(), "Ben");
         }
     }
     asked.sort_unstable();
@@ -292,17 +361,16 @@ fn a_name_is_remembered_only_while_the_service_allows_it() {
     let no_store = Header::from_bytes("Cache-Control", "no-store").unwrap();
     let an_hour = Header::from_bytes("Cache-Control", "max-age=3600").unwrap();
     let past = "<key>display_name_expires</key><date>2010-04-16T21:32:26Z</date>";
+    let read = |rest: &str| page(&row(avatar(1), "Ada", &(username("ada.stone") + rest)));
+    let named = |request| {
+        let name = DisplayName::Chosen("Ada".into());
+        found(request, name, Some("ada.stone"))
+    };
     let answers = [
-        (page(&row(avatar(1), "Ada", "")), false),
-        (
-            page(&row(avatar(1), "Ada", past)).with_header(an_hour.clone()),
-            false,
-        ),
-        (
-            page(&row(avatar(1), "Ada", FAR)).with_header(no_store),
-            false,
-        ),
-        (page(&row(avatar(1), "Ada", "")).with_header(an_hour), true),
+        (read(""), false),
+        (read(past).with_header(an_hour.clone()), false),
+        (read(FAR).with_header(no_store), false),
+        (read("").with_header(an_hour), true),
     ];
     for (round, (answer, remembered)) in answers.into_iter().enumerate() {
         let request = visit.ask(1);
@@ -310,10 +378,10 @@ fn a_name_is_remembered_only_while_the_service_allows_it() {
             visit.region.open_names();
         }
         visit.region.asked().0.respond(answer).unwrap();
-        assert_eq!(visit.next(), chosen(request, "Ada"));
+        assert_eq!(visit.next(), named(request));
         if remembered {
             let request = visit.ask(1);
-            assert_eq!(visit.next(), chosen(request, "Ada"));
+            assert_eq!(visit.next(), named(request));
             visit.region.quiet();
         }
     }
@@ -469,6 +537,19 @@ fn debug_output_and_errors_hide_the_name() {
     ] {
         assert!(!format!("{name:?}").contains("Private"));
         assert_eq!(name.text(), "Private Name");
+        let shown = |username: Option<&str>| {
+            let display_name = name.clone();
+            let username = username.map(Into::into);
+            format!(
+                "{:?}",
+                AvatarName {
+                    display_name,
+                    username
+                }
+            )
+        };
+        assert!(!shown(Some("private.login")).contains("rivate"));
+        assert_ne!(shown(Some("private.login")), shown(None));
     }
     let friend = crate::Friend {
         id: avatar(0xabcdef),

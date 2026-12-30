@@ -61,7 +61,7 @@ mod teleport;
 #[cfg(feature = "conferences")]
 pub use conferences::ConferenceError;
 #[cfg(feature = "display-names")]
-pub use names::{DisplayName, NameError};
+pub use names::{AvatarName, DisplayName, NameError};
 #[cfg(feature = "outfit")]
 pub use outfit::OutfitError;
 pub use picture::PictureError;
@@ -312,7 +312,7 @@ pub enum Event {
     #[cfg(feature = "display-names")]
     DisplayName {
         request: SendId,
-        result: Result<DisplayName, NameError>,
+        result: Result<AvatarName, NameError>,
     },
     /// News about a conference, a private chat with several people. It needs
     /// [`Client::listen_for_region_events`]. A teleport keeps the avatar in its conferences.
