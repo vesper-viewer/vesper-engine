@@ -95,6 +95,8 @@ cargo run --locked -p vesper-engine --example outfit \
 
 The numbers follow the inventory's order. They stay the same between runs while the saved outfit does, as long as the inventory keeps its order. Add `--wear` to ask for what is missing after the first report. `second-life` in place of the address signs in to the live service. That needs the account owner's approval each time.
 
+Before you use `--wear`, compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful and do not use `--wear` on that result. If `listed` is `None`, the report had no such cross-check.
+
 | Report | Meaning |
 | --- | --- |
 | A piece is `Worn` | The region has it on her. If nobody sees it, the piece itself or how it is drawn is the cause, and asking for it cannot help. |
@@ -113,16 +115,19 @@ The numbers follow the inventory's order. They stay the same between runs while 
 - An alert has no field for its subject. The engine takes one as a refusal if it arrives while a piece is asked for and contains a word such as "attach" or "wear".
 - The iPhone sign-in does not ask for the inventory's root folder. After it, `pieces` is always `None`.
 
-Two kinds of report are not used as evidence. No region is known to send either one alone. OpenSimulator describes an object in full before it sends the short form.
+Two kinds of report are not used as evidence. OpenSimulator describes an object in full first. There is no public evidence either way for Second Life.
 
 - A short movement update (`ImprovedTerseObjectUpdate`) about an object that was never described. It says neither whose the object is nor what it came from.
 - An object without an attachment point and without an item, described as attached to her number before she is described.
+
+If a region sent only such a report for something on her, the piece could read `Missing`, and a repair could ask for it although she wears it.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
 - Whether the region describes the avatar's own attachments to a client that never sends its camera position. Without that, every piece not shown is `Unknown`.
 - Whether 60 and 20 seconds are long enough for a slow region.
 - Whether the region reports `AttachItemID` for every attachment.
+- Whether the region ever sends only one of the two reports above for something that she wears.
 - Whether the region restores the whole outfit by itself, or leaves part of that to the viewer. Viewers can ask for missing pieces themselves.
 - Whether the region attaches a piece again that it believes she already wears.
 - How it words a refusal, and whether it uses `AlertMessage`. The engine does not read `AgentAlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions wearing or attaching ends the current attempt as `Refused`.
