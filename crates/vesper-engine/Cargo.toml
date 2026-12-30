@@ -19,6 +19,7 @@ chat-rehearsal = []
 conferences = ["region-events"]
 display-names = ["dep:log"]
 nearby-avatars = []
+outfit = ["dep:log"]
 region-events = ["dep:base64", "dep:log"]
 sitting = []
 supervised-login = []
@@ -27,6 +28,10 @@ unattended-login = ["rustix/net", "dep:log"]
 [[example]]
 name = "conference"
 required-features = ["conferences", "unattended-login"]
+
+[[example]]
+name = "outfit"
+required-features = ["outfit", "region-events", "unattended-login"]
 
 [[example]]
 name = "unattended"

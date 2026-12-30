@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod names;
+#[cfg(feature = "outfit")]
+pub(crate) mod outfit;
 mod picture;
 
 pub(crate) use names::{Directory, Names, Row, Worker};
@@ -40,6 +42,8 @@ pub(crate) struct Inbox {
     pub request: Option<SendId>,
     pub display_only: bool,
     pub names: Names,
+    #[cfg(feature = "outfit")]
+    pub inventory_root: Option<Uuid>,
 }
 
 struct Entry {
@@ -121,6 +125,8 @@ impl Inbox {
             request: None,
             display_only: false,
             names: Names::default(),
+            #[cfg(feature = "outfit")]
+            inventory_root: None,
         }
     }
 
@@ -317,6 +323,54 @@ pub(crate) struct Reply {
     pub keep_for: Option<Duration>,
 }
 
+/// What a region shows can depend on the services asked for. OpenSimulator hides attachments with
+/// animated mesh from a client that never named `ObjectAnimation`.
+const SHOWS_ATTACHMENTS: &[&str] = if cfg!(feature = "outfit") {
+    &["ObjectAnimation"]
+} else {
+    &[]
+};
+
+pub(crate) fn seed_request(services: &[&str]) -> String {
+    let names = services.iter().chain(SHOWS_ATTACHMENTS);
+    let names: String = names
+        .map(|name| format!("<string>{name}</string>"))
+        .collect();
+    format!("<llsd><array>{names}</array></llsd>")
+}
+
+/// Asks a service that takes and gives LLSD.
+#[cfg(any(feature = "outfit", feature = "region-events"))]
+pub(crate) fn post(
+    agent: &ureq::Agent,
+    url: &str,
+    request: &str,
+    limit: Duration,
+    longest_answer: u64,
+) -> Result<String, ureq::Error> {
+    /// Stopping interrupts a request, except while it looks up a name or connects.
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+    let mut response = agent
+        .post(url)
+        .config()
+        .timeout_global(Some(limit))
+        .timeout_resolve(Some(CONNECT_TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .build()
+        .content_type("application/llsd+xml")
+        .header("accept", "application/llsd+xml")
+        .send(request)?;
+    if response.status() != 200 {
+        return Err(ureq::Error::StatusCode(response.status().as_u16()));
+    }
+    let answer = response
+        .body_mut()
+        .with_config()
+        .limit(longest_answer)
+        .read_to_vec()?;
+    Ok(String::from_utf8_lossy(&answer).into_owned())
+}
+
 pub(crate) fn fetch(query: Query<'_>, limit: Duration) -> Option<Reply> {
     let url = match query {
         Query::Seed(url) | Query::Names(url, _) => url,
@@ -330,7 +384,7 @@ pub(crate) fn fetch(query: Query<'_>, limit: Duration) -> Option<Reply> {
             .build()
             .content_type("application/llsd+xml")
             .header("accept", "application/llsd+xml")
-            .send("<llsd><array><string>GetDisplayNames</string></array></llsd>")
+            .send(seed_request(&["GetDisplayNames"]))
             .ok()?,
         Query::Names(_, ids) => {
             let mut request = agent.get(url).header("accept", "application/llsd+xml");

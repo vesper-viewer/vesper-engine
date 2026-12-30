@@ -8,7 +8,12 @@ use vesper_proto::{AgentData, CloseReason, SessionPass};
 pub const VIEWER_CHANNEL: &str = "Vesper Offline Test";
 pub const VIEWER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".1");
 
-pub(crate) const BUDDY_LIST: &str = "<member><name>options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>";
+/// Asks the server for the friends, and for the outfit feature also where the inventory starts.
+pub(crate) const OPTIONS: &str = if cfg!(feature = "outfit") {
+    "<member><name>options</name><value><array><data><value><string>buddy-list</string></value><value><string>inventory-root</string></value></data></array></value></member>"
+} else {
+    "<member><name>options</name><value><array><data><value><string>buddy-list</string></value></data></array></value></member>"
+};
 
 /// Used for one login attempt, including its challenge. Never passed to the session.
 pub struct Credentials {
@@ -76,7 +81,7 @@ pub(crate) fn request(
     let (scheme, endpoint) = local_endpoint(url)?;
     let agent = agent(scheme)?;
     let mut grant = authenticate(scheme, prompt, |token| {
-        let body = request_body(credentials, token, "", VIEWER_CHANNEL, BUDDY_LIST);
+        let body = request_body(credentials, token, "", VIEWER_CHANNEL, OPTIONS);
         post(&agent, &endpoint, body)
     })?;
     if !grant.simulator.ip().is_loopback() {
@@ -465,13 +470,16 @@ pub(crate) fn read_response(body: &str, request_trust: bool) -> Result<Grant, Fa
     } else {
         None
     };
+    let inbox = crate::inbox::Inbox::new(
+        Uuid::from_bytes(agent_id),
+        members.get("buddy-list").copied(),
+        text("seed_capability").ok(),
+    );
+    #[cfg(feature = "outfit")]
+    let inbox = inbox.with_inventory(members.get("inventory-root").copied());
     Ok(Grant {
         new_trust,
-        inbox: crate::inbox::Inbox::new(
-            Uuid::from_bytes(agent_id),
-            members.get("buddy-list").copied(),
-            text("seed_capability").ok(),
-        ),
+        inbox,
         pass: SessionPass {
             agent: AgentData {
                 agent_id,

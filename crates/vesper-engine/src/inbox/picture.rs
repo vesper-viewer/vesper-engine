@@ -6,7 +6,7 @@ use std::time::Duration;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ASSET_ORIGIN: &str = "https://asset-cdn.glb.agni.lindenlab.com";
-const REQUEST: &str = "<llsd><array><string>AgentProfile</string><string>GetTexture</string><string>ViewerAsset</string></array></llsd>";
+const SERVICES: [&str; 3] = ["AgentProfile", "GetTexture", "ViewerAsset"];
 
 pub(crate) struct Source {
     origin: String,
@@ -97,7 +97,7 @@ impl Source {
             .build()
             .content_type("application/llsd+xml")
             .header("accept", "application/llsd+xml")
-            .send(REQUEST)
+            .send(super::seed_request(&SERVICES))
             .ok()?;
         if response.status() != 200 {
             return None;

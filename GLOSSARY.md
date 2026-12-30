@@ -7,3 +7,9 @@
 **Group chat**: the chat of a Second Life group that the avatar belongs to. The engine does not take part in one.
 
 **Visit**: one stay of the avatar in one region, from arriving to leaving. Coming back is another visit, and so is the next login.
+
+**Attachment**: an object that the avatar wears, such as a hat or a bag. Body shape, skin and clothing layers are not attachments.
+
+**Saved outfit**: the inventory folder that names what the avatar should be wearing. It mostly holds links to items kept elsewhere in the inventory.
+
+**Piece**: one attachment in the saved outfit.

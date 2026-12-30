@@ -150,6 +150,7 @@ impl World {
                 Event::Message { .. }
                 | Event::Presence { .. }
                 | Event::Locations { .. }
+                | Event::Objects { .. }
                 | Event::Teleported { .. }
                 | Event::Sat { .. }
                 | Event::Stood => {}

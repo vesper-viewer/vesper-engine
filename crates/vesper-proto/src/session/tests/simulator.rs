@@ -55,8 +55,11 @@ pub fn standing() -> Message {
 
 pub fn attached_to(parent: u32) -> Message {
     let report = |id, parent| SceneObject {
+        number: 9,
         id: ObjectId(id),
         parent,
+        state: 0,
+        item: None,
     };
     Message::ObjectUpdate(vec![
         report(agent(1).agent_id, parent),

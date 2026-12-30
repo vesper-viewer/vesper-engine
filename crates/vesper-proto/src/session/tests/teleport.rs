@@ -61,8 +61,9 @@ impl Trip {
     pub fn events(&mut self) -> Vec<Event> {
         std::iter::from_fn(|| self.viewer.poll_event())
             .filter(|event| {
-                !matches!(event, Event::Message { message, .. }
-                    if !matches!(message, Message::ChatFromSimulator { .. }))
+                !matches!(event, Event::Objects { .. })
+                    && !matches!(event, Event::Message { message, .. }
+                        if !matches!(message, Message::ChatFromSimulator { .. }))
             })
             .collect()
     }

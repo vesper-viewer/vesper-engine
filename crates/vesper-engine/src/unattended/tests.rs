@@ -323,6 +323,10 @@ fn assert_no_secret(text: &str) {
     for secret in [NAMES_PATH, PRIVATE_NAME, PRIVATE_AVATAR] {
         assert!(!text.contains(secret), "found {secret}");
     }
+    #[cfg(all(feature = "outfit", feature = "region-events"))]
+    for secret in crate::client::outfit_tests::SECRETS {
+        assert!(!text.contains(secret), "found {secret}");
+    }
 }
 
 #[cfg(all(feature = "display-names", feature = "region-events"))]
@@ -472,6 +476,10 @@ fn a_whole_session_keeps_secrets_out_of_logs_errors_and_debug_output() {
     #[cfg(feature = "sitting")]
     {
         shown += &crate::client::sit_tests::debug_output(&client, &events, &region);
+    }
+    #[cfg(all(feature = "outfit", feature = "region-events"))]
+    {
+        shown += &crate::client::outfit_tests::debug_output(&client, &events, &region, &new_queue);
     }
     let id = client.send(Conversation::Nearby, "hello").unwrap();
     let sent = receive_reliable(&region);

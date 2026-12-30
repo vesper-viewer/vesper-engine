@@ -46,3 +46,5 @@ jobs:
         run: scripts/test-chat --answers
       - name: Sit on an object and teleport from the seat on OpenSimulator
         run: scripts/test-chat --sit
+      - name: Find a missing attachment and put it back on OpenSimulator
+        run: scripts/test-chat --outfit

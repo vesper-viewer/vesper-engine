@@ -5,14 +5,16 @@ mod teleport;
 mod tests;
 
 use crate::{
-    AgentData, CoarseLocations, Error, MapBlock, Message, Packet, Uuid,
+    AgentData, Alert, AnnouncedObject, CoarseLocations, Error, MapBlock, Message, Packet,
+    SceneObject, Uuid,
     circuit::{Circuit, Purpose, Receipt},
+    message::{KILL_OBJECT, OBJECT_UPDATE, OBJECT_UPDATE_CACHED, OBJECT_UPDATE_COMPRESSED},
 };
 use posture::Posture;
 pub use posture::{Seated, SitFailure};
 use std::{collections::VecDeque, time::Duration};
-use teleport::Journey;
 pub use teleport::TeleportFailure;
+use teleport::{Journey, without_addresses};
 
 /// OpenSimulator drops a silent client after this time (`AckTimeout`). LibreMetaverse allows as
 /// long for a region's handshake (`LoginTimeout`).
@@ -65,6 +67,13 @@ pub enum Event {
         position: i64,
         locations: CoarseLocations,
     },
+    /// The region of this circuit said something about its objects. The position orders these
+    /// reports as it does for [`Presence`](Self::Presence). None arrives once logout has begun.
+    Objects {
+        circuit: CircuitId,
+        position: i64,
+        report: ObjectReport,
+    },
     /// The simulator received this send. It says nothing about the recipient.
     Acknowledged(SendId),
     /// No acknowledgement arrived for this send. The message may have.
@@ -86,6 +95,17 @@ pub enum Event {
     Stood,
     /// The session ended. Every send, teleport and request to sit has had its outcome by now.
     Closed(CloseReason),
+}
+
+/// Objects are named by the region's own numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ObjectReport {
+    Described(Vec<SceneObject>),
+    /// The region did not describe these, or not readably.
+    Announced(Vec<AnnouncedObject>),
+    Removed(Vec<u32>),
+    /// The region reported objects, but not even their numbers could be read.
+    Unreadable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,6 +445,14 @@ impl Session {
     pub fn residence(&self) -> Option<CircuitId> {
         let current = self.current()?;
         (current.stage == Stage::Active).then_some(current.id)
+    }
+
+    /// What an alert says, if it has one of these words. The words are in lowercase. Regions refuse
+    /// with an alert, which does not say what it is about. `[hidden]` replaces anything that could
+    /// be an address, a code or an ID.
+    pub fn alert_about(&self, alert: &Alert, words: &[&str]) -> Option<String> {
+        let current = self.current().filter(|_| alert.has_word(words))?;
+        Some(without_addresses(&alert.message, current.circuit_code))
     }
 
     fn current(&self) -> Option<&Connection> {
@@ -850,6 +878,31 @@ impl Connection {
         );
     }
 
+    fn hear_of_objects(&mut self, message: Message, position: i64, events: &mut VecDeque<Event>) {
+        let mut tell = |report| {
+            events.push_back(Event::Objects {
+                circuit: self.id,
+                position,
+                report,
+            });
+        };
+        match message {
+            Message::ObjectUpdate(objects) => {
+                tell(ObjectReport::Described(objects.clone()));
+                self.objects_reported(&objects, position, events);
+            }
+            Message::ObjectUpdateCompressed { objects, unread } => {
+                tell(ObjectReport::Described(objects));
+                if !unread.is_empty() {
+                    tell(ObjectReport::Announced(unread));
+                }
+            }
+            Message::ObjectUpdateCached(objects) => tell(ObjectReport::Announced(objects)),
+            Message::KillObject(numbers) => tell(ObjectReport::Removed(numbers)),
+            _ => tell(ObjectReport::Unreadable),
+        }
+    }
+
     fn timeout(&self) -> Duration {
         let silence = self.circuit.last_heard() + CIRCUIT_TIMEOUT;
         match self.stage {
@@ -956,9 +1009,16 @@ impl Connection {
                 self.seat_offered(object, position, events, now);
                 return None;
             }
-            Message::ObjectUpdate(objects) => {
+            Message::ObjectUpdate(_)
+            | Message::ObjectUpdateCompressed { .. }
+            | Message::ObjectUpdateCached(_)
+            | Message::KillObject(_)
+            | Message::Unknown {
+                id: OBJECT_UPDATE | OBJECT_UPDATE_COMPRESSED | OBJECT_UPDATE_CACHED | KILL_OBJECT,
+                ..
+            } => {
                 if !leaving {
-                    self.objects_reported(&objects, position, events);
+                    self.hear_of_objects(message, position, events);
                 }
                 return None;
             }

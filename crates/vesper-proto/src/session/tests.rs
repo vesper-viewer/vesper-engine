@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod model;
+mod objects;
 mod posture;
 mod posture_model;
 mod received;

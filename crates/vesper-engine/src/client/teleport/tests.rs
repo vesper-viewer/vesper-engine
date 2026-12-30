@@ -8,6 +8,8 @@ mod names;
 mod nearby;
 #[cfg(feature = "display-names")]
 pub(crate) mod opensim;
+#[cfg(feature = "outfit")]
+mod outfit;
 #[cfg(feature = "sitting")]
 mod sitting;
 mod visits;

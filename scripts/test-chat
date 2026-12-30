@@ -220,6 +220,33 @@ def sit(region, probe, password, ids):
         check_removal(region, name, id, start)
 
 
+def outfit(region, probe, program, password, ids):
+    after = sys.argv[sys.argv.index("--outfit") + 1 :]
+    pieces = after[0] if after else "8"
+    seed = "tools/opensim/outfit.py"
+    subprocess.run(["docker", "cp", seed, region + ":/tmp/outfit.py"], check=True)
+    subprocess.run(
+        ["docker", "exec", region, "python3", "/tmp/outfit.py", ids["Ada"], pieces],
+        check=True,
+    )
+    tests = "client::outfit::tests::opensim::"
+    env = ["-e", "VESPER_PIECES=" + pieces]
+    for name, residents in [("dress_in_region", ["Ada"]), ("outfit_in_region", ids)]:
+        start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
+        run_probe(region, probe, tests + name, password, env, timeout=300)
+        for resident in residents:
+            check_removal(region, resident, ids[resident], start)
+    result = run_unattended(region, program, password, "Ada", "--wear", timeout=200)
+    assert result.returncode == 0
+    _, first, second = result.stdout.split("Saved attachments: ")
+    saved, worn = int(pieces) + 1, int(pieces)
+    assert first.startswith(f"{saved}. Worn: {worn - 1}. Missing: 1. Gone: 1.")
+    assert second.startswith(f"{saved}. Worn: {worn}. Missing: 0. Gone: 1.")
+    assert re.search("^3: Missing, asked 0$", first, re.MULTILINE)
+    assert re.search("^3: Worn .*, asked 1$", second, re.MULTILINE)
+    assert "Box" not in result.stdout and "c4a2" not in result.stdout
+
+
 def nearby(region, probe, password, ids):
     start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
     name = "client::nearby::tests::opensim::come_and_go_in_region"
@@ -250,23 +277,26 @@ def run_probe(region, probe, name, password, env=(), timeout=80):
     )
 
 
-def unattended(region, program, password, client):
+def run_unattended(region, program, password, name, *options, timeout=40):
     subprocess.run(["docker", "cp", program, region + ":/tmp/unattended"], check=True)
+    digest = hashlib.md5(password.encode()).hexdigest()
+    store = ["docker", "exec", "-i", region, "sh", "-c", "cat > /tmp/hash"]
+    subprocess.run(store, input=f"$1${digest}\n", text=True, check=True)
+    result = subprocess.run(
+        ["docker", "exec", region, "/tmp/unattended"]
+        + [LOGIN, name, "Resident", "/tmp/hash", *options],
+        text=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        timeout=timeout,
+    )
+    print(result.stdout, end="", flush=True)
+    return result
 
+
+def unattended(region, program, password, client):
     def attempt(password):
-        digest = hashlib.md5(password.encode()).hexdigest()
-        store = ["docker", "exec", "-i", region, "sh", "-c", "cat > /tmp/hash"]
-        subprocess.run(store, input=f"$1${digest}\n", text=True, check=True)
-        result = subprocess.run(
-            ["docker", "exec", region, "/tmp/unattended"]
-            + [LOGIN, client.name, "Resident", "/tmp/hash"],
-            text=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            timeout=40,
-        )
-        print(result.stdout, end="", flush=True)
-        return result
+        return run_unattended(region, program, password, client.name)
 
     start = len(output("docker", "exec", region, "cat", "OpenSim.log"))
     result = attempt(password)
@@ -308,6 +338,8 @@ def test(region, binary, probe, unit_probe, nearby_probe, sit_probe, program):
     if "--answers" in sys.argv:
         name = "answers_stay_in_their_region"
         return travel(region, unit_probe, name, password, pair)
+    if "--outfit" in sys.argv:
+        return outfit(region, unit_probe, program, password, pair)
     if "--sit" in sys.argv:
         return sit(region, sit_probe, password, pair)
     if "--nearby" in sys.argv:
@@ -386,6 +418,7 @@ def executable(*args):
 def main():
     overlays = {
         "--friends": "friends",
+        "--outfit": "friends",
         "--names": "names",
         "--teleport": "travel",
         "--answers": "travel",
@@ -397,6 +430,10 @@ def main():
     binary = executable("build", "--bin", "vesper")
     probe = executable("test", "--no-run", "-p", "vesper-engine", "--test", "client")
     features = "unattended-login,region-events,display-names"
+    example = "unattended"
+    if "--outfit" in sys.argv:
+        features += ",outfit"
+        example = "outfit"
     engine = ["-p", "vesper-engine", "--features", features]
     unit_probe = executable("test", "--no-run", *engine, "--lib")
     nearby = ["-p", "vesper-engine", "--features", "region-events,nearby-avatars"]
@@ -404,7 +441,7 @@ def main():
     features = "region-events,display-names,nearby-avatars,sitting"
     sitting = ["-p", "vesper-engine", "--features", features]
     sit_probe = executable("test", "--no-run", *sitting, "--lib")
-    program = executable("build", *engine, "--example", "unattended")
+    program = executable("build", *engine, "--example", example)
     try:
         subprocess.run(
             COMPOSE + ["up", "--build", "-d", "--wait", "--wait-timeout", "120"],

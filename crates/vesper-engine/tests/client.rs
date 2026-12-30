@@ -675,7 +675,11 @@ fn lookup(server: &Server) -> tiny_http::Request {
     seed.as_reader().read_to_string(&mut request).unwrap();
     assert_eq!(
         request,
-        "<llsd><array><string>GetDisplayNames</string></array></llsd>"
+        if cfg!(feature = "outfit") {
+            "<llsd><array><string>GetDisplayNames</string><string>ObjectAnimation</string></array></llsd>"
+        } else {
+            "<llsd><array><string>GetDisplayNames</string></array></llsd>"
+        }
     );
     seed.respond(Response::from_string(format!(
         "<llsd><map><key>GetDisplayNames</key><string>http://{}/names</string></map></llsd>",

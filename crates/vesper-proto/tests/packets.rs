@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::time::Duration;
 use vesper_proto::{
-    AgentData, Alert, AvatarProperties, CoarseLocations, Estate, InstantMessage, MapBlock, Message,
-    ObjectId, Packet, RegionHandshake, SceneObject, Session, SessionPass,
+    AgentData, Alert, AnnouncedObject, AvatarProperties, CoarseLocations, Error, Estate,
+    InstantMessage, ItemId, MapBlock, Message, ObjectId, Packet, RegionHandshake, SceneObject,
+    Session, SessionPass, WearItem,
 };
 
 const AGENT: AgentData = AgentData {
@@ -46,6 +47,7 @@ fn sample(hex: &str, message: Message) -> Vec<u8> {
             // The last two bytes are one run of zeros.
             Message::AvatarSitResponse(_) => end >= 7 && end != wire.len() - 1,
             Message::AlertMessage(_) => end >= 10,
+            Message::ObjectUpdateCached(_) | Message::KillObject(_) => end >= 7,
             _ => false,
         };
         assert_eq!(
@@ -236,12 +238,18 @@ const SEATED_AVATAR_AND_SEAT: &str = concat!(
 #[test]
 fn what_an_avatar_is_attached_to() {
     let avatar = SceneObject {
+        number: 9,
         id: ObjectId(AGENT.agent_id),
         parent: 0x1234,
+        state: 0,
+        item: None,
     };
     let seat = SceneObject {
+        number: 10,
         id: ObjectId([0xb0; 16]),
         parent: 0,
+        state: 0,
+        item: None,
     };
     let message = read(SEATED_AVATAR_AND_SEAT);
     assert_eq!(message, Message::ObjectUpdate(vec![avatar, seat]));
@@ -258,21 +266,192 @@ fn what_an_avatar_is_attached_to() {
                     payload: Vec::new()
                 }
             ),
-            Err(error) => assert_eq!(error, vesper_proto::Error::InvalidZeroRun),
+            Err(error) => assert_eq!(error, Error::InvalidZeroRun),
         }
+    }
+}
+
+fn announced(number: u32, yours: bool) -> AnnouncedObject {
+    AnnouncedObject { number, yours }
+}
+
+fn badge() -> SceneObject {
+    SceneObject {
+        number: 0x0102,
+        id: ObjectId([0xb0; 16]),
+        parent: 9,
+        state: 0x62,
+        item: Some(ItemId([0xa5; 16])),
+    }
+}
+
+const BADGE_ITEM: &[u8] = b"AttachItemID STRING RW SV a5a5a5a5-a5a5-a5a5-a5a5-a5a5a5a5a5a5\0";
+
+/// Every optional part that OpenSimulator can put before the name values.
+fn compressed_badge(name_values: &[u8]) -> Vec<u8> {
+    let mut data = [0xb0; 16].to_vec();
+    data.extend([0x02, 0x01, 0, 0, 9, 0x62]);
+    data.extend([7; 42]);
+    data.extend(0x3be_u32.to_le_bytes());
+    data.extend([7; 16 + 12]);
+    data.extend([9, 0, 0, 0]);
+    data.push(7);
+    data.extend(b"Text\0");
+    data.extend([7; 4]);
+    data.extend(b"https://example.invalid\0");
+    data.extend([7; 86]);
+    data.extend([2, 0x30, 0, 3, 0, 0, 0, 7, 7, 7, 0x20, 0, 0, 0, 0, 0]);
+    data.extend([7; 25]);
+    data.extend(name_values);
+    data.extend([7; 60]);
+    data
+}
+
+fn compressed_update(blocks: &[&[u8]]) -> Vec<u8> {
+    let mut wire = bytes("4001020304000d");
+    wire.extend([7; 10]);
+    wire.push(blocks.len().try_into().unwrap());
+    for data in blocks {
+        wire.extend([0x20, 7, 7, 7]);
+        wire.extend(u16::try_from(data.len()).unwrap().to_le_bytes());
+        wire.extend(*data);
+    }
+    wire
+}
+
+#[test]
+fn what_an_avatar_wears() {
+    let named = compressed_badge(&[b"Title STRING RW SV Boss\n", BADGE_ITEM].concat());
+    let nameless = compressed_badge(b"AttachItemID STRING RW SV nothing\0");
+    let wire = compressed_update(&[&named, &named[..60], &nameless]);
+    let without_item = SceneObject {
+        item: None,
+        ..badge()
+    };
+    let message = Packet::decode(&wire).unwrap().message;
+    assert_eq!(
+        message,
+        Message::ObjectUpdateCompressed {
+            objects: vec![badge(), without_item.clone()],
+            unread: vec![announced(0x0102, true)],
+        }
+    );
+    for message in [message, Message::ObjectUpdate(vec![badge(), without_item])] {
+        let sent = Packet::new(1, message.clone()).encode().unwrap();
+        assert_eq!(Packet::decode(&sent).unwrap().message, message);
+    }
+    let unreadable = compressed_update(&[&named[..18]]);
+    assert_eq!(
+        Packet::decode(&unreadable).unwrap().message,
+        Message::Unknown {
+            id: 13,
+            payload: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn objects_by_number() {
+    sample(
+        concat!(
+            "4001020304000e0000000000000000000002",
+            "020100000000000020000000",
+            "030000000000000000000000"
+        ),
+        Message::ObjectUpdateCached(vec![announced(0x0102, true), announced(3, false)]),
+    );
+    sample(
+        "40010203040010020201000003000000",
+        Message::KillObject(vec![0x0102, 3]),
+    );
+    sample(
+        concat!(
+            "c0010203 0400ff03",
+            "11111111111111111111111111111111",
+            "22222222222222222222222222222222",
+            "02 0001 0201 0003 03 0003"
+        )
+        .replace(' ', "")
+        .as_str(),
+        Message::RequestMultipleObjects {
+            agent: AGENT,
+            objects: vec![0x0102, 3],
+        },
+    );
+}
+
+fn hat() -> WearItem {
+    WearItem {
+        item: ItemId([0xa5; 16]),
+        flags: 1,
+        group_mask: 2,
+        everyone_mask: 3,
+        next_owner_mask: 0x0008_e000,
+        name: "Hat".into(),
+        description: "Red".into(),
+    }
+}
+
+#[test]
+fn asking_to_wear_an_item() {
+    sample(
+        concat!(
+            "c0010203 0400ffff 018b",
+            "11111111111111111111111111111111",
+            "22222222222222222222222222222222",
+            "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+            "11111111111111111111111111111111",
+            "80 01 0003 02 0003 03 0004 e008 0001",
+            "04 486174 0001 04 526564 0001"
+        )
+        .replace(' ', "")
+        .as_str(),
+        Message::RezSingleAttachmentFromInv {
+            agent: AGENT,
+            wear: hat(),
+        },
+    );
+}
+
+#[test]
+fn which_attachments_an_appearance_lists() {
+    let mut wire = bytes("400102030400ffff009e");
+    wire.extend([0x11; 16]);
+    wire.push(0);
+    wire.extend([3, 0, 7, 7, 7]);
+    wire.extend([2, 7, 7]);
+    wire.push(1);
+    wire.extend([7; 9]);
+    wire.push(1);
+    wire.extend([7; 12]);
+    let read = |wire: &[u8]| Packet::decode(wire).unwrap().message;
+    let appearance = |attachments| Message::AvatarAppearance {
+        avatar: ObjectId([0x11; 16]),
+        attachments,
+    };
+    assert_eq!(read(&wire), appearance(None));
+    let listed = Some(vec![ObjectId([7; 16]); 2]);
+    wire.push(2);
+    wire.extend([7; 34]);
+    assert_eq!(read(&wire), appearance(listed.clone()));
+    for message in [None, Some(vec![]), listed].map(appearance) {
+        let sent = Packet::new(1, message.clone()).encode().unwrap();
+        assert_eq!(read(&sent), message);
     }
 }
 
 #[test]
 fn debug_output_names_no_object_or_avatar() {
     let shown = format!("{:?}", read(SEATED_AVATAR_AND_SEAT));
-    let hidden = "id: ObjectId([hidden])";
     assert_eq!(
         shown,
-        format!(
-            "ObjectUpdate([SceneObject {{ {hidden}, parent: 4660 }}, SceneObject {{ {hidden}, parent: 0 }}])"
-        )
+        "ObjectUpdate([\
+         SceneObject { number: 9, id: ObjectId([hidden]), parent: 4660, state: 0, item: None }, \
+         SceneObject { number: 10, id: ObjectId([hidden]), parent: 0, state: 0, item: None }])"
     );
+    let badge = format!("{:?}", Message::ObjectUpdate(vec![badge()]));
+    assert!(badge.contains("item: Some(ItemId([hidden]))"), "{badge}");
+    assert_eq!(format!("{:?}", hat()), "WearItem([hidden])");
     let sit = format!("{:?}", Message::AgentSit(AGENT));
     assert_eq!(sit, "AgentSit(AgentData([hidden]))");
     let alert = Alert {

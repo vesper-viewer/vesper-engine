@@ -2,7 +2,7 @@
 #[cfg(all(test, feature = "region-events"))]
 pub(crate) mod tests;
 
-use super::{Client, Event, Line, State, lock};
+use super::{Client, Event, State, lock};
 use crate::{Nearby, clock};
 use vesper_proto::{CircuitId, CoarseLocations};
 
@@ -21,16 +21,6 @@ impl Client {
 }
 
 impl State {
-    fn residence(&mut self) -> Option<&mut Line> {
-        let here = self.session.residence()?;
-        self.line_mut(here)
-    }
-
-    fn line_mut(&mut self, circuit: CircuitId) -> Option<&mut Line> {
-        let mut lines = self.link.as_mut()?.lines.iter_mut();
-        lines.find(|line| line.circuit == circuit)
-    }
-
     pub(super) fn hear_locations(
         &mut self,
         circuit: CircuitId,

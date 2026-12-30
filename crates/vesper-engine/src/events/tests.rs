@@ -339,7 +339,7 @@ fn a_server_that_trickles_its_answer_runs_out_of_time() {
     let agent = crate::login::agent("http").unwrap();
     let started = Instant::now();
     let limit = Duration::from_millis(300);
-    assert!(post(&agent, &url, "", limit).is_err());
+    assert!(inbox::post(&agent, &url, "", limit, 100).is_err());
     assert!((limit..PROMPT).contains(&started.elapsed()));
     drop(agent);
     trickle.join().unwrap();

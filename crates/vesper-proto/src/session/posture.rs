@@ -12,6 +12,7 @@ use std::{
 
 const SIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LATE_ANSWER: Duration = Duration::from_secs(30);
+const ABOUT_SITTING: [&str; 6] = ["sit", "sits", "sitting", "seat", "seats", "seated"];
 const STAND_UP: u32 = 0x0001_0000;
 
 /// The avatar sits.
@@ -322,34 +323,9 @@ impl Connection {
         now: Duration,
     ) {
         let is_new = |attempt: &Attempt| position > attempt.asked_after;
-        let mut texts = std::iter::once(&alert.message).chain(&alert.notices);
-        if self.posture.attempt.as_ref().is_some_and(is_new)
-            && texts.any(|text| is_about_sitting(text))
-        {
+        if self.posture.attempt.as_ref().is_some_and(is_new) && alert.has_word(&ABOUT_SITTING) {
             let reason = without_addresses(&alert.message, self.circuit_code);
             self.fail_to_sit(SitFailure::Refused(reason), events, now);
         }
     }
-}
-
-fn is_about_sitting(text: &str) -> bool {
-    words_and_notice_name_parts(text).split(' ').any(|word| {
-        matches!(
-            word,
-            "sit" | "sits" | "sitting" | "seat" | "seats" | "seated"
-        )
-    })
-}
-
-fn words_and_notice_name_parts(text: &str) -> String {
-    let mut words = String::new();
-    let mut after_lowercase = false;
-    for c in text.chars() {
-        if !c.is_alphabetic() || (c.is_uppercase() && after_lowercase) {
-            words.push(' ');
-        }
-        words.extend(c.to_lowercase().filter(|c| c.is_alphabetic()));
-        after_lowercase = c.is_lowercase();
-    }
-    words
 }

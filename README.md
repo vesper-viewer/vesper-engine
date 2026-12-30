@@ -18,7 +18,7 @@ For an opt-in Linux [terminal chat rehearsal](.agents/skills/verify-engine/featu
 
 Run `scripts/test-chat --friends` separately to start a fresh region with two friends and a temporary offline message store. See the [friends walkthrough](.agents/skills/verify-engine/features/friends.md).
 
-Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms. Run `scripts/test-chat --nearby` to check only who comes and goes, or `scripts/test-chat --sit` to check only sitting.
+Run `scripts/test-chat --delivery` to time 400 messages between two avatars in a fresh region. It fails if more than 5% of them take longer than 5 ms. Run `scripts/test-chat --nearby` to check only who comes and goes, `scripts/test-chat --sit` to check only sitting, or `scripts/test-chat --outfit` to check only attachments.
 
 For an interactive session with your own disposable loopback region, run the following command in the same network namespace as the region. Replace the names with an existing test avatar.
 
@@ -227,6 +227,30 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 - **Teleport.** The engine stands her up just before it asks the region to move her, so `Stood` can arrive before `Teleported`. An unknown or offline destination leaves her seated. If the region refuses to move her, she can be left standing. After a teleport, ask her to sit again.
 - **Movement.** She does not walk to the object. Sitting on the ground is not supported.
 - Object IDs never appear in errors, logs or `Debug` output.
+
+## Missing attachments
+
+With the optional `outfit` feature, a program can compare the [saved outfit](GLOSSARY.md) with what the region shows on the avatar, and ask for the attachments that are missing. This has been tested on a local OpenSimulator region only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/outfit.md#protocol-evidence-and-limits).
+
+1. Call `check_outfit()` while the session is active. It returns a request ID, or an error if nothing was asked. Only one check or repair runs at a time, and none during a teleport. It changes nothing.
+2. Read `Event::Outfit { request, outfit }`. It arrives once, at once if everything is worn and within about two minutes otherwise. `outfit.pieces` lists the attachments in the saved outfit, and `outfit.worn` what the region shows on her.
+3. If a piece is `Missing`, call `wear_missing()`. It checks again and asks for the missing pieces only, up to three times each. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
+
+| `PieceState` | Meaning |
+| --- | --- |
+| `Worn { point }` | The region shows it on her. If `asks` is above zero, the engine asked for it. |
+| `Missing` | The region has shown what she wears, and this was not part of it. After `wear_missing()`, it also means that the repair stopped before it asked for this one. |
+| `Refused(reason)` | The region said this when it was asked. The reason can contain an item's name, so do not log it. |
+| `NoAnswer` | It was asked for and did not appear. |
+| `CameOff` | It was on her and came off during the repair, which stopped. Someone may be changing her clothes. |
+| `Gone` | The saved outfit names an item that the inventory no longer has. |
+| `Unknown` | Not seen, but the region has not said enough to call it missing. `outfit.evidence` says what is lacking. |
+
+- **Only adds.** The engine never takes off, replaces or asks for anything she wears, and never changes the saved outfit.
+- **Interrupted.** A teleport, a logout or the end of the session ends a check or repair with `outfit.interrupted` set. Ask again in the next region.
+- **Nothing else changes.** A failure here never ends the session and never delays chat, teleports or sitting.
+- **What it reads.** Only the names of the top folders, the saved outfit's folder and the items it names. After the [iPhone sign-in](#iphone-sign-in) the saved outfit cannot be read, so `pieces` is `None`.
+- `Debug` and `Display` output of an `Outfit` has counts and positions only, so you can log it. Names, IDs and reasons never appear in errors, logs or `Debug` output. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
 
 ## Conferences
 

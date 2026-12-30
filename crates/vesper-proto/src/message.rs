@@ -126,14 +126,72 @@ impl std::fmt::Debug for ObjectId {
     }
 }
 
+/// Names an item in an inventory. `Debug` hides it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ItemId(pub Uuid);
+
+impl std::fmt::Debug for ItemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemId([hidden])")
+    }
+}
+
 /// An object or avatar as its region describes it, without looks or position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneObject {
+    /// The region's own number for this object.
+    pub number: u32,
     /// For an avatar, the avatar's ID.
     pub id: ObjectId,
-    /// The region's own number for what this is attached to, or zero. An avatar is attached to
-    /// what it sits on.
+    /// The number of what this is attached to, or zero. An avatar is attached to what it sits on,
+    /// and what an avatar wears is attached to the avatar.
     pub parent: u32,
+    /// For something worn, the place on the body with the two halves of the byte swapped.
+    pub state: u8,
+    /// For something worn, the inventory item it came from.
+    pub item: Option<ItemId>,
+}
+
+/// An object that the region named and did not describe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnnouncedObject {
+    pub number: u32,
+    /// Whether the region says that this avatar owns it.
+    pub yours: bool,
+}
+
+impl AnnouncedObject {
+    /// LibreMetaverse's `PrimFlags.ObjectYouOwner`.
+    const YOURS: u32 = 0x20;
+
+    fn new(number: u32, flags: u32) -> Self {
+        Self {
+            number,
+            yours: flags & Self::YOURS != 0,
+        }
+    }
+
+    fn flags(self) -> [u8; 4] {
+        (u32::from(self.yours) * Self::YOURS).to_le_bytes()
+    }
+}
+
+/// An inventory item to wear, as the inventory describes it. `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WearItem {
+    pub item: ItemId,
+    pub flags: u32,
+    pub group_mask: u32,
+    pub everyone_mask: u32,
+    pub next_owner_mask: u32,
+    pub name: String,
+    pub description: String,
+}
+
+impl std::fmt::Debug for WearItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WearItem([hidden])")
+    }
 }
 
 /// What a region tells the avatar. `Debug` hides it, because it can name objects and avatars.
@@ -148,6 +206,30 @@ impl std::fmt::Debug for Alert {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Alert([hidden])")
     }
+}
+
+impl Alert {
+    /// Whether the text or the name of a notice has one of these lowercase words.
+    pub(crate) fn has_word(&self, words: &[&str]) -> bool {
+        let mut texts = std::iter::once(&self.message).chain(&self.notices);
+        texts.any(|text| {
+            let text = words_and_notice_name_parts(text);
+            text.split(' ').any(|word| words.contains(&word))
+        })
+    }
+}
+
+fn words_and_notice_name_parts(text: &str) -> String {
+    let mut words = String::new();
+    let mut after_lowercase = false;
+    for c in text.chars() {
+        if !c.is_alphabetic() || (c.is_uppercase() && after_lowercase) {
+            words.push(' ');
+        }
+        words.extend(c.to_lowercase().filter(|c| c.is_alphabetic()));
+        after_lowercase = c.is_lowercase();
+    }
+    words
 }
 
 /// One region on the world map. Coordinates count regions, not meters.
@@ -281,6 +363,35 @@ pub enum Message {
     /// Simulators send this unasked. An unreadable one decodes like
     /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
     ObjectUpdate(Vec<SceneObject>),
+    /// The same in another form. An object that cannot be read is only announced. An unreadable
+    /// message decodes like [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    ObjectUpdateCompressed {
+        objects: Vec<SceneObject>,
+        unread: Vec<AnnouncedObject>,
+    },
+    /// Objects that the region expects the avatar to remember from an earlier visit. An unreadable
+    /// one decodes like [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    ObjectUpdateCached(Vec<AnnouncedObject>),
+    /// Asks the region to describe the objects with these numbers.
+    RequestMultipleObjects {
+        agent: AgentData,
+        objects: Vec<u32>,
+    },
+    /// The objects with these numbers are gone. An unreadable one decodes like
+    /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    KillObject(Vec<u32>),
+    /// Asks to wear an item where it was last worn, next to anything already there.
+    RezSingleAttachmentFromInv {
+        agent: AgentData,
+        wear: WearItem,
+    },
+    /// The attachments that the region lists for an avatar, if it does. Linden Lab does not say
+    /// whether the IDs name objects or inventory items. Looks are left out.
+    /// An unreadable one decodes like [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
+    AvatarAppearance {
+        avatar: ObjectId,
+        attachments: Option<Vec<ObjectId>>,
+    },
     /// The region tells this avatar something. An unreadable one decodes like
     /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
     AlertMessage(Alert),
@@ -296,8 +407,12 @@ const COMPLETE_PING: u32 = 2;
 const AGENT_UPDATE: u32 = 4;
 const REQUEST_SIT: u32 = 6;
 const SIT: u32 = 7;
-const OBJECT_UPDATE: u32 = 12;
+pub(crate) const OBJECT_UPDATE: u32 = 12;
+pub(crate) const OBJECT_UPDATE_COMPRESSED: u32 = 13;
+pub(crate) const OBJECT_UPDATE_CACHED: u32 = 14;
+pub(crate) const KILL_OBJECT: u32 = 16;
 const SIT_RESPONSE: u32 = 21;
+const REQUEST_OBJECTS: u32 = 0xff03;
 const COARSE_LOCATIONS: u32 = 0xff06;
 const USE_CIRCUIT: u32 = 0xffff_0003;
 const VIEWER_CHAT: u32 = 0xffff_0050;
@@ -309,6 +424,7 @@ const TELEPORT_REQUEST: u32 = 0xffff_003f;
 const TELEPORT_CANCEL: u32 = 0xffff_0048;
 const TELEPORT_FAILED: u32 = 0xffff_004a;
 const KICK: u32 = 0xffff_00a3;
+const APPEARANCE: u32 = 0xffff_009e;
 const PROFILE_REQUEST: u32 = 0xffff_00a9;
 const PROFILE_REPLY: u32 = 0xffff_00ab;
 const COMPLETE_MOVEMENT: u32 = 0xffff_00f9;
@@ -322,10 +438,15 @@ const RETRIEVE: u32 = 0xffff_00ff;
 const ONLINE: u32 = 0xffff_0142;
 const OFFLINE: u32 = 0xffff_0143;
 const AGENT_DATA_REQUEST: u32 = 0xffff_0182;
+const WEAR_ITEM: u32 = 0xffff_018b;
 const MAP_NAME_REQUEST: u32 = 0xffff_0198;
 const MAP_BLOCK_REPLY: u32 = 0xffff_0199;
 const ACK: u32 = 0xffff_fffb;
 const CLOSE: u32 = 0xffff_fffd;
+
+/// Wear an item where it was last worn, and leave on what is there (OpenSimulator's
+/// `RezSingleAttachmentFromInventory`, LibreMetaverse's `ATTACHMENT_ADD`).
+const ADD_AT_LAST_POINT: u8 = 0x80;
 
 /// The shortest view that OpenSimulator allows (`ScenePresence.DrawDistance`).
 const VIEW_METERS: f32 = 32.;
@@ -482,11 +603,28 @@ impl Message {
                     control_flags,
                 }
             }
-            COARSE_LOCATIONS | SIT_RESPONSE | OBJECT_UPDATE | ALERT => Self::read_unasked(id, r)
-                .unwrap_or(Self::Unknown {
-                    id,
-                    payload: Vec::new(),
-                }),
+            REQUEST_OBJECTS => Self::RequestMultipleObjects {
+                agent: AgentData::read(&mut r)?,
+                objects: r.blocks(|r| {
+                    let _describe_in_full = r.byte()?;
+                    r.u32()
+                })?,
+            },
+            WEAR_ITEM => Self::RezSingleAttachmentFromInv {
+                agent: AgentData::read(&mut r)?,
+                wear: WearItem::read(&mut r)?,
+            },
+            COARSE_LOCATIONS
+            | SIT_RESPONSE
+            | OBJECT_UPDATE
+            | OBJECT_UPDATE_COMPRESSED
+            | OBJECT_UPDATE_CACHED
+            | KILL_OBJECT
+            | APPEARANCE
+            | ALERT => Self::read_unasked(id, r).unwrap_or(Self::Unknown {
+                id,
+                payload: Vec::new(),
+            }),
             id => Self::Unknown {
                 id,
                 payload: r.0.to_vec(),
@@ -505,6 +643,53 @@ impl Message {
             OBJECT_UPDATE => {
                 let _region_and_time_dilation: [u8; 10] = r.array()?;
                 Self::ObjectUpdate(r.blocks(SceneObject::read)?)
+            }
+            OBJECT_UPDATE_COMPRESSED => {
+                let _region_and_time_dilation: [u8; 10] = r.array()?;
+                let (mut objects, mut unread) = (Vec::new(), Vec::new());
+                r.blocks(|r| {
+                    let flags = r.u32()?;
+                    let data = r.long()?;
+                    match SceneObject::read_compressed(&mut Reader(data)) {
+                        Ok(object) => objects.push(object),
+                        Err(_) => {
+                            let mut start = Reader(data);
+                            let _id: Uuid = start.array()?;
+                            unread.push(AnnouncedObject::new(start.u32()?, flags));
+                        }
+                    }
+                    Ok(())
+                })?;
+                Self::ObjectUpdateCompressed { objects, unread }
+            }
+            OBJECT_UPDATE_CACHED => {
+                let _region_and_time_dilation: [u8; 10] = r.array()?;
+                Self::ObjectUpdateCached(r.blocks(|r| {
+                    let number = r.u32()?;
+                    let _checksum = r.u32()?;
+                    Ok(AnnouncedObject::new(number, r.u32()?))
+                })?)
+            }
+            KILL_OBJECT => Self::KillObject(r.blocks(Reader::u32)?),
+            APPEARANCE => {
+                let avatar = ObjectId(r.array()?);
+                let _is_trial = r.byte()?;
+                let _looks = (r.long()?, r.short()?);
+                let _version = r.blocks(Reader::array::<9>)?;
+                let _hover = r.blocks(Reader::array::<12>)?;
+                let attachments = if r.0.is_empty() {
+                    None
+                } else {
+                    Some(r.blocks(|r| {
+                        let id = ObjectId(r.array()?);
+                        let _point = r.byte()?;
+                        Ok(id)
+                    })?)
+                };
+                Self::AvatarAppearance {
+                    avatar,
+                    attachments,
+                }
             }
             _ => Self::AlertMessage(Alert {
                 message: text(r.short()?)?,
@@ -785,7 +970,66 @@ impl Message {
                 w.0.extend([0; 10]);
                 w.0.push(count(objects.len())?);
                 for object in objects {
-                    object.write(w);
+                    object.write(w)?;
+                }
+            }
+            Self::ObjectUpdateCompressed { objects, unread } => {
+                start(w, OBJECT_UPDATE_COMPRESSED);
+                w.0.extend([0; 10]);
+                w.0.push(count(objects.len() + unread.len())?);
+                for object in objects {
+                    w.0.extend([0; 4]);
+                    w.binary(&object.compressed())?;
+                }
+                for object in unread {
+                    w.0.extend(object.flags());
+                    w.binary(&[&[0; 16][..], &object.number.to_le_bytes()].concat())?;
+                }
+            }
+            Self::ObjectUpdateCached(objects) => {
+                start(w, OBJECT_UPDATE_CACHED);
+                w.0.extend([0; 10]);
+                w.0.push(count(objects.len())?);
+                for object in objects {
+                    w.0.extend(object.number.to_le_bytes());
+                    w.0.extend([0; 4]);
+                    w.0.extend(object.flags());
+                }
+            }
+            Self::KillObject(numbers) => {
+                start(w, KILL_OBJECT);
+                w.0.push(count(numbers.len())?);
+                for number in numbers {
+                    w.0.extend(number.to_le_bytes());
+                }
+            }
+            Self::RequestMultipleObjects { agent, objects } => {
+                start(w, REQUEST_OBJECTS);
+                agent.write(w);
+                w.0.push(count(objects.len())?);
+                for number in objects {
+                    w.0.push(0);
+                    w.0.extend(number.to_le_bytes());
+                }
+            }
+            Self::RezSingleAttachmentFromInv { agent, wear } => {
+                start(w, WEAR_ITEM);
+                agent.write(w);
+                wear.write(agent, w)?;
+            }
+            Self::AvatarAppearance {
+                avatar,
+                attachments,
+            } => {
+                start(w, APPEARANCE);
+                w.0.extend(avatar.0);
+                w.0.extend([0; 6]);
+                if let Some(listed) = attachments {
+                    w.0.push(count(listed.len())?);
+                    for id in listed {
+                        w.0.extend(id.0);
+                        w.0.push(0);
+                    }
                 }
             }
             Self::AlertMessage(Alert { message, notices }) => {
@@ -805,7 +1049,8 @@ impl Message {
                     | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK | PROFILE_REQUEST
                     | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE | AGENT_DATA_REQUEST
                     | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST | MAP_BLOCK_REPLY
-                    | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED => {
+                    | TELEPORT_REQUEST | TELEPORT_CANCEL | TELEPORT_FAILED | REQUEST_OBJECTS
+                    | WEAR_ITEM => {
                         return Err(Error::InvalidMessageId);
                     }
                     3..=0xfe | 0xff01..=0xfffe | 0xffff_0001.. => start(w, *id),
@@ -899,28 +1144,177 @@ impl CoarseLocations {
     }
 }
 
+/// Which parts a compressed description has (LibreMetaverse's `CompressedFlags`).
+mod compressed {
+    pub const SCRATCH_PAD: u32 = 0x01;
+    pub const TREE: u32 = 0x02;
+    pub const TEXT: u32 = 0x04;
+    pub const PARTICLES: u32 = 0x08;
+    pub const SOUND: u32 = 0x10;
+    pub const PARENT: u32 = 0x20;
+    pub const SPIN: u32 = 0x80;
+    pub const NAME_VALUES: u32 = 0x100;
+    pub const MEDIA: u32 = 0x200;
+}
+
+const WORN_ITEM: &str = "AttachItemID";
+
 impl SceneObject {
     fn read(r: &mut Reader) -> Result<Self, Error> {
-        let _number_and_state: [u8; 5] = r.array()?;
+        let number = r.u32()?;
+        let state = r.byte()?;
         let id = ObjectId(r.array()?);
         let _kind_and_scale: [u8; 19] = r.array()?;
         let _motion = r.short()?;
         let parent = r.u32()?;
         let _flags_and_shape: [u8; 27] = r.array()?;
         let _textures = (r.long()?, r.short()?);
-        let _name_and_data = (r.long()?, r.long()?);
+        let item = worn_item(r.long()?);
+        let _data = r.long()?;
         let _floating_text = (r.short()?, r.array::<4>()?);
         let _media_particles_and_extras = (r.short()?, r.short()?, r.short()?);
         let _sound_owner_and_joint: [u8; 66] = r.array()?;
-        Ok(Self { id, parent })
+        Ok(Self {
+            number,
+            id,
+            parent,
+            state,
+            item,
+        })
     }
 
-    fn write(&self, w: &mut Writer) {
-        w.0.extend([0; 5]);
+    fn write(&self, w: &mut Writer) -> Result<(), Error> {
+        w.0.extend(self.number.to_le_bytes());
+        w.0.push(self.state);
         w.0.extend(self.id.0);
         w.0.extend([0; 20]);
         w.0.extend(self.parent.to_le_bytes());
-        w.0.extend([0; 27 + 3 + 4 + 5 + 3 + 66]);
+        w.0.extend([0; 27 + 3]);
+        w.binary(&self.item.map(name_value).unwrap_or_default())?;
+        w.0.extend([0; 2 + 5 + 3 + 66]);
+        Ok(())
+    }
+
+    fn read_compressed(r: &mut Reader) -> Result<Self, Error> {
+        let id = ObjectId(r.array()?);
+        let number = r.u32()?;
+        let _kind = r.byte()?;
+        let state = r.byte()?;
+        let _checksum_material_scale_and_place: [u8; 42] = r.array()?;
+        let parts = r.u32()?;
+        let has = |part| parts & part != 0;
+        let _owner: Uuid = r.array()?;
+        if has(compressed::SPIN) {
+            r.array::<12>()?;
+        }
+        let parent = if has(compressed::PARENT) { r.u32()? } else { 0 };
+        if has(compressed::TREE) {
+            r.byte()?;
+        } else if has(compressed::SCRATCH_PAD) {
+            r.short()?;
+        }
+        if has(compressed::TEXT) {
+            r.until_zero()?;
+            r.array::<4>()?;
+        }
+        if has(compressed::MEDIA) {
+            r.until_zero()?;
+        }
+        if has(compressed::PARTICLES) {
+            r.array::<86>()?;
+        }
+        for _extra in 0..r.byte()? {
+            let _kind: [u8; 2] = r.array()?;
+            let length = usize::try_from(r.u32()?).map_err(|_| Error::Truncated)?;
+            r.0.split_off(..length).ok_or(Error::Truncated)?;
+        }
+        if has(compressed::SOUND) {
+            r.array::<25>()?;
+        }
+        let item = if has(compressed::NAME_VALUES) {
+            worn_item(r.until_zero()?)
+        } else {
+            None
+        };
+        Ok(Self {
+            number,
+            id,
+            parent,
+            state,
+            item,
+        })
+    }
+
+    fn compressed(&self) -> Vec<u8> {
+        let mut bytes = self.id.0.to_vec();
+        bytes.extend(self.number.to_le_bytes());
+        bytes.extend([0, self.state]);
+        bytes.extend([0; 42]);
+        let named = self.item.map_or(0, |_| compressed::NAME_VALUES);
+        bytes.extend((compressed::PARENT | named).to_le_bytes());
+        bytes.extend([0; 16]);
+        bytes.extend(self.parent.to_le_bytes());
+        bytes.push(0);
+        bytes.extend(self.item.map(name_value).unwrap_or_default());
+        bytes
+    }
+}
+
+/// The name values hold one per line, such as `AttachItemID STRING RW SV <item ID>`.
+fn worn_item(name_values: &[u8]) -> Option<ItemId> {
+    let text = std::str::from_utf8(name_values).ok()?;
+    let line = text.trim_end_matches('\0').lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == WORN_ITEM).then_some(words.next_back()?)
+    })?;
+    let digits = line.replace('-', "");
+    let is_id = line.len() == 36 && digits.len() == 32 && !digits.starts_with('+');
+    let id = u128::from_str_radix(&digits, 16).ok().filter(|_| is_id)?;
+    Some(ItemId(id.to_be_bytes()))
+}
+
+fn name_value(ItemId(id): ItemId) -> Vec<u8> {
+    let digits: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+    let groups = [
+        &digits[..8],
+        &digits[8..12],
+        &digits[12..16],
+        &digits[16..20],
+        &digits[20..],
+    ];
+    format!("{WORN_ITEM} STRING RW SV {}\0", groups.join("-")).into_bytes()
+}
+
+impl WearItem {
+    fn read(r: &mut Reader) -> Result<Self, Error> {
+        let item = ItemId(r.array()?);
+        let _owner: Uuid = r.array()?;
+        let _point = r.byte()?;
+        Ok(Self {
+            item,
+            flags: r.u32()?,
+            group_mask: r.u32()?,
+            everyone_mask: r.u32()?,
+            next_owner_mask: r.u32()?,
+            name: text(r.short()?)?,
+            description: text(r.short()?)?,
+        })
+    }
+
+    fn write(&self, owner: &AgentData, w: &mut Writer) -> Result<(), Error> {
+        w.0.extend(self.item.0);
+        w.0.extend(owner.agent_id);
+        w.0.push(ADD_AT_LAST_POINT);
+        for number in [
+            self.flags,
+            self.group_mask,
+            self.everyone_mask,
+            self.next_owner_mask,
+        ] {
+            w.0.extend(number.to_le_bytes());
+        }
+        w.text(&self.name, false)?;
+        w.text(&self.description, false)
     }
 }
 

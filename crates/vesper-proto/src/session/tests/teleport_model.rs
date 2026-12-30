@@ -318,6 +318,7 @@ impl World {
                 | Event::Message { .. }
                 | Event::Presence { .. }
                 | Event::Locations { .. }
+                | Event::Objects { .. }
                 | Event::Stood => {}
                 Event::Sat { request, .. } => {
                     self.outcomes.settle(request);
