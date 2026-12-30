@@ -38,7 +38,7 @@ Before each request, the engine has the region describe everything that it only 
 
 If the region removes her after it has described her, the engine no longer knows for certain what is on her. Nothing is called missing or asked for until she arrives in a region again, even if she is reported again.
 
-Reports can arrive in another order than the region sent them. The engine goes by the order in which they were sent.
+Reports can arrive in another order than the region sent them. Whether a piece is `Missing` depends on the order in which they were sent. After a removal of her, a piece that she wears can still read `Unknown` when the removal arrives last.
 
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 
@@ -66,7 +66,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | Two links lead to one item | One piece |
 | The saved outfit has clothing, body parts, gestures, animations or folders | Left out |
 | Up to four reports arrive in any order | Nothing is `Missing` that would not be in the order sent |
-| The region removes her, then reports her again | A piece that is not shown and was not asked for is `Unknown` for the rest of this visit. The next arrival starts afresh, also in the same region. |
+| The region removes her, then reports her again | A piece that was never seen on her and never asked for is `Unknown` for the rest of this visit. The next arrival starts afresh, also in the same region. |
 | A large outfit with nothing on her but one piece | Ends within the time limit |
 | The program asks again before the result, or during a teleport | `Busy` |
 | A teleport, logout, closing region or crash | `interrupted: true` with the last known states, before any `Closed`. Chat, teleports and sitting go on as before. |
@@ -128,6 +128,8 @@ Two kinds of report are not used as evidence. OpenSimulator describes an object 
 - An object without an attachment point and without an item, described as attached to her number before she is described.
 
 If a region sent only such a report for something on her, the piece could read `Missing`, and a repair could ask for it although she wears it.
+
+A removal of her can also go unnoticed. The region would have to describe her, remove her and describe her again, and the first of these reports would have to arrive after more than 8,192 other objects were removed or not on her. A piece could then read `Missing` and be asked for.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
