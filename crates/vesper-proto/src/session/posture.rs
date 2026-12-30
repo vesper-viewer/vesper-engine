@@ -356,11 +356,8 @@ impl Connection {
         if let Some(attempt) = &posture.attempt {
             is_news |= attempt.known.is_none_or(|r| r.position < position);
         }
-        for attempt in [&mut posture.attempt, &mut posture.unsettled] {
-            if let Some(attempt) = attempt {
-                attempt.hear(position, parent);
-            }
-        }
+        let attempts = posture.attempt.iter_mut().chain(&mut posture.unsettled);
+        attempts.for_each(|attempt| attempt.hear(position, parent));
         if is_news
             && let Some(left) = posture.seat.take_if(|seat| seat.parent != parent)
             && left.known_to_program
