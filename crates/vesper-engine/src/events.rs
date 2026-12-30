@@ -21,8 +21,6 @@ const CAPABILITY: &str = "EventQueueGet";
 const SEED_TIMEOUT: Duration = Duration::from_secs(30);
 /// Second Life answers an idle request after 30 seconds and OpenSimulator after 58.
 const POLL_TIMEOUT: Duration = Duration::from_secs(90);
-/// Stopping interrupts a request, except while it looks up a name or connects.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ANSWER: u64 = 1024 * 1024;
 
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
@@ -127,8 +125,8 @@ impl Source {
     }
 
     fn capability(&self, agent: &Agent, name: &str) -> Option<String> {
-        let request = format!("<llsd><array><string>{name}</string></array></llsd>");
-        let answer = post(agent, &self.seed, &request, SEED_TIMEOUT).ok()?;
+        let request = inbox::seed_request(&[name]);
+        let answer = inbox::post(agent, &self.seed, &request, SEED_TIMEOUT, MAX_ANSWER).ok()?;
         let document = Document::parse(&answer).ok()?;
         let map = child(document.root_element(), "map")?;
         inbox::granted(map, name, &self.origin, &self.seed).map(str::to_owned)
@@ -138,7 +136,7 @@ impl Source {
     pub fn ask(&self, name: &str, request: &str, wanted: impl Fn() -> bool) -> Option<String> {
         let agent = crate::login::agent(self.scheme()).ok()?;
         let url = self.capability(&agent, name).filter(|_| wanted())?;
-        post(&agent, &url, request, SEED_TIMEOUT).ok()
+        inbox::post(&agent, &url, request, SEED_TIMEOUT, MAX_ANSWER).ok()
     }
 }
 
@@ -149,7 +147,7 @@ impl Queue {
             "<llsd><map><key>ack</key><integer>{ack}</integer>\
              <key>done</key><boolean>false</boolean></map></llsd>"
         );
-        match post(agent, &self.url, &request, POLL_TIMEOUT) {
+        match inbox::post(agent, &self.url, &request, POLL_TIMEOUT, MAX_ANSWER) {
             Ok(answer) => self.read(&answer, deliver).unwrap_or(Step::Nothing),
             Err(ureq::Error::StatusCode(404 | 410)) => Step::Ended,
             Err(_) => Step::Nothing,
@@ -184,26 +182,4 @@ fn event<'a>(node: Node<'a, 'a>) -> Option<RegionEvent<'a>> {
         name: name.text()?,
         body: field(node, "body")?,
     })
-}
-
-fn post(agent: &Agent, url: &str, request: &str, limit: Duration) -> Result<String, ureq::Error> {
-    let mut response = agent
-        .post(url)
-        .config()
-        .timeout_global(Some(limit))
-        .timeout_resolve(Some(CONNECT_TIMEOUT))
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .build()
-        .content_type("application/llsd+xml")
-        .header("accept", "application/llsd+xml")
-        .send(request)?;
-    if response.status() != 200 {
-        return Err(ureq::Error::StatusCode(response.status().as_u16()));
-    }
-    let answer = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_ANSWER)
-        .read_to_vec()?;
-    Ok(String::from_utf8_lossy(&answer).into_owned())
 }

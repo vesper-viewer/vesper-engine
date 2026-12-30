@@ -8,6 +8,8 @@ mod loudness_tests;
 mod names;
 #[cfg(feature = "nearby-avatars")]
 mod nearby;
+#[cfg(feature = "outfit")]
+mod outfit;
 mod picture;
 #[cfg(feature = "region-events")]
 mod region_events;
@@ -31,6 +33,14 @@ pub(crate) use names::tests as name_tests;
 pub(crate) use nearby::tests as nearby_tests;
 #[cfg(all(
     test,
+    feature = "outfit",
+    feature = "region-events",
+    feature = "unattended-login",
+    target_os = "linux"
+))]
+pub(crate) use outfit::tests as outfit_tests;
+#[cfg(all(
+    test,
     feature = "sitting",
     feature = "unattended-login",
     target_os = "linux"
@@ -52,6 +62,8 @@ mod teleport;
 pub use conferences::ConferenceError;
 #[cfg(feature = "display-names")]
 pub use names::{DisplayName, NameError};
+#[cfg(feature = "outfit")]
+pub use outfit::OutfitError;
 pub use picture::PictureError;
 #[cfg(feature = "sitting")]
 pub use sit::SitError;
@@ -314,6 +326,12 @@ pub enum Event {
     /// region and when the session ends.
     #[cfg(feature = "nearby-avatars")]
     Nearby(crate::NearbyEvent),
+    /// The one result of a [`Client::check_outfit`] or [`Client::wear_missing`].
+    #[cfg(feature = "outfit")]
+    Outfit {
+        request: SendId,
+        outfit: crate::Outfit,
+    },
     /// The session ended, and every send has had its outcome. The client can log in again, unless
     /// the engine itself failed. The reason is then [`CloseReason::TimedOut`], or
     /// [`CloseReason::LogoutUnconfirmed`] after a logout request, and only a new [`Client`] can
@@ -399,6 +417,9 @@ struct Owed {
     names: BTreeMap<SendId, names::PendingName>,
     #[cfg(feature = "conferences")]
     joining: std::collections::BTreeSet<Uuid>,
+    /// What to report if this ends early.
+    #[cfg(feature = "outfit")]
+    outfit: Option<(SendId, crate::Outfit)>,
     events: Sender<Event>,
 }
 
@@ -459,6 +480,8 @@ impl Owed {
         self.answer_names(|_| Some(Err(NameError::Closed)));
         #[cfg(feature = "conferences")]
         self.stop_joining();
+        #[cfg(feature = "outfit")]
+        self.interrupt_outfit();
     }
 
     fn expire(&mut self, now: Duration) {
@@ -502,6 +525,8 @@ struct State {
     next_listener: Option<region_events::Listener>,
     #[cfg(feature = "conferences")]
     conferences: Option<crate::conference::Conferences>,
+    #[cfg(feature = "outfit")]
+    outfit: Option<outfit::Request>,
     #[cfg(test)]
     crash: Option<Crash>,
     #[cfg(all(test, feature = "region-events"))]
@@ -554,6 +579,8 @@ struct Line {
     services: Option<crate::inbox::Services>,
     #[cfg(feature = "nearby-avatars")]
     crowd: crate::nearby::Crowd,
+    #[cfg(feature = "outfit")]
+    wardrobe: crate::outfit::Wardrobe,
 }
 
 impl Link {
@@ -618,6 +645,8 @@ impl Client {
             names: BTreeMap::new(),
             #[cfg(feature = "conferences")]
             joining: Default::default(),
+            #[cfg(feature = "outfit")]
+            outfit: None,
             events,
         }));
         let state = Arc::new(Shared {
@@ -942,6 +971,8 @@ impl Client {
                 services: None,
                 #[cfg(feature = "nearby-avatars")]
                 crowd: crate::nearby::Crowd::new(person.id),
+                #[cfg(feature = "outfit")]
+                wardrobe: crate::outfit::Wardrobe::new(person.id),
             }],
             registry,
             waker,
@@ -1096,6 +1127,10 @@ impl Client {
         state.stop_listening();
         #[cfg(feature = "conferences")]
         state.leave_conferences();
+        #[cfg(feature = "outfit")]
+        {
+            state.outfit = None;
+        }
         state.session.log_out(clock::now());
         state.flush_and_wake();
     }
@@ -1344,6 +1379,8 @@ impl State {
             next_listener: None,
             #[cfg(feature = "conferences")]
             conferences: None,
+            #[cfg(feature = "outfit")]
+            outfit: None,
             #[cfg(test)]
             crash: None,
             #[cfg(all(test, feature = "region-events"))]
@@ -1374,13 +1411,29 @@ impl State {
             assert!(self.crash != Some(Crash::BeforeFlush));
             self.flush();
         }
+        #[cfg(feature = "outfit")]
+        let outfit = self.tend_outfit(now);
         let deadline = self.session.deadline()?;
+        #[cfg(feature = "outfit")]
+        let deadline = outfit.map_or(deadline, |due| due.min(deadline));
         #[cfg(feature = "conferences")]
         let deadline = self
             .expire_conferences(now)
             .map_or(deadline, |due| due.min(deadline));
         let owed = lock_owed(&self.owed).deadline();
         Some(owed.map_or(deadline, |owed| owed.min(deadline)))
+    }
+
+    #[cfg(feature = "nearby-avatars")]
+    fn residence(&mut self) -> Option<&mut Line> {
+        let here = self.session.residence()?;
+        self.line_mut(here)
+    }
+
+    #[cfg(any(feature = "nearby-avatars", feature = "outfit"))]
+    fn line_mut(&mut self, circuit: CircuitId) -> Option<&mut Line> {
+        let mut lines = self.link.as_mut()?.lines.iter_mut();
+        lines.find(|line| line.circuit == circuit)
     }
 
     fn visit_on(&self, circuit: CircuitId) -> Visit {
@@ -1523,6 +1576,18 @@ impl State {
             }
             #[cfg(not(feature = "nearby-avatars"))]
             Proto::Locations { .. } => None,
+            #[cfg(feature = "outfit")]
+            Proto::Objects {
+                circuit,
+                position,
+                report,
+            } => {
+                if let Some(line) = self.line_mut(circuit) {
+                    line.wardrobe.hear(position, report, clock::now());
+                }
+                None
+            }
+            #[cfg(not(feature = "outfit"))]
             Proto::Objects { .. } => None,
             Proto::Active => Some(Event::Active {
                 region: self.session.region().unwrap_or_default().to_owned(),
@@ -1558,6 +1623,10 @@ impl State {
             Proto::Closed(reason) => {
                 self.pictures.clear();
                 self.inbox = Inbox::default();
+                #[cfg(feature = "outfit")]
+                {
+                    self.outfit = None;
+                }
                 #[cfg(feature = "conferences")]
                 {
                     self.conferences = None;
@@ -1605,6 +1674,27 @@ impl State {
                 ..
             } if im.dialog == conferences::SAY => {
                 self.conference_line(im);
+                None
+            }
+            #[cfg(feature = "outfit")]
+            Proto::Message {
+                circuit,
+                message: Message::AlertMessage(alert),
+            } => {
+                self.refused_to_attach(circuit, &alert);
+                None
+            }
+            #[cfg(feature = "outfit")]
+            Proto::Message {
+                circuit,
+                message:
+                    Message::AvatarAppearance {
+                        avatar,
+                        attachments,
+                    },
+            } => {
+                let line = self.line_mut(circuit)?;
+                line.wardrobe.listed(avatar, attachments);
                 None
             }
             Proto::Message { circuit, message } => self.translate_message(circuit, message),
@@ -1770,6 +1860,8 @@ fn expired_logout_wins_over_a_reply_waiting_on_the_socket() {
             services: None,
             #[cfg(feature = "nearby-avatars")]
             crowd: crate::nearby::Crowd::new(Uuid::from_bytes(agent.agent_id)),
+            #[cfg(feature = "outfit")]
+            wardrobe: crate::outfit::Wardrobe::new(Uuid::from_bytes(agent.agent_id)),
         }],
         registry,
         waker,
@@ -1813,6 +1905,8 @@ fn a_new_login_skips_a_recently_retired_port() {
         services: None,
         #[cfg(feature = "nearby-avatars")]
         crowd: crate::nearby::Crowd::new(Uuid::nil()),
+        #[cfg(feature = "outfit")]
+        wardrobe: crate::outfit::Wardrobe::new(Uuid::nil()),
     });
     let mut first = Some(UdpSocket::from_std(retired));
     let socket = fresh_socket(|| match first.take() {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exchanges nearby chat and instant messages with a simulator.
-//! The engine has no user interface and requests no world detail. Friend pictures load only on explicit request.
+//! The engine has no user interface and requests no world detail, except about an outfit on request. Friend pictures load only on explicit request.
 //!
 //! Each [`Client`] is one avatar. Logging in returns who it is. Everything after that arrives, in
 //! order, on the receiver made with the client.
@@ -45,6 +45,8 @@ mod login;
 mod logout;
 #[cfg(feature = "nearby-avatars")]
 mod nearby;
+#[cfg(feature = "outfit")]
+mod outfit;
 
 #[cfg(all(feature = "supervised-login", target_os = "linux"))]
 pub mod supervised;
@@ -53,6 +55,8 @@ pub mod unattended;
 
 #[cfg(feature = "conferences")]
 pub use client::ConferenceError;
+#[cfg(feature = "outfit")]
+pub use client::OutfitError;
 #[cfg(feature = "sitting")]
 pub use client::SitError;
 #[cfg(feature = "region-events")]
@@ -71,6 +75,8 @@ pub use login::Fixture;
 pub use login::{Credentials, LoginError, VIEWER_CHANNEL, VIEWER_VERSION, rehearse_login};
 #[cfg(feature = "nearby-avatars")]
 pub use nearby::{Nearby, NearbyAvatar, NearbyEvent, Position};
+#[cfg(feature = "outfit")]
+pub use outfit::{Evidence, Outfit, Piece, PieceState, Worn};
 pub use uuid::Uuid;
 #[cfg(feature = "region-events")]
 pub use vesper_proto::TeleportFailure;

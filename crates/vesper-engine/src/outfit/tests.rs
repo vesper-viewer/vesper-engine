@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{Evidence, Outfit, PieceState, Step, Task, Wardrobe};
+use crate::inbox::outfit::{Found, SavedPiece};
+use std::time::Duration;
+use uuid::Uuid;
+use vesper_proto::{AnnouncedObject, ItemId, ObjectId, ObjectReport, SceneObject, WearItem};
+
+const SECOND: Duration = Duration::from_secs(1);
+const ME: Uuid = Uuid::from_u128(0x11);
+const HER_NUMBER: u32 = 900;
+const HAT: u128 = 1;
+const SCARF: u128 = 2;
+const TAIL: u128 = 3;
+const LEFT_FOOT: u8 = 7;
+const MISSING: PieceState = PieceState::Missing;
+const UNKNOWN: PieceState = PieceState::Unknown;
+const WORN: PieceState = PieceState::Worn { point: LEFT_FOOT };
+
+pub(crate) fn wear_item(item: Uuid) -> WearItem {
+    WearItem {
+        item: ItemId(item.into_bytes()),
+        flags: 0,
+        group_mask: 0,
+        everyone_mask: 0,
+        next_owner_mask: 0,
+        name: "Secret Name".into(),
+        description: String::new(),
+    }
+}
+
+pub(crate) fn saved(items: &[u128]) -> Vec<SavedPiece> {
+    let pieces = items.iter().map(|item| {
+        let item = Uuid::from_u128(*item);
+        SavedPiece {
+            item,
+            name: "Secret Name".into(),
+            found: Found::Item(wear_item(item)),
+        }
+    });
+    pieces.collect()
+}
+
+pub(crate) fn avatar(id: Uuid, number: u32) -> SceneObject {
+    SceneObject {
+        number,
+        id: ObjectId(id.into_bytes()),
+        parent: 0,
+        state: 0,
+        item: None,
+    }
+}
+
+/// The object for an item has a number and an ID made from it.
+pub(crate) fn attached(item: u128, parent: u32) -> SceneObject {
+    SceneObject {
+        number: u32::try_from(item).unwrap() + 100,
+        id: ObjectId(Uuid::from_u128(item + 0xb000).into_bytes()),
+        parent,
+        state: LEFT_FOOT << 4,
+        item: Some(ItemId(Uuid::from_u128(item).into_bytes())),
+    }
+}
+
+struct Scene {
+    wardrobe: Wardrobe,
+    task: Task,
+    now: Duration,
+    position: i64,
+}
+
+impl Scene {
+    fn new(repairs: bool) -> Self {
+        let now = SECOND * 1000;
+        Self {
+            wardrobe: Wardrobe::new(ME),
+            task: Task::new(repairs, now),
+            now,
+            position: 0,
+        }
+    }
+
+    /// The region reports her with these items on, and the outfit has those.
+    fn dressed(repairs: bool, worn: &[u128], outfit: &[u128]) -> Self {
+        let mut scene = Self::new(repairs);
+        scene.shows(vec![avatar(ME, HER_NUMBER)]);
+        scene.shows(
+            worn.iter()
+                .map(|item| attached(*item, HER_NUMBER))
+                .collect(),
+        );
+        scene.task.saved(Some(saved(outfit)), scene.now);
+        scene
+    }
+
+    fn hears(&mut self, report: ObjectReport) {
+        self.position += 1;
+        self.wardrobe.hear(self.position, report, self.now);
+    }
+
+    fn shows(&mut self, objects: Vec<SceneObject>) {
+        self.hears(ObjectReport::Described(objects));
+    }
+
+    fn puts_on(&mut self, item: u128) {
+        self.shows(vec![attached(item, HER_NUMBER)]);
+    }
+
+    fn takes_off(&mut self, item: u128) {
+        self.hears(ObjectReport::Removed(vec![attached(item, 0).number]));
+    }
+
+    fn step(&mut self) -> Step {
+        self.task.step(&mut self.wardrobe, self.now)
+    }
+
+    fn waits_for(&mut self, time: Duration) {
+        match self.step() {
+            Step::Wait(until) => assert_eq!(until.checked_sub(self.now), Some(time)),
+            _ => panic!("not waiting"),
+        }
+    }
+
+    fn asks_for(&mut self, item: u128) {
+        match self.step() {
+            Step::Wear(wear) => assert_eq!(wear, wear_item(Uuid::from_u128(item))),
+            Step::Wait(until) => panic!("waits for {:?}", until - self.now),
+            _ => panic!("asks for nothing"),
+        }
+        self.waits_for(SECOND * 10);
+    }
+
+    fn passes(&mut self, time: Duration) {
+        self.now += time;
+    }
+
+    fn ends(&mut self) -> Outfit {
+        assert!(matches!(self.step(), Step::Done));
+        self.task.outfit(&self.wardrobe)
+    }
+
+    fn ends_with(&mut self, states: &[(PieceState, u8)]) -> Evidence {
+        let outfit = self.ends();
+        let pieces = outfit.pieces.unwrap().into_iter();
+        let found: Vec<_> = pieces.map(|piece| (piece.state, piece.asks)).collect();
+        assert_eq!(found, states);
+        assert!(!outfit.interrupted);
+        outfit.evidence
+    }
+}
+
+#[test]
+fn an_outfit_that_is_all_there_is_reported_at_once() {
+    let mut scene = Scene::dressed(true, &[HAT, SCARF, TAIL], &[SCARF, HAT]);
+    let outfit = scene.ends();
+    let pieces = outfit.pieces.unwrap();
+    assert_eq!(pieces[0].item, Uuid::from_u128(SCARF));
+    assert!(
+        pieces
+            .iter()
+            .all(|piece| piece.state == WORN && piece.asks == 0)
+    );
+    assert_eq!(outfit.worn.len(), 3, "one of them is not in the outfit");
+    assert!(!outfit.evidence.complete);
+}
+
+#[test]
+fn a_piece_is_missing_only_after_the_region_had_time_to_show_it() {
+    let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+    scene.waits_for(SECOND * 60);
+    scene.passes(SECOND * 50);
+    scene.puts_on(TAIL);
+    scene.waits_for(SECOND * 20);
+    scene.passes(SECOND * 20);
+    let evidence = scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
+    assert!(evidence.complete && evidence.avatar_reported);
+
+    let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+    scene.passes(SECOND * 59);
+    scene.waits_for(SECOND);
+    scene.puts_on(SCARF);
+    scene.ends_with(&[(WORN, 0), (WORN, 0)]);
+}
+
+#[test]
+fn the_inventory_can_answer_last() {
+    let mut scene = Scene::new(false);
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    scene.puts_on(HAT);
+    scene.waits_for(SECOND * 120);
+    scene.passes(SECOND * 58);
+    scene.task.saved(Some(saved(&[HAT, SCARF])), scene.now);
+    scene.waits_for(SECOND * 20);
+    scene.passes(SECOND * 20);
+    scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
+}
+
+#[test]
+fn nothing_is_called_missing_on_thin_evidence() {
+    let give_up = |mut scene: Scene| {
+        scene.passes(SECOND * 119);
+        scene.waits_for(SECOND);
+        scene.passes(SECOND);
+        let evidence = scene.ends_with(&[(UNKNOWN, 0)]);
+        assert!(!evidence.complete);
+        evidence
+    };
+    let mut no_avatar = Scene::new(true);
+    no_avatar.puts_on(HAT);
+    no_avatar.task.saved(Some(saved(&[SCARF])), no_avatar.now);
+    assert!(!give_up(no_avatar).avatar_reported);
+
+    assert!(give_up(Scene::dressed(true, &[], &[SCARF])).avatar_reported);
+
+    let mut unidentified = Scene::dressed(true, &[HAT], &[SCARF]);
+    unidentified.shows(vec![SceneObject {
+        item: None,
+        ..attached(TAIL, HER_NUMBER)
+    }]);
+    give_up(unidentified);
+
+    let mut unreadable = Scene::dressed(true, &[HAT], &[SCARF]);
+    unreadable.hears(ObjectReport::Unreadable);
+    assert!(give_up(unreadable).lost_track);
+
+    let mut another_number = Scene::dressed(true, &[HAT], &[SCARF]);
+    another_number.shows(vec![avatar(ME, HER_NUMBER + 1)]);
+    another_number.shows(vec![attached(HAT, HER_NUMBER + 1)]);
+    assert!(give_up(another_number).lost_track);
+}
+
+#[test]
+fn an_outfit_that_cannot_be_read_still_says_what_she_wears() {
+    let mut scene = Scene::new(true);
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    scene.puts_on(HAT);
+    scene.task.saved(None, scene.now);
+    scene.waits_for(SECOND * 60);
+    scene.passes(SECOND * 60);
+    let outfit = scene.ends();
+    assert_eq!(outfit.pieces, None);
+    assert_eq!(outfit.worn.len(), 1);
+    assert!(outfit.evidence.complete);
+}
+
+fn mentioned(number: u32, yours: bool) -> ObjectReport {
+    ObjectReport::Announced(vec![AnnouncedObject { number, yours }])
+}
+
+#[test]
+fn an_object_that_was_only_mentioned_is_asked_about_first() {
+    let scarf = attached(SCARF, HER_NUMBER);
+    let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+    scene.hears(mentioned(scarf.number, true));
+    let described = |scene: &mut Scene| match scene.step() {
+        Step::Describe(numbers) => assert_eq!(numbers, [scarf.number]),
+        _ => panic!("nothing to describe"),
+    };
+    described(&mut scene);
+    scene.waits_for(SECOND * 10);
+    scene.passes(SECOND * 10);
+    described(&mut scene);
+    scene.waits_for(SECOND * 10);
+    let give_up = scene.now + SECOND * 110;
+    scene.shows(vec![scarf.clone()]);
+    scene.ends_with(&[(WORN, 0), (WORN, 0)]);
+
+    for (yours, state) in [(true, UNKNOWN), (false, MISSING)] {
+        let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+        scene.hears(mentioned(scarf.number, yours));
+        for _ in 0..2 {
+            described(&mut scene);
+            scene.passes(SECOND * 10);
+        }
+        scene.now = give_up;
+        let evidence = scene.ends_with(&[(WORN, 0), (state, 0)]);
+        assert_eq!(evidence.undescribed, 1);
+    }
+}
+
+#[test]
+fn reports_count_in_the_order_the_region_made_them() {
+    let mut wardrobe = Wardrobe::new(ME);
+    let mut hear = |position, report| wardrobe.hear(position, report, SECOND);
+    let shows = |objects| ObjectReport::Described(objects);
+    let hat = attached(HAT, HER_NUMBER);
+    let scarf = attached(SCARF, HER_NUMBER);
+    hear(5, ObjectReport::Removed(vec![hat.number]));
+    hear(2, shows(vec![hat.clone(), scarf.clone()]));
+    hear(1, shows(vec![avatar(ME, HER_NUMBER)]));
+    hear(3, shows(vec![attached(TAIL, 77)]));
+    hear(4, shows(vec![attached(TAIL, HER_NUMBER)]));
+    hear(3, ObjectReport::Removed(vec![attached(TAIL, 0).number]));
+    let items =
+        |wardrobe: &Wardrobe| -> Vec<u128> { wardrobe.items().keys().map(Uuid::as_u128).collect() };
+    assert_eq!(items(&wardrobe), [SCARF, TAIL]);
+
+    let dropped = attached(SCARF, 0);
+    wardrobe.hear(6, ObjectReport::Described(vec![dropped]), SECOND);
+    assert_eq!(items(&wardrobe), [TAIL]);
+    wardrobe.hear(7, ObjectReport::Removed(vec![HER_NUMBER]), SECOND);
+    assert_eq!(items(&wardrobe), []);
+    assert!(!wardrobe.evidence(false).avatar_reported);
+}
+
+#[test]
+fn what_others_wear_is_not_kept_and_too_much_is_admitted() {
+    let mut scene = Scene::new(false);
+    let crowd = |parent| {
+        (10..2010)
+            .map(|item| attached(item, parent))
+            .collect::<Vec<_>>()
+    };
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    scene.shows(crowd(HER_NUMBER + 1));
+    assert!(scene.wardrobe.items().is_empty());
+    assert!(!scene.wardrobe.evidence(false).lost_track);
+    scene.shows(crowd(HER_NUMBER));
+    assert_eq!(scene.wardrobe.items().len(), 256);
+    assert!(scene.wardrobe.evidence(false).lost_track);
+
+    let mut early = Scene::new(false);
+    early.shows(crowd(HER_NUMBER));
+    early.shows(vec![avatar(ME, HER_NUMBER)]);
+    assert!(early.wardrobe.evidence(false).lost_track);
+
+    let mut mentioned = Scene::new(false);
+    let numbers = 1..=5000;
+    mentioned.hears(ObjectReport::Announced(
+        numbers
+            .map(|number| AnnouncedObject {
+                number,
+                yours: false,
+            })
+            .collect(),
+    ));
+    let evidence = mentioned.wardrobe.evidence(false);
+    assert_eq!((evidence.undescribed, evidence.lost_track), (4096, true));
+}
+
+#[test]
+fn the_region_s_own_list_is_counted() {
+    let mut scene = Scene::dressed(false, &[HAT, SCARF], &[HAT]);
+    let id = |id| ObjectId(Uuid::from_u128(id).into_bytes());
+    let mut listed = |avatar: Uuid, ids| {
+        let avatar = ObjectId(avatar.into_bytes());
+        scene.wardrobe.listed(avatar, ids);
+        let evidence = scene.wardrobe.evidence(false);
+        (evidence.listed, evidence.listed_and_worn)
+    };
+    assert_eq!(listed(ME, None), (None, 0));
+    assert_eq!(listed(Uuid::from_u128(5), Some(vec![id(HAT)])), (None, 0));
+    let object_item_and_neither = vec![id(HAT + 0xb000), id(SCARF), id(TAIL)];
+    assert_eq!(listed(ME, Some(object_item_and_neither)), (Some(3), 2));
+    assert_eq!(listed(ME, None), (Some(3), 2));
+}
+
+fn missing_scarf_and_tail() -> Scene {
+    let mut scene = Scene::dressed(true, &[HAT], &[SCARF, HAT, TAIL]);
+    scene.passes(SECOND * 60);
+    scene
+}
+
+#[test]
+fn only_missing_pieces_are_asked_for_one_at_a_time() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.puts_on(SCARF);
+    scene.asks_for(TAIL);
+    scene.puts_on(TAIL);
+    let evidence = scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
+    assert!(evidence.complete);
+}
+
+#[test]
+fn a_silent_region_is_asked_three_times_with_pauses() {
+    let mut scene = missing_scarf_and_tail();
+    let started = scene.now;
+    for pause in [30, 90, 20] {
+        scene.asks_for(SCARF);
+        scene.passes(SECOND * 10);
+        scene.asks_for(TAIL);
+        scene.passes(SECOND * 10);
+        scene.waits_for(SECOND * pause);
+        scene.passes(SECOND * pause);
+    }
+    assert_eq!(scene.now - started, SECOND * 200);
+    let silent = PieceState::NoAnswer;
+    scene.ends_with(&[(silent.clone(), 3), (WORN, 0), (silent, 3)]);
+}
+
+#[test]
+fn a_late_answer_during_a_pause_counts() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.passes(SECOND * 10);
+    scene.asks_for(TAIL);
+    scene.puts_on(TAIL);
+    scene.waits_for(SECOND * 30);
+    scene.passes(SECOND * 5);
+    scene.puts_on(SCARF);
+    scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
+}
+
+#[test]
+fn a_refusal_is_kept_unless_the_piece_comes_after_all() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.task.refused("first".into());
+    scene.asks_for(TAIL);
+    scene.task.refused("not yet".into());
+    scene.puts_on(TAIL);
+    scene.waits_for(SECOND * 30);
+    assert!(!scene.task.is_asking());
+    scene.task.refused("about no piece".into());
+    scene.passes(SECOND * 30);
+    for (reason, pause) in [("second", 90), ("third", 20)] {
+        scene.asks_for(SCARF);
+        scene.task.refused(reason.into());
+        scene.waits_for(SECOND * pause);
+        scene.passes(SECOND * pause);
+    }
+    let refused = PieceState::Refused("third".into());
+    scene.ends_with(&[(refused, 3), (WORN, 0), (WORN, 1)]);
+}
+
+#[test]
+fn a_piece_that_comes_off_ends_the_repair() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.takes_off(HAT);
+    scene.puts_on(SCARF);
+    scene.ends_with(&[(WORN, 1), (PieceState::CameOff, 0), (MISSING, 0)]);
+}
+
+#[test]
+fn a_large_outfit_ends_in_time() {
+    let outfit: Vec<u128> = (1..=512).collect();
+    let mut scene = Scene::dressed(true, &[HAT], &outfit);
+    let started = scene.now;
+    let mut asked = 0;
+    loop {
+        match scene.step() {
+            Step::Wait(until) => scene.now = until,
+            Step::Wear(_) => asked += 1,
+            Step::Describe(_) => panic!("nothing to describe"),
+            Step::Done => break,
+        }
+    }
+    assert!(scene.now - started < SECOND * 60 * 20);
+    let pieces = scene.ends().pieces.unwrap();
+    assert_eq!(pieces.len(), 512);
+    let silent = pieces.iter().filter(|p| p.state == PieceState::NoAnswer);
+    assert_eq!(silent.count(), asked);
+    assert!(pieces.iter().skip(1 + asked).all(|p| p.state == MISSING));
+}
+
+#[test]
+fn a_piece_that_is_gone_is_neither_missing_nor_asked_for() {
+    let mut scene = Scene::dressed(true, &[HAT], &[]);
+    let mut pieces = saved(&[HAT, SCARF, TAIL]);
+    pieces[1].found = Found::Gone;
+    scene.task.saved(Some(pieces.clone()), scene.now);
+    scene.puts_on(TAIL);
+    scene.ends_with(&[(WORN, 0), (PieceState::Gone, 0), (WORN, 0)]);
+
+    let mut scene = Scene::dressed(true, &[HAT], &[]);
+    pieces[2].found = Found::Unanswered;
+    scene.task.saved(Some(pieces), scene.now);
+    scene.passes(SECOND * 60);
+    scene.ends_with(&[(WORN, 0), (PieceState::Gone, 0), (UNKNOWN, 0)]);
+}
+
+#[test]
+fn debug_output_names_nothing() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.task.refused("Cannot attach Secret Name".into());
+    let outfit = scene.task.outfit(&scene.wardrobe);
+    let PieceState::Refused(_) = &outfit.pieces.as_ref().unwrap()[0].state else {
+        panic!("{outfit:?}");
+    };
+    let shown = format!("{outfit:?}");
+    assert!(shown.contains("Refused([hidden])") && shown.contains("Worn { point: 7, .. }"));
+    for secret in ["Secret", "Cannot", "0000"] {
+        assert!(!shown.contains(secret), "found {secret}");
+    }
+}

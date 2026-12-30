@@ -332,7 +332,7 @@ pub(crate) fn authenticate(
                 "{}{EXTENDED_ERRORS}{}{}",
                 route.device,
                 login::consent(agree.terms, agree.notice),
-                login::BUDDY_LIST
+                login::OPTIONS
             ),
         );
         *accepted = agree;

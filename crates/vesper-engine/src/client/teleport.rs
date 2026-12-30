@@ -80,6 +80,8 @@ impl Client {
             .sends
             .accepted(request, SendKind::Teleport);
         state.next_listener = Some(next);
+        #[cfg(feature = "outfit")]
+        state.interrupt_outfit();
         state.flush_and_wake();
         Ok(request)
     }
@@ -185,6 +187,8 @@ impl State {
             services: Some(services),
             #[cfg(feature = "nearby-avatars")]
             crowd: crate::nearby::Crowd::new(Uuid::from_bytes(link.agent.agent_id)),
+            #[cfg(feature = "outfit")]
+            wardrobe: crate::outfit::Wardrobe::new(Uuid::from_bytes(link.agent.agent_id)),
         });
         Some(())
     }
