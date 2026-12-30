@@ -95,7 +95,7 @@ cargo run --locked -p vesper-engine --example outfit \
 
 The numbers follow the inventory's order. They stay the same between runs while the saved outfit does, as long as the inventory keeps its order. Add `--wear` to ask for what is missing after the first report. `second-life` in place of the address signs in to the live service. That needs the account owner's approval each time.
 
-Compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful. The example then asks for nothing, even with `--wear`. A program that calls `wear_missing` has to compare them itself. If `listed` is `None`, the report had no such cross-check.
+Compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful. The example then asks for nothing, even with `--wear`. The example compares only the report it has just printed. `wear_missing` checks again and never compares the two, so a program has to do that itself, and a list that arrives later stops nothing. If `listed` is `None`, the report had no such cross-check.
 
 | Report | Meaning |
 | --- | --- |
