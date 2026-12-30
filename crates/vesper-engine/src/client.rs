@@ -1105,6 +1105,15 @@ impl Client {
         Ok(())
     }
 
+    /// What the region was told about the avatar and what it has reported since she entered it, to
+    /// find out why [`sit`](Self::sit) or [`check_outfit`](Self::check_outfit) lacks evidence. None
+    /// outside a region, so ask before a logout. The counts start over in the next region. It has
+    /// no names, IDs or positions, and `Display` gives one line for a log.
+    #[cfg(any(feature = "sitting", feature = "outfit"))]
+    pub fn avatar_reports(&self) -> Option<vesper_proto::AvatarReports> {
+        lock(&self.state).session.avatar_reports(clock::now())
+    }
+
     /// Whether the current or most recent login reached automatic cleanup
     /// because region entry failed. Independent of logout confirmation.
     pub fn entry_failed(&self) -> bool {
@@ -1363,8 +1372,12 @@ fn run(shared: &Arc<Shared>, mut poll: Poll, waker: &Arc<Waker>) {
 impl State {
     fn new(owed: Arc<Mutex<Owed>>) -> Self {
         let events = lock_owed(&owed).events.clone();
+        let mut session = Session::new();
+        if cfg!(any(feature = "sitting", feature = "outfit")) {
+            session.report_own_avatar();
+        }
         Self {
-            session: Session::new(),
+            session,
             number: CLIENTS.fetch_add(1, Ordering::Relaxed),
             inbox: Inbox::default(),
             link: None,

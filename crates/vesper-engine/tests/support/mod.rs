@@ -98,7 +98,9 @@ pub(crate) fn receive(region: &UdpSocket) -> Packet {
 pub(crate) fn receive_reliable(region: &UdpSocket) -> Packet {
     loop {
         let packet = receive(region);
-        if packet.reliable {
+        if let Message::AgentThrottle { .. } = packet.message {
+            reply(region, 0, Message::PacketAck(vec![packet.sequence]));
+        } else if packet.reliable {
             return packet;
         }
     }

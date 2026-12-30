@@ -34,9 +34,17 @@ impl Client {
     /// first.
     ///
     /// Success means that the region answered with a seat and reported the avatar as attached to
-    /// something. [`Seated`](crate::Seated) says whether it named this object. Many regions say nothing about an object that is unknown or too far away. That
-    /// ends as [`SitFailure::NoAnswer`](crate::SitFailure::NoAnswer). For 30 seconds after it, this
-    /// returns [`SitError::Busy`].
+    /// something. [`Seated`](crate::Seated) says whether it named this object.
+    ///
+    /// Without that proof the result says how far it came. Many regions say nothing about an object
+    /// that is unknown or too far away. That ends as
+    /// [`SitFailure::NoAnswer`](crate::SitFailure::NoAnswer). After
+    /// [`SitFailure::NotShown`](crate::SitFailure::NotShown) she may well be sitting there. For 30
+    /// seconds after either, this returns [`SitError::Busy`].
+    ///
+    /// Asking again later cannot pull her off a seat that the region has not shown. As long as she
+    /// may be on one, the region is not asked, and the same failure follows at once. If it has shown
+    /// her there by then, success follows at once.
     pub fn sit(&self, object: Uuid) -> Result<SendId, SitError> {
         let mut state = lock(&self.state);
         let request = state

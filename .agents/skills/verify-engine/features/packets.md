@@ -9,7 +9,7 @@ cargo test --locked -p vesper-proto --test packets
 cargo test --locked -p vesper-proto --test framing
 ```
 
-The first suite compares decoded fields and encoded bytes for 28 messages. It covers circuit setup, movement, region handshakes, pings, acknowledgements, nearby chat, instant messages, avatar profile requests and replies, online and offline notifications, map searches, teleport requests, cancellations and refusals, UUID name lookups, stored IM requests, group list requests and disconnects. It checks each shorter prefix against the allowed endings and flips each bit in turn.
+The first suite compares decoded fields and encoded bytes for more than 40 messages. It covers circuit setup, movement, sending rates, region handshakes, pings, acknowledgements, nearby chat, instant messages, avatar profile requests and replies, online and offline notifications, map searches, teleport requests, cancellations and refusals, UUID name lookups, stored IM requests, group list requests and disconnects. It checks each shorter prefix against the allowed endings and flips each bit in turn.
 
 The second suite checks malformed packets, lengths, zero coding, unknown messages, extensions and 8,192 deterministic random inputs. See [ACK framing](../../verify-ack-framing/SKILL.md) for the exhaustive trailer check and its limits.
 

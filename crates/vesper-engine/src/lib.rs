@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exchanges nearby chat and instant messages with a simulator.
 //! The engine has no user interface and requests no world detail, except about an outfit on
-//! request. Friend pictures load only on explicit request.
+//! request. With the `sitting` or `outfit` feature it has each region report the avatar herself.
+//! Friend pictures load only on explicit request.
 //!
 //! Each [`Client`] is one avatar. Logging in returns who it is. Everything after that arrives, in
 //! order, on the receiver made with the client.
@@ -79,6 +80,8 @@ pub use nearby::{Nearby, NearbyAvatar, NearbyEvent, Position};
 #[cfg(feature = "outfit")]
 pub use outfit::{Evidence, Outfit, Piece, PieceState, Worn};
 pub use uuid::Uuid;
+#[cfg(any(feature = "sitting", feature = "outfit"))]
+pub use vesper_proto::AvatarReports;
 #[cfg(feature = "region-events")]
 pub use vesper_proto::TeleportFailure;
 pub use vesper_proto::{CloseReason, SendId};

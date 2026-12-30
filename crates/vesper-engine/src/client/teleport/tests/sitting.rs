@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     SitError, SitFailure,
     client::{
+        crash_tests::hears_where_she_looks,
         sit::tests::{CHAIR, THERE, attached_to, offer, sat},
         support::receive,
     },
@@ -52,6 +53,9 @@ fn she_stands_up_to_leave_and_sits_again_where_she_arrives() {
     assert_eq!(trip.next(), Event::Stood);
     trip.arrive();
     assert_eq!(trip.next(), arrived(request, "Mesa"));
+    hears_where_she_looks(&trip.mesa.socket);
+    let reports = trip.client.avatar_reports().unwrap();
+    assert_eq!((reports.first_reported, reports.seat_requests), (None, 0));
 
     let request = trip.client.sit(CHAIR).unwrap();
     hears_a_request_to_sit(&trip.mesa.socket, 30);

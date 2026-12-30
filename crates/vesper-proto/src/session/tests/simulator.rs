@@ -74,7 +74,7 @@ pub fn alert(message: &str) -> Message {
     })
 }
 
-pub fn agent(login: u8) -> AgentData {
+pub const fn agent(login: u8) -> AgentData {
     AgentData {
         agent_id: [0x11; 16],
         session_id: [login; 16],

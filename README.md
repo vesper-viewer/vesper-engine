@@ -220,7 +220,7 @@ A `Position` has `x` and `y` in whole meters and a `height` in steps of four met
 
 ## Sitting
 
-With the optional `sitting` feature, a program can ask the avatar to sit on an object. This has been tested on local OpenSimulator regions only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/sit.md#protocol-evidence-and-limits).
+With the optional `sitting` feature, a program can ask the avatar to sit on an object. This works on local OpenSimulator regions. It has not worked on Second Life yet, so see [what is still a guess](.agents/skills/verify-engine/features/sit.md#protocol-evidence-and-limits).
 
 Call `sit(object)` with the ID of an object in the avatar's region. It returns a request ID, or an error if nothing was asked. Only one request runs at a time, and none during a teleport. `Event::Sat { request, result }` with that ID arrives once, within 10 seconds. The object decides where on it she sits. If she already sits there, the last answer comes again at once, unless the engine has told her to stand since. If she sits elsewhere, she stands up first.
 
@@ -229,9 +229,12 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 | `SitFailure` | What to do |
 | --- | --- |
 | `Refused(reason)` | She did not sit down. Show or log the reason. |
-| `NoAnswer` | Regions often say nothing about an object that is unknown or too far away. Check the ID. She can still sit down late without another event. For the next 30 seconds `sit` returns `Busy` for any object, because the engine could not tell a late answer from a new one. |
+| `NoAnswer` | The region offered no seat. Regions often say nothing about an object that is unknown or too far away. Check the ID. |
+| `NotShown` | The region offered a seat and never showed her on it. She may sit there. |
 | `Interrupted` | A teleport, a logout or the end of the session came first. If the region then refuses the teleport, `sit` returns `Busy` for up to 30 seconds. |
 
+- **Asking again.** After `NoAnswer` or `NotShown` she can still sit down late without another event. For 30 seconds `sit` returns `Busy` for any object, because the engine could not tell a late answer from a new one. After that, asking again is safe. While she may sit on a seat that the region has not shown, the engine sends nothing and the same failure comes back at once. A teleport ends that.
+- **Diagnostics.** `avatar_reports()` counts what the region was told and what it reported since she arrived. Its `Display` line has no names, IDs or positions. With `sitting` or `outfit`, the engine sends an `AgentUpdate` every second so that the region reports her.
 - **Standing up.** `Event::Stood` arrives when the region reports that she left the seat. This adds no network traffic. There is no event for a seat that `Sat` did not confirm.
 - **Teleport.** The engine stands her up just before it asks the region to move her, so `Stood` can arrive before `Teleported`. An unknown or offline destination leaves her seated. If the region refuses to move her, she can be left standing. After a teleport, ask her to sit again.
 - **Movement.** She does not walk to the object. Sitting on the ground is not supported.
@@ -239,7 +242,7 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 
 ## Missing attachments
 
-With the optional `outfit` feature, a program can compare the [saved outfit](GLOSSARY.md) with what the region shows on the avatar, and ask for the attachments that are missing. This has been tested on a local OpenSimulator region only. Second Life may behave differently, so see [what is still a guess](.agents/skills/verify-engine/features/outfit.md#protocol-evidence-and-limits).
+With the optional `outfit` feature, a program can compare the [saved outfit](GLOSSARY.md) with what the region shows on the avatar, and ask for the attachments that are missing. This works on a local OpenSimulator region. On Second Life one check got no evidence, so see [what is still a guess](.agents/skills/verify-engine/features/outfit.md#protocol-evidence-and-limits).
 
 1. Call `check_outfit()` while the session is active. It returns a request ID, or an error if nothing was asked. Only one check or repair runs at a time, and none during a teleport. It changes nothing.
 2. Read `Event::Outfit { request, outfit }`. It arrives once, at once if everything is worn and within about two minutes otherwise. `outfit.pieces` lists the attachments in the saved outfit, and `outfit.worn` what the region shows on her.
@@ -259,6 +262,7 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 - **Interrupted.** A teleport, a logout or the end of the session ends a check or repair with `outfit.interrupted` set. Ask again in the next region.
 - **Nothing else changes.** A failure here never ends the session and never delays chat, teleports or sitting.
 - **What it reads.** Only the names of the top folders, the saved outfit's folder and the items it names. After the [iPhone sign-in](#iphone-sign-in) the saved outfit cannot be read, so `pieces` is `None`.
+- If a piece stays `Unknown`, [`avatar_reports()`](#sitting) shows whether the region reported the avatar at all.
 - `Debug` and `Display` output of an `Outfit` has counts and positions only, so you can log it. Names, IDs and reasons never appear in errors, logs or `Debug` output. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
 
 ## Conferences

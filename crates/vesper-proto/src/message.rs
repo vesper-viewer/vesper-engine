@@ -354,11 +354,19 @@ pub enum Message {
     /// The region offers a seat on this object. Where the seat and the camera go is left out.
     /// An unreadable one decodes like [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
     AvatarSitResponse(ObjectId),
-    /// What the avatar's controls are doing. The avatar faces east, and the camera is at the
-    /// region's corner with the shortest view.
+    /// What the avatar's controls are doing and where the camera is, in meters from the region's
+    /// corner. The avatar faces east and the view is as short as it can be.
     AgentUpdate {
         agent: AgentData,
+        camera: [f32; 3],
         control_flags: u32,
+    },
+    /// How much of each kind of data the region may send, in bits per second. In order: resent
+    /// packets, land, wind, clouds, objects, textures and assets.
+    AgentThrottle {
+        agent: AgentData,
+        circuit_code: u32,
+        rates: [f32; 7],
     },
     /// Simulators send this unasked. An unreadable one decodes like
     /// [`CoarseLocationUpdate`](Self::CoarseLocationUpdate).
@@ -410,12 +418,14 @@ const SIT: u32 = 7;
 pub(crate) const OBJECT_UPDATE: u32 = 12;
 pub(crate) const OBJECT_UPDATE_COMPRESSED: u32 = 13;
 pub(crate) const OBJECT_UPDATE_CACHED: u32 = 14;
+pub(crate) const OBJECT_UPDATE_SHORT: u32 = 15;
 pub(crate) const KILL_OBJECT: u32 = 16;
-const SIT_RESPONSE: u32 = 21;
+pub(crate) const SIT_RESPONSE: u32 = 21;
 const REQUEST_OBJECTS: u32 = 0xff03;
 const COARSE_LOCATIONS: u32 = 0xff06;
 const USE_CIRCUIT: u32 = 0xffff_0003;
 const VIEWER_CHAT: u32 = 0xffff_0050;
+const THROTTLE: u32 = 0xffff_0051;
 const SIM_CHAT: u32 = 0xffff_008b;
 const ALERT: u32 = 0xffff_0086;
 const HANDSHAKE: u32 = 0xffff_0094;
@@ -448,8 +458,9 @@ const CLOSE: u32 = 0xffff_fffd;
 /// `RezSingleAttachmentFromInventory`, LibreMetaverse's `ATTACHMENT_ADD`).
 const ADD_AT_LAST_POINT: u8 = 0x80;
 
-/// The shortest view that OpenSimulator allows (`ScenePresence.DrawDistance`).
-const VIEW_METERS: f32 = 32.;
+/// Enough for the region to report the avatar herself, and it reports few other objects.
+/// OpenSimulator treats it as 32 (`ScenePresence.DrawDistance`).
+const VIEW_METERS: f32 = 1.;
 
 pub(crate) fn read_id(r: &mut Reader) -> Result<u32, Error> {
     let id = match r.byte()? {
@@ -595,12 +606,25 @@ impl Message {
             SIT => Self::AgentSit(AgentData::read(&mut r)?),
             AGENT_UPDATE => {
                 let agent = AgentData::read(&mut r)?;
-                let _rotations_state_camera_and_view: [u8; 77] = r.array()?;
+                let _rotations_and_state: [u8; 25] = r.array()?;
+                let camera = r.floats()?;
+                let _camera_axes_and_view: [u8; 40] = r.array()?;
                 let control_flags = r.u32()?;
                 let _flags = r.byte()?;
                 Self::AgentUpdate {
                     agent,
+                    camera,
                     control_flags,
+                }
+            }
+            THROTTLE => {
+                let agent = AgentData::read(&mut r)?;
+                let circuit_code = r.u32()?;
+                let _generation = r.u32()?;
+                Self::AgentThrottle {
+                    agent,
+                    circuit_code,
+                    rates: Reader(r.short()?).floats()?,
                 }
             }
             REQUEST_OBJECTS => Self::RequestMultipleObjects {
@@ -951,19 +975,32 @@ impl Message {
             }
             Self::AgentUpdate {
                 agent,
+                camera,
                 control_flags,
             } => {
                 start(w, AGENT_UPDATE);
                 agent.write(w);
-                let (body, head, camera) = ([0.; 3], [0.; 3], [0.; 3]);
+                let (body, head) = ([0.; 3], [0.; 3]);
                 w.floats(&[body, head].concat());
                 w.0.push(0);
-                w.floats(&camera);
+                w.floats(camera);
                 let (ahead, left, up) = ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]);
                 w.floats(&[ahead, left, up].concat());
                 w.floats(&[VIEW_METERS]);
                 w.0.extend(control_flags.to_le_bytes());
                 w.0.push(0);
+            }
+            Self::AgentThrottle {
+                agent,
+                circuit_code,
+                rates,
+            } => {
+                start(w, THROTTLE);
+                agent.write(w);
+                w.0.extend(circuit_code.to_le_bytes());
+                w.0.extend([0; 4]);
+                w.0.push(count(size_of_val(rates))?);
+                w.floats(rates);
             }
             Self::ObjectUpdate(objects) => {
                 start(w, OBJECT_UPDATE);
@@ -1044,8 +1081,8 @@ impl Message {
             }
             Self::Unknown { id, payload } => {
                 match *id {
-                    AGENT_UPDATE | REQUEST_SIT | SIT | USE_CIRCUIT | VIEWER_CHAT | SIM_CHAT
-                    | HANDSHAKE | HANDSHAKE_REPLY | KICK | COMPLETE_MOVEMENT
+                    AGENT_UPDATE | REQUEST_SIT | SIT | USE_CIRCUIT | VIEWER_CHAT | THROTTLE
+                    | SIM_CHAT | HANDSHAKE | HANDSHAKE_REPLY | KICK | COMPLETE_MOVEMENT
                     | MOVEMENT_COMPLETE | LOGOUT | LOGOUT_REPLY | IM | ACK | PROFILE_REQUEST
                     | PROFILE_REPLY | NAME_REQUEST | NAME_REPLY | RETRIEVE | AGENT_DATA_REQUEST
                     | ONLINE | OFFLINE | CLOSE | MAP_NAME_REQUEST | MAP_BLOCK_REPLY

@@ -13,6 +13,8 @@ scripts/test-chat --outfit
 
 `scripts/test-chat --outfit 38` does the same with 38 attachments.
 
+The region has to report the avatar and her attachments first. [Getting her reported](sit.md#getting-her-reported) says what the engine sends for that, with either feature, and how `Client::avatar_reports` shows what came of it.
+
 ## What counts as proof
 
 A piece is **worn** when the region describes an object that names the piece's inventory item and has the avatar as its parent. The name is the object's `AttachItemID`. The parent is the avatar's own number in the region, so the region has to describe her first.
@@ -56,6 +58,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | One piece is not shown | `Missing` once the evidence is complete |
 | During a repair, the region mentions an object of hers and never describes it | Nothing more is asked for. A piece that was not asked for is `Unknown`. |
 | It is shown late, before that | `Worn` |
+| The region reports nothing until it gets an `AgentUpdate` | `Worn` |
 | The avatar, or anything on her, was never reported | `Unknown` after 120 seconds |
 | The inventory cannot be read | `pieces: None`. `worn` still lists what is on her. |
 | The region says that it cannot attach a piece | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
@@ -82,7 +85,7 @@ The `whole_session` test includes a check and a repair. No item name, item ID or
 3. The test takes the third box off. The next check waits until the evidence is complete and reports only that piece missing. Ada and Ben chat.
 4. `wear_missing` asks once and the box comes back. The other seven are the same objects as before. Ada and Ben chat.
 5. She logs out before the region has saved that change, so the region does not restore the third box next time.
-6. The [`outfit` example](#check-an-outfit-by-position) signs in with `--wear`. It reports the third piece missing, asks once and reports it worn. No name or ID is in its output.
+6. The [`outfit` example](#check-an-outfit-by-position) signs in with `--wear`. It reports the third piece missing, asks once and reports it worn. No name or ID is in its output. After each report it prints the line from `avatar_reports`.
 
 The local region cannot show these parts.
 
@@ -92,7 +95,7 @@ The local region cannot show these parts.
 
 ## Check an outfit by position
 
-The `outfit` example signs in, prints one report and signs out. It prints counts and a numbered line for each piece, never a name or an ID.
+The `outfit` example signs in, prints one report and signs out. It prints counts, a numbered line for each piece and the line from `avatar_reports`, never a name or an ID.
 
 ```sh
 cargo run --locked -p vesper-engine --example outfit \
@@ -133,7 +136,8 @@ A removal of her can also go unnoticed. The region would have to describe her, r
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
-- Whether the region describes the avatar's own attachments to a client that never sends its camera position. Without that, every piece not shown is `Unknown`.
+- Whether Second Life describes the avatar and her attachments to this engine now. A view of one meter is known to be enough for another client to see its own avatar. Whether it is enough for attachments is unknown. If she is reported and `worn` is empty, widen the view before anything else. Without reports, every piece not shown is `Unknown`.
+- Whether `listed` has a value now. The region held it back while the reply to its handshake had no flag.
 - Whether 60 and 20 seconds are long enough for a slow region.
 - Whether the region reports `AttachItemID` for every attachment.
 - Whether the region ever sends only one of the two reports above for something that she wears.
@@ -141,4 +145,4 @@ Public documentation does not settle the following. Treat each as a guess until 
 - Whether the region attaches a piece again that it believes she already wears.
 - How it words a refusal, and whether it uses `AlertMessage`. The engine does not read `AgentAlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions wearing or attaching ends the current attempt as `Refused`.
 
-Nothing here has contacted Second Life. How the live service behaves is unverified.
+A check has run on Second Life once, before the engine sent any `AgentUpdate`. The region reported neither the avatar nor any object in two minutes, and `listed` was `None`. This version is unverified there.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod model;
 mod objects;
+mod own_avatar;
 mod posture;
 mod posture_model;
 mod received;
@@ -549,10 +550,12 @@ fn the_simulator_can_end_the_session() {
 }
 
 #[test]
-fn unreadable_datagrams_and_reserved_messages_change_nothing() {
+fn unreadable_datagrams_are_only_counted_and_reserved_messages_change_nothing() {
     let mut world = World::active();
-    let before = world.viewer.clone();
     let circuit = world.viewer.circuit().unwrap();
+    let mut counted = world.viewer.clone();
+    let region = counted.phase.connection(circuit).unwrap();
+    region.own_avatar.hear_undecodable();
     assert!(
         world
             .viewer
@@ -569,7 +572,7 @@ fn unreadable_datagrams_and_reserved_messages_change_nothing() {
         );
     }
     assert!(world.viewer.send(chat_out(1, "nul\0"), world.now).is_err());
-    assert!(world.viewer == before);
+    assert!(world.viewer == counted);
 }
 
 #[test]

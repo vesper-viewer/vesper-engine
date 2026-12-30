@@ -6,12 +6,23 @@ Run these commands on Linux with Python 3, Docker and Docker Compose. Use dispos
 
 ```sh
 cargo test --locked -p vesper-proto --lib posture
+cargo test --locked -p vesper-proto --lib own_avatar
 cargo test --locked -p vesper-engine --lib --all-features sit
 cargo test --locked -p vesper-engine --lib --all-features whole_session
 scripts/test-chat --sit
 ```
 
 After a change to the rules, also run the [session model](../../verify-session-rules/SKILL.md). It explores requests, offers, reports and refusals in every order.
+
+## Getting her reported
+
+A region decides what to tell a client. Nothing here works unless it reports the avatar herself. With `sitting` or `outfit`, the engine therefore does the following in every region she enters, by sign-in or teleport. Builds without either feature send none of it.
+
+1. `RegionHandshakeReply` has the flag `4`, which asks for the avatar's own appearance.
+2. `AgentThrottle` goes out once, reliably. It allows 360 kbit/s of object reports, 170 kbit/s of land and 150 kbit/s of resent packets, and the recommended least for everything else. OpenSimulator sends map answers with the land. With the least for land, a teleport just after arrival waited nine seconds for one.
+3. `AgentUpdate` goes out at once, then every second until she leaves or logs out. It is unreliable, because the next one replaces it. The camera stays where she arrived and sees one meter, the least that is known to work.
+
+`Client::avatar_reports` returns counts for the region she is in: how long she has been there, how many `AgentUpdate` messages went out, when the region first described her, how many reports of each kind arrived, and how many seats were asked for and offered. It has no name, ID, position or text from the region. Print its `Display` line once a minute in a live check, and after each `Event::Sat` and `Event::Outfit`.
 
 ## What counts as proof
 
@@ -29,7 +40,15 @@ Her reported position is never used.
 
 `Seated::same_object` says whether the offer named the object that the program asked for. An offer can name the root of a linked object instead, and the engine cannot tell that from an offer of an unrelated seat. So it counts as success, but says `false`.
 
-No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
+No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, `NotShown` and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
+
+Asking again after that must not pull her off a seat. She may sit there although the region never showed it, so the engine sends nothing and repeats the failure at once in these cases, until she arrives in a region again or a report settles it.
+
+- The region offered a seat and has not reported her since.
+- The region has never reported her.
+- The region offered nothing, has since reported her attached to something, and the program asks for the same object.
+
+If a late offer and report prove the seat, the next request for it is `Ok` at once. Otherwise the region is asked again.
 
 ## Unit checks
 
@@ -39,10 +58,13 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | --- | --- |
 | She stands. The region offers the seat and reports her attached, in either order. | `Ok` |
 | The offer names another object | `Ok` with `same_object: false` |
-| Only one of the two arrives | `NoAnswer` after 10 seconds |
+| The offer arrives and no report shows her there | `NotShown` after 10 seconds |
+| A report arrives without an offer | `NoAnswer` after 10 seconds |
 | The region alerts that she cannot sit | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
 | The region says nothing, as for an unknown object | `NoAnswer` after 10 seconds |
-| The program asks for any object within 30 seconds of `NoAnswer` | `Busy`. A late offer, report or refusal gives no `Sat`. If she still had an earlier seat, a report that she left it gives `Stood`. |
+| The program asks for any object within 30 seconds of `NoAnswer` or `NotShown` | `Busy`. The engine takes a late offer. A late offer, report or refusal gives no `Sat`. If she still had an earlier seat, a report that she left it gives `Stood`. |
+| The program asks again later and she may sit on a seat that was not shown | The same failure at once. Nothing is sent. |
+| The region reports nothing until it gets an `AgentUpdate`, or the first one is lost | She is reported after the next one. `Ok` |
 | An offer or refusal arrives that is older than the newest packet known when the program asked | Ignored |
 | A report arrives that is older than that | It never counts as the new seat. One that says she stood by then can let a newer report count. |
 | She already sits there | `Ok` at once. Nothing is sent. |
@@ -52,7 +74,7 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | The region stands her up | `Stood` |
 | A teleport, logout, closing region or crash | `Interrupted`, before any `Closed` |
 
-A teleport stands her up just before it asks the region to move her. An unknown or offline destination leaves her seated. A session that never asked to sit sends no movement controls.
+A teleport stands her up just before it asks the region to move her. An unknown or offline destination leaves her seated. A session that never asked to sit sends `AgentUpdate` without movement controls only.
 
 The `whole_session` test includes a request to sit. The object's ID may not appear in the log or `Debug` output.
 
@@ -60,7 +82,7 @@ The `whole_session` test includes a request to sit. The object's ID may not appe
 
 `scripts/test-chat --sit` starts the [teleport regions](teleport.md#the-disposable-regions) and loads a chair and a fountain from `tools/opensim/seats.xml` into Welcome Area. Check the transcript for these results.
 
-1. Ada sits on a chair about 14 meters away. Ben's list of nearby avatars moves her there. They chat.
+1. Ada sits on a chair about 14 meters away. Ben's list of nearby avatars moves her there. They chat. The line from `avatar_reports` says that she was reported and is attached, with one seat requested and one offered.
 2. She teleports to Mesa while seated. She hears `Stood`, then arrives. Ben follows and they chat.
 3. Both return. She sits on the chair again and Ben sees her there.
 4. The region's console stands her up. She hears `Stood`.
@@ -74,6 +96,9 @@ Each request prints its result and how long it took.
 ## Protocol evidence and limits
 
 - Linden Lab's [message template](https://github.com/secondlife/master-message-template) defines `AgentRequestSit`, `AvatarSitResponse`, `AgentSit`, `AgentUpdate`, `ObjectUpdate` and `AlertMessage`. No answer carries a number that ties it to a request.
+- Linden Lab's [`AgentUpdate` page](https://wiki.secondlife.com/wiki/AgentUpdate) says that the message is required "on a regular basis" and that objects beyond its view distance are not sent. The template says that the region starts to send objects after `RegionHandshakeReply`. The page on [server-side appearance](https://wiki.secondlife.com/wiki/Project_Sunshine-Server_Side_Appearance) says that a region holds back the avatar's own appearance until the reply shows that the viewer supports it. It does not name the flag. `4` is `SelfAppearanceSupport` in [LibreMetaverse](https://github.com/cinderblocks/libremetaverse).
+- A client that sends these three messages, looks one meter far and sends an `AgentUpdate` every second has been seen to get reports of its own avatar on Second Life. That is an observation of another client, not a test of this engine. Which of the three the region needs is unknown.
+- OpenSimulator reports her without any of this, so the disposable regions cannot show that it helps. The scripted regions that stay silent until an `AgentUpdate` show only that the engine sends it.
 - The engine sends a zero offset, so an object with a [sit target](https://create.secondlife.com/script-reference/functions/llsittarget/) decides where she sits. The region chooses a spot on an object without one.
 - Linden Lab says that a script [cannot teleport a seated avatar](https://create.secondlife.com/script-reference/functions/llteleportagent/). It does not say what happens when a viewer asks, so the engine always stands her up first.
 - OpenSimulator [seats her](https://github.com/opensim/opensim/blob/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d/OpenSim/Region/Framework/Scenes/ScenePresence.cs) as soon as it sends the offer. It names a linked object by its root and says nothing about an unknown object.
@@ -83,7 +108,9 @@ One false success remains possible. The region itself moves her to another seat 
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
-- Whether the region sends the avatar's own `ObjectUpdate` to a client that never sends its camera position. Without it, every request ends as `NoAnswer`, even if she sits.
+- Whether Second Life reports the avatar to this engine now. Without a report, every offered seat ends as `NotShown`, even if she sits.
+- How slow `AgentUpdate` can be. One a second costs about 70 bytes a second. A slower one could be too rare for the region, and no public source says where that starts.
+- Whether a request to sit that is repeated, or an animation that nothing finishes after she arrives, can make her disappear for others.
 - Whether the report comes before or after the offer. Either order works if she stands, or once the region reports that she stood up. Otherwise the offer has to come first.
 - Whether the region needs `AgentSit` after the offer.
 - Which ID the offer has, for a linked object or any other. Check `same_object` for the seat she normally takes. If the region offers an unrelated seat, a success with `same_object: false` is wrong and this rule has to change.
@@ -92,4 +119,18 @@ Public documentation does not settle the following. Treat each as a guess until 
 - Whether a teleport works from a seat, and whether standing first is needed or enough.
 - Whether the region reports it when something else stands her up.
 
-Nothing here has contacted Second Life. How the live service behaves is unverified.
+### What a live check can settle
+
+A live check needs the account owner's approval. Use one sign-in and one request to sit, and print the line from `avatar_reports` before the request, after its result and once a minute.
+
+| Line and result | Meaning |
+| --- | --- |
+| Own avatar never reported, `AgentUpdate` count grows | The region wants something else. Look at whether any object report arrived. Do not ask for a seat again. |
+| Own avatar never reported, no object reports, undecodable or unreadable above zero | Reports arrive and the decoder does not read them. |
+| `Ok`, attached: yes | The seat works. |
+| `NotShown`, one offered | The region offered a seat and did not show her on it. Have someone look at her. |
+| `NoAnswer`, none offered | The region said nothing. Check the object's ID and her distance. |
+
+If she disappears for others, stop asking, keep the last line and log out.
+
+The engine with sitting has been tried on Second Life once, before it sent any `AgentUpdate`. No request got proof and she was never reported. This version is unverified there.

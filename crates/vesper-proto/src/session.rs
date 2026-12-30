@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod own_avatar;
 mod posture;
 mod teleport;
 #[cfg(test)]
@@ -10,6 +11,8 @@ use crate::{
     circuit::{Circuit, Purpose, Receipt},
     message::{KILL_OBJECT, OBJECT_UPDATE, OBJECT_UPDATE_CACHED, OBJECT_UPDATE_COMPRESSED},
 };
+pub use own_avatar::AvatarReports;
+use own_avatar::OwnAvatar;
 use posture::Posture;
 pub use posture::{Seated, SitFailure};
 use std::{collections::VecDeque, time::Duration};
@@ -247,6 +250,7 @@ pub struct Session {
     events: VecDeque<Event>,
     sends: u64,
     circuits: u32,
+    reports_own_avatar: bool,
 }
 
 #[cfg(not(test))]
@@ -288,6 +292,7 @@ struct Connection {
     circuit: Circuit,
     stage: Stage,
     posture: Posture,
+    own_avatar: OwnAvatar,
     cleanup_on_entry_failure: bool,
 }
 
@@ -388,6 +393,7 @@ impl Session {
             return Err(SessionError::NoLogin);
         };
         let mut here = Connection::open(self.next_circuit(), pass, now);
+        here.own_avatar.wanted = self.reports_own_avatar;
         here.cleanup_on_entry_failure = cleanup_on_entry_failure;
         if cancelled {
             here.request_logout(now);
@@ -567,6 +573,7 @@ impl Session {
                 | Message::AgentRequestSit { .. }
                 | Message::AgentSit(_)
                 | Message::AgentUpdate { .. }
+                | Message::AgentThrottle { .. }
         ) {
             return Err(SessionError::Reserved);
         }
@@ -579,8 +586,9 @@ impl Session {
         Ok(id)
     }
 
-    /// Handles one datagram from a circuit's simulator. An unreadable one changes nothing, and
-    /// neither does one from a circuit the session no longer [holds](Self::holds).
+    /// Handles one datagram from a circuit's simulator. An unreadable one is only counted for
+    /// [`avatar_reports`](Self::avatar_reports). One from a circuit the session no longer
+    /// [holds](Self::holds) changes nothing.
     pub fn receive(
         &mut self,
         circuit: CircuitId,
@@ -590,7 +598,11 @@ impl Session {
         if !self.holds(circuit) {
             return Ok(());
         }
-        let packet = Packet::decode(datagram)?;
+        let packet = Packet::decode(datagram).inspect_err(|_| {
+            if let Some(connection) = self.phase.connection(circuit) {
+                connection.own_avatar.hear_undecodable();
+            }
+        })?;
         self.expire_journey(now);
         self.expire_sit(now);
         let Some(connection) = self.phase.connection(circuit) else {
@@ -607,6 +619,9 @@ impl Session {
                 Purpose::Send(id) => self.events.push_back(Event::Acknowledged(id)),
                 Purpose::EnterRegion | Purpose::Teleport | Purpose::Sit | Purpose::Other => {}
             }
+        }
+        if let Some(message) = &new_message {
+            connection.own_avatar.hear(message);
         }
         let turn = new_message
             .and_then(|message| connection.handle(message, sequence, &mut self.events, now));
@@ -636,6 +651,7 @@ impl Session {
     pub fn tick(&mut self, now: Duration) {
         self.expire_journey(now);
         self.expire_sit(now);
+        self.phase.update_agents(now);
         let Phase::Online(online) = &self.phase else {
             return;
         };
@@ -700,7 +716,13 @@ impl Session {
         };
         online
             .held()
-            .flat_map(|connection| [Some(connection.timeout()), connection.circuit.deadline()])
+            .flat_map(|connection| {
+                [
+                    Some(connection.timeout()),
+                    connection.circuit.deadline(),
+                    connection.next_agent_update(),
+                ]
+            })
             .chain([
                 online.journey.as_ref().map(Journey::deadline),
                 online.here.posture.deadline(),
@@ -833,6 +855,7 @@ impl Connection {
             circuit: Circuit::new(now),
             stage: Stage::Opening { greeted: false },
             posture: Posture::default(),
+            own_avatar: OwnAvatar::default(),
             cleanup_on_entry_failure: false,
         };
         connection.send_control(
@@ -878,7 +901,19 @@ impl Connection {
         );
     }
 
-    fn hear_of_objects(&mut self, message: Message, position: i64, events: &mut VecDeque<Event>) {
+    fn hear_of_objects(
+        &mut self,
+        message: Message,
+        position: i64,
+        events: &mut VecDeque<Event>,
+        now: Duration,
+    ) {
+        if let Message::ObjectUpdate(objects) | Message::ObjectUpdateCompressed { objects, .. } =
+            &message
+            && let Some(her) = self.find_her(objects)
+        {
+            self.own_avatar.described(her, position, now);
+        }
         let mut tell = |report| {
             events.push_back(Event::Objects {
                 circuit: self.id,
@@ -1018,7 +1053,7 @@ impl Connection {
                 ..
             } => {
                 if !leaving {
-                    self.hear_of_objects(message, position, events);
+                    self.hear_of_objects(message, position, events, now);
                 }
                 return None;
             }
@@ -1040,6 +1075,11 @@ impl Connection {
             return None;
         }
         let entered = matches!(&message, Message::AgentMovementComplete { agent, .. } if *agent == self.agent);
+        if let Message::AgentMovementComplete { position, .. } = &message
+            && entered
+        {
+            self.own_avatar.camera = *position;
+        }
         let greeting = if let Message::RegionHandshake(region) = &message {
             self.region = Some(region.sim_name.clone());
             self.region_id = region.region_id;
@@ -1055,7 +1095,7 @@ impl Connection {
             self.send_control(
                 Message::RegionHandshakeReply {
                     agent: self.agent,
-                    flags: 0,
+                    flags: self.own_avatar.handshake_flags(),
                 },
                 Purpose::Other,
                 now,
@@ -1067,7 +1107,7 @@ impl Connection {
                 *moved |= entered;
                 *greeted |= greeting;
                 if *moved && *greeted {
-                    self.stage = Stage::Active;
+                    self.enter(now);
                     return Some(Turn::Entered);
                 }
             }
