@@ -339,6 +339,7 @@ impl World {
                 | Event::Message { .. }
                 | Event::Presence { .. }
                 | Event::Locations { .. }
+                | Event::Objects { .. }
                 | Event::Acknowledged(_)
                 | Event::Unconfirmed(_)
                 | Event::Teleported { .. } => {}

@@ -52,6 +52,13 @@ impl<'a> Reader<'a> {
         self.0.split_off(..len).ok_or(Error::Truncated)
     }
 
+    pub fn until_zero(&mut self) -> Result<&'a [u8], Error> {
+        let end = self.0.iter().position(|b| *b == 0);
+        let (text, rest) = self.0.split_at(end.ok_or(Error::Truncated)?);
+        self.0 = &rest[1..];
+        Ok(text)
+    }
+
     pub fn blocks<T>(
         &mut self,
         mut read: impl FnMut(&mut Self) -> Result<T, Error>,

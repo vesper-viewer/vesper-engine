@@ -1523,6 +1523,7 @@ impl State {
             }
             #[cfg(not(feature = "nearby-avatars"))]
             Proto::Locations { .. } => None,
+            Proto::Objects { .. } => None,
             Proto::Active => Some(Event::Active {
                 region: self.session.region().unwrap_or_default().to_owned(),
             }),

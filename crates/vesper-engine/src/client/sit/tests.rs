@@ -38,8 +38,11 @@ pub(crate) fn offer(object: Uuid) -> Message {
 
 pub(crate) fn attached_to(parent: u32) -> Message {
     Message::ObjectUpdate(vec![SceneObject {
+        number: 9,
         id: ObjectId(AGENT.agent_id),
         parent,
+        state: 0,
+        item: None,
     }])
 }
 

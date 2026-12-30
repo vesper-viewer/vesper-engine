@@ -132,8 +132,11 @@ fn success_says_when_the_offer_named_something_else() {
 #[test]
 fn half_a_proof_is_no_answer() {
     let someone_else = Message::ObjectUpdate(vec![crate::SceneObject {
+        number: 9,
         id: ObjectId([0x33; 16]),
         parent: 5,
+        state: 0,
+        item: None,
     }]);
     for answers in [
         vec![],
