@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Evidence, Worn};
+use super::{Evidence, Step, Worn};
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::Duration,
@@ -141,7 +141,9 @@ impl Wardrobe {
             return;
         }
         if self.forgotten >= Some(position) && !self.removed.contains_key(&number) {
-            return self.announced(number, false, position);
+            let her = self.avatar.as_ref();
+            let yours = her.is_none_or(|her| object.parent == her.number);
+            return self.announced(number, yours, position);
         }
         if remove_older(&mut self.announced, number, |held| {
             held.position <= position
@@ -311,7 +313,7 @@ impl Wardrobe {
     }
 
     /// The numbers to have described now.
-    pub fn take_undescribed(&mut self, now: Duration) -> Vec<u32> {
+    fn take_undescribed(&mut self, now: Duration) -> Vec<u32> {
         if now < self.next_request {
             return Vec::new();
         }
@@ -333,9 +335,19 @@ impl Wardrobe {
         numbers
     }
 
+    /// Waits, and has the region describe what it only mentioned.
+    pub fn wait(&mut self, until: Duration, now: Duration) -> Step {
+        let numbers = self.take_undescribed(now);
+        if !numbers.is_empty() {
+            return Step::Describe(numbers);
+        }
+        let describing = self.describing_until(now);
+        Step::Wait(describing.map_or(until, |due| due.min(until)))
+    }
+
     /// When [`take_undescribed`](Self::take_undescribed) can have more, or the last answer is
     /// overdue. None if nothing more can come.
-    pub fn describing_until(&self, now: Duration) -> Option<Duration> {
+    fn describing_until(&self, now: Duration) -> Option<Duration> {
         let waiting = self.announced.values();
         let waiting = waiting.filter(|announced| announced.may_answer(now));
         waiting

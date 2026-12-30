@@ -115,7 +115,7 @@ impl Task {
                 }
                 let asked = self.pieces.iter().flatten().nth(piece);
                 if until > now && asked.is_some_and(|piece| !piece.was_on) {
-                    return Step::Wait(until);
+                    return wardrobe.wait(until, now);
                 }
                 (round, piece + 1)
             }
@@ -124,7 +124,7 @@ impl Task {
                     return Step::Done;
                 }
                 if until > now {
-                    return Step::Wait(until);
+                    return wardrobe.wait(until, now);
                 }
                 if round + 1 == PAUSES.len() {
                     return Step::Done;
@@ -132,7 +132,7 @@ impl Task {
                 (round + 1, 0)
             }
         };
-        self.ask(round, first, now)
+        self.ask(round, first, wardrobe, now)
     }
 
     /// None once there is something to ask for.
@@ -165,17 +165,11 @@ impl Task {
         if now >= give_up {
             return Some(Step::Done);
         }
-        let numbers = wardrobe.take_undescribed(now);
-        Some(if numbers.is_empty() {
-            let describing = wardrobe.describing_until(now);
-            Step::Wait(describing.map_or(look_again, |until| until.min(look_again)))
-        } else {
-            Step::Describe(numbers)
-        })
+        Some(wardrobe.wait(look_again, now))
     }
 
     /// Asks for one piece at a time, so that an alert has at most one piece to be about.
-    fn ask(&mut self, round: usize, first: usize, now: Duration) -> Step {
+    fn ask(&mut self, round: usize, first: usize, wardrobe: &mut Wardrobe, now: Duration) -> Step {
         if !self.is_something_missing() {
             return Step::Done;
         }
@@ -194,7 +188,7 @@ impl Task {
         }
         let until = now + PAUSES[round];
         self.phase = Phase::Pausing { round, until };
-        Step::Wait(until)
+        wardrobe.wait(until, now)
     }
 
     /// Whether the repair ends, because nothing is missing, something came off or it took too long.

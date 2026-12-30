@@ -278,6 +278,7 @@ fn an_answer_without_the_folder_is_no_empty_outfit() {
             Some("<llsd><map/></llsd>".to_owned()),
             Some(folder(ELSEWHERE, "")),
             Some(folder(OUTFIT, "")),
+            Some(folder(OUTFIT, "<key>items</key><array><map/></array>")),
         ] {
             let mut requests = 0;
             let read = source.read(|url, request| {

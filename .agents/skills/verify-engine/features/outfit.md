@@ -31,7 +31,7 @@ A piece is **gone** if the inventory answered the request for its item without t
 
 ## What a repair does
 
-It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when something she wore comes off, and in any case 15 minutes after the check. These times are product choices. Second Life publishes none.
+It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off, and in any case 15 minutes after the check. These times are product choices. Second Life publishes none.
 
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 

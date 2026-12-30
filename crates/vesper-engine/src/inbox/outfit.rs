@@ -115,7 +115,8 @@ impl Source {
         let mut known: BTreeMap<Uuid, Entry> = BTreeMap::new();
         let mut saved = Vec::new();
         folder(&answer, outfit, |folder| {
-            for entry in items(folder)?.filter_map(Entry::read) {
+            let entries: Option<Vec<_>> = items(folder)?.map(Entry::read).collect();
+            for entry in entries? {
                 if entry.parent == Some(outfit) {
                     saved.push(entry);
                 } else {
@@ -298,7 +299,7 @@ fn items_in(answer: &str) -> Option<BTreeMap<Uuid, Option<Entry>>> {
 
 fn items<'a>(map: Node<'a, 'a>) -> Option<impl Iterator<Item = Node<'a, 'a>>> {
     let items = field(map, "items").filter(|items| items.has_tag_name("array"))?;
-    Some(items.children())
+    Some(items.children().filter(Node::is_element))
 }
 
 fn id(map: Node, name: &str) -> Option<Uuid> {

@@ -129,6 +129,11 @@ impl Scene {
         self.waits_for(SECOND * 10);
     }
 
+    fn asks_about(&mut self, number: u32) {
+        let step = self.wardrobe.wait(self.now, self.now);
+        assert!(matches!(step, Step::Describe(numbers) if numbers == [number]));
+    }
+
     fn passes(&mut self, time: Duration) {
         self.now += time;
     }
@@ -318,7 +323,12 @@ fn a_report_from_before_the_oldest_removal_it_remembers_is_checked() {
     let late = ObjectReport::Described(vec![scarf.clone()]);
     scene.wardrobe.hear(8, late, SECOND);
     assert_eq!(scene.wardrobe.items().len(), 1);
-    assert_eq!(scene.wardrobe.take_undescribed(scene.now), [scarf.number]);
+    scene.asks_about(scarf.number);
+    scene.passes(SECOND * 100);
+    scene.asks_about(scarf.number);
+    scene.passes(SECOND * 100);
+    let evidence = scene.wardrobe.is_complete(SECOND, scene.now);
+    assert_eq!(evidence, Err(None), "it could still be on her");
     let answer = ObjectReport::Described(vec![scarf]);
     scene.wardrobe.hear(11, answer, SECOND);
     assert_eq!(scene.wardrobe.items().len(), 2);
@@ -404,6 +414,24 @@ fn only_missing_pieces_are_asked_for_one_at_a_time() {
     scene.puts_on(TAIL);
     let evidence = scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
     assert!(evidence.complete);
+}
+
+#[test]
+fn a_piece_that_is_only_mentioned_during_a_repair_is_asked_about() {
+    for pause in [0, 10] {
+        let mut scene = missing_scarf_and_tail();
+        scene.asks_for(SCARF);
+        scene.passes(SECOND * 10);
+        scene.asks_for(TAIL);
+        scene.passes(SECOND * pause);
+        let scarf = attached(SCARF, HER_NUMBER);
+        scene.hears(mentioned(scarf.number, true));
+        assert!(matches!(scene.step(), Step::Describe(numbers) if numbers == [scarf.number]));
+        scene.waits_for(SECOND * 10);
+        scene.shows(vec![scarf]);
+        scene.puts_on(TAIL);
+        scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
+    }
 }
 
 #[test]
