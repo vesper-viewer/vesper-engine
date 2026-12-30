@@ -17,7 +17,7 @@ use std::{
 #[cfg(feature = "display-names")]
 pub(super) use requests::PendingName;
 #[cfg(feature = "display-names")]
-pub use requests::{DisplayName, NameError};
+pub use requests::{AvatarName, DisplayName, NameError};
 
 /// Second Life asks clients to keep requests short and gives no number.
 const BATCH: usize = 40;
@@ -226,6 +226,37 @@ mod requests {
 
     const REQUESTED_TIMEOUT: Duration = Duration::from_secs(10);
 
+    /// An avatar's display name and the username of its account. `Debug` hides both.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct AvatarName {
+        pub display_name: DisplayName,
+        /// The username that the name service gave for this avatar ID, whether or not a display
+        /// name is set. `None` if it gave no usable one. The engine never makes one up.
+        ///
+        /// Second Life documents these [formats]. An account with a first and last name has
+        /// `first.last`. A newer account with a single name has just `name`, without the last
+        /// name `Resident` that older parts of the grid add. Both are in lowercase. OpenSimulator
+        /// gives `First Last` instead, and `Name Resident`.
+        ///
+        /// To compare any of these forms, change both sides the same way: make them lowercase,
+        /// turn the space into a period and drop `.resident` from the end.
+        ///
+        /// No two accounts share a username, but the owner of an account can change it. Only the
+        /// avatar ID is permanent.
+        ///
+        /// [formats]: https://wiki.secondlife.com/wiki/Category:LSL_Avatar/Name
+        pub username: Option<String>,
+    }
+
+    impl std::fmt::Debug for AvatarName {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("AvatarName")
+                .field("display_name", &self.display_name)
+                .field("username", &self.username.as_ref().map(|_| "[hidden]"))
+                .finish()
+        }
+    }
+
     /// What to call an avatar. `Debug` hides the text.
     #[derive(Clone, PartialEq, Eq)]
     pub enum DisplayName {
@@ -280,10 +311,10 @@ mod requests {
     }
 
     impl Client {
-        /// Asks for any avatar's display name, friend or not. Exactly one
-        /// [`Event::DisplayName`] with this ID follows, within a minute. A name that the grid lets a client keep is answered
-        /// from memory until it expires. A teleport or a slow name service delays neither chat
-        /// nor any other event.
+        /// Asks for any avatar's display name and username, friend or not. Exactly one
+        /// [`Event::DisplayName`] with this ID follows, within a minute. An answer that the grid
+        /// lets a client keep is repeated from memory until it expires. A teleport or a slow name
+        /// service delays neither chat nor any other event.
         pub fn request_display_name(&self, avatar: Uuid) -> Result<SendId, SendError> {
             let mut state = lock(&self.state);
             let request = state
@@ -312,7 +343,7 @@ mod requests {
     impl Owed {
         pub fn answer_names(
             &mut self,
-            answer: impl Fn(&PendingName) -> Option<Result<DisplayName, NameError>>,
+            answer: impl Fn(&PendingName) -> Option<Result<AvatarName, NameError>>,
         ) {
             self.names.retain(|&request, pending| {
                 let Some(result) = answer(pending) else {
@@ -351,12 +382,16 @@ mod requests {
             let now = clock::now();
             let mut found = BTreeMap::new();
             for row in rows {
-                let name = if row.is_default {
+                let display_name = if row.is_default {
                     DisplayName::NotSet {
                         account_name: row.name,
                     }
                 } else {
                     DisplayName::Chosen(row.name)
+                };
+                let name = AvatarName {
+                    display_name,
+                    username: row.username,
                 };
                 let until = asked_at.saturating_add(row.keep_for.unwrap_or_default());
                 let known = &mut self.inbox.names.known;

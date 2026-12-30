@@ -30,6 +30,8 @@ const NAMES_PATH: &str = "names-secret";
 #[cfg(all(feature = "display-names", feature = "region-events"))]
 const PRIVATE_NAME: &str = "Mystery Guest";
 #[cfg(all(feature = "display-names", feature = "region-events"))]
+const PRIVATE_USERNAME: &str = "hidden.login";
+#[cfg(all(feature = "display-names", feature = "region-events"))]
 const PRIVATE_AVATAR: &str = "5c1e7f0a-93d2-4b6e-8a47-1f2d3c4b5a69";
 #[cfg(feature = "region-events")]
 const PRIVATE_TEXT: &str = "between the two of us";
@@ -320,7 +322,7 @@ fn assert_no_secret(text: &str) {
         assert!(!text.contains(secret), "found {secret}");
     }
     #[cfg(all(feature = "display-names", feature = "region-events"))]
-    for secret in [NAMES_PATH, PRIVATE_NAME, PRIVATE_AVATAR] {
+    for secret in [NAMES_PATH, PRIVATE_NAME, PRIVATE_USERNAME, PRIVATE_AVATAR] {
         assert!(!text.contains(secret), "found {secret}");
     }
     #[cfg(all(feature = "outfit", feature = "region-events"))]
@@ -335,6 +337,7 @@ fn debug_output_of_name_lookups(
     events: &std::sync::mpsc::Receiver<Event>,
     http: &Server,
 ) -> String {
+    use crate::client::name_tests::{row, username};
     let avatar = PRIVATE_AVATAR.parse().unwrap();
     let mut shown = String::new();
     for status in [200, 500] {
@@ -344,7 +347,8 @@ fn debug_output_of_name_lookups(
             let mut body = String::new();
             request.as_reader().read_to_string(&mut body).unwrap();
             let (answer, status) = if request.url().contains(NAMES_PATH) {
-                let row = crate::client::name_tests::row(avatar, PRIVATE_NAME, "");
+                let username = username(PRIVATE_USERNAME);
+                let row = row(avatar, PRIVATE_NAME, &username);
                 let page = format!("<llsd><map><key>agents</key><array>{row}</array></map></llsd>");
                 (page, status)
             } else if body.contains("GetDisplayNames") {
@@ -365,7 +369,11 @@ fn debug_output_of_name_lookups(
         let Event::DisplayName { result, .. } = &event else {
             panic!("{event:?}");
         };
-        assert_eq!(result.is_ok(), status == 200);
+        let username = result
+            .as_ref()
+            .ok()
+            .and_then(|name| name.username.as_deref());
+        assert_eq!(username, (status == 200).then_some(PRIVATE_USERNAME));
         shown += &format!("{event:?}");
         if let Err(error) = result {
             shown += &format!("{error} {error:?}");

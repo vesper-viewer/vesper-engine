@@ -21,7 +21,7 @@ impl Resident {
         ask_uncached(&self.client, avatar).unwrap()
     }
 
-    fn answer(&self, asked: SendId) -> Result<DisplayName, NameError> {
+    fn answer(&self, asked: SendId) -> Result<AvatarName, NameError> {
         match self.events.recv_timeout(WAIT * 4).unwrap() {
             Event::DisplayName { request, result } if request == asked => result,
             other => panic!("{other:?}"),
@@ -39,9 +39,11 @@ impl Resident {
     }
 }
 
-fn not_set(name: &str) -> Result<DisplayName, NameError> {
-    Ok(DisplayName::NotSet {
-        account_name: name.into(),
+/// OpenSimulator repeats the first and last name as the username.
+fn unset(name: &str) -> Result<AvatarName, NameError> {
+    Ok(AvatarName {
+        display_name: not_set(name),
+        username: Some(name.into()),
     })
 }
 
@@ -55,10 +57,10 @@ fn look_up_strangers_in_region() {
     assert_eq!(friends, Event::Friends(Some(vec![])));
 
     let result = ada.answer(ada.ask(ben.id));
-    assert_eq!(result, not_set("Ben Resident"));
+    assert_eq!(result, unset("Ben Resident"));
     println!("Ben is not a friend and has no display name set");
     let kept = ada.client.request_display_name(ben.id).unwrap();
-    assert_eq!(ada.answer(kept), not_set("Ben Resident"));
+    assert_eq!(ada.answer(kept), unset("Ben Resident"));
     let nobody = ada.answer(ada.ask(avatar(0xaaaa)));
     assert_eq!(nobody, Err(NameError::Unavailable));
     println!("An avatar that does not exist: {nobody:?}");
@@ -71,9 +73,12 @@ fn look_up_strangers_in_region() {
 fn names_and_delivery_in_region() {
     let password = region_password();
     let [mut ada, ben, cal] = ["Ada", "Ben", "Cal"].map(|name| Resident::enter(name, &password));
-    let chosen = Ok(DisplayName::Chosen("Calliope 海".into()));
+    let chosen = Ok(AvatarName {
+        display_name: DisplayName::Chosen("Calliope 海".into()),
+        username: Some("Cal Resident".into()),
+    });
     assert_eq!(ada.answer(ada.ask(cal.id)), chosen);
-    assert_eq!(ada.answer(ada.ask(ben.id)), not_set("Ben Resident"));
+    assert_eq!(ada.answer(ada.ask(ben.id)), unset("Ben Resident"));
     println!("Cal, who is not a friend, chose a display name. Ben did not.");
 
     let started = Instant::now();
@@ -94,8 +99,11 @@ fn names_and_delivery_in_region() {
 
 fn deliver(ada: &mut Resident, ben: &Resident, looked_up_meanwhile: Option<Uuid>) -> Duration {
     const MESSAGES: usize = 400;
-    let again = |client: &Client, result: Result<DisplayName, NameError>| {
-        assert!(matches!(result, Ok(DisplayName::Chosen(_))));
+    let again = |client: &Client, result: Result<AvatarName, NameError>| {
+        assert!(matches!(
+            result.unwrap().display_name,
+            DisplayName::Chosen(_)
+        ));
         ask_uncached(client, looked_up_meanwhile.unwrap()).unwrap();
     };
     let Resident { client, events, .. } = ada;

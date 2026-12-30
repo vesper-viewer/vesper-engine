@@ -62,12 +62,12 @@ pub use client::OutfitError;
 pub use client::SitError;
 #[cfg(feature = "region-events")]
 pub use client::TeleportError;
+#[cfg(feature = "display-names")]
+pub use client::{AvatarName, DisplayName, NameError};
 pub use client::{
     Client, Conversation, Event, Heard, Person, PictureError, Profile, ProfileError, SendError,
     Speaker, SpeakerKind, Visit, Volume,
 };
-#[cfg(feature = "display-names")]
-pub use client::{DisplayName, NameError};
 #[cfg(feature = "conferences")]
 pub use conference::{ConferenceEvent, ConferenceNews, JoinError};
 pub use inbox::Friend;

@@ -50,6 +50,8 @@ pub(crate) struct Row {
     pub id: Uuid,
     pub name: String,
     #[cfg(feature = "display-names")]
+    pub username: Option<String>,
+    #[cfg(feature = "display-names")]
     pub is_default: bool,
     #[cfg(feature = "display-names")]
     pub keep_for: Option<Duration>,
@@ -114,24 +116,21 @@ impl Row {
     #[cfg(feature = "display-names")]
     fn agree(self, other: Self) -> Option<Self> {
         let same = (&self.name, self.is_default) == (&other.name, other.is_default);
+        let same_username = self.username == other.username;
         same.then(|| Self {
             keep_for: self.keep_for.min(other.keep_for),
+            username: self.username.filter(|_| same_username),
             ..self
         })
     }
 
     fn read(node: Node<'_, '_>) -> Option<Self> {
         let id = Uuid::parse_str(field(node, "id")?.text()?).ok()?;
-        let name = field(node, "display_name")
-            .filter(|v| v.has_tag_name("string") && v.first_element_child().is_none())?
-            .text()?
-            .trim();
-        if name.is_empty() || name.chars().any(char::is_control) || Uuid::parse_str(name).is_ok() {
-            return None;
-        }
         Some(Self {
             id,
-            name: name.to_owned(),
+            name: Self::name(node, "display_name")?,
+            #[cfg(feature = "display-names")]
+            username: Self::name(node, "username"),
             #[cfg(feature = "display-names")]
             is_default: field(node, "is_display_name_default")
                 .filter(|value| value.has_tag_name("boolean"))
@@ -142,25 +141,40 @@ impl Row {
                 .map(|date| date.text().and_then(time_until).unwrap_or_default()),
         })
     }
+
+    fn name(node: Node<'_, '_>, key: &str) -> Option<String> {
+        let name = field(node, key)
+            .filter(|v| v.has_tag_name("string") && v.first_element_child().is_none())?
+            .text()?
+            .trim();
+        let usable = !name.is_empty()
+            && !name.chars().any(char::is_control)
+            && Uuid::parse_str(name).is_err();
+        usable.then(|| name.to_owned())
+    }
 }
 
 #[cfg(feature = "display-names")]
 #[derive(Default)]
-pub(crate) struct Known(BTreeMap<Uuid, (crate::DisplayName, Duration)>);
+pub(crate) struct Known(BTreeMap<Uuid, (crate::AvatarName, Duration)>);
 
 #[cfg(feature = "display-names")]
 impl Known {
     const MAX_NAMES: usize = 1000;
     const MAX_NAME_BYTES: usize = 255;
 
-    pub fn get(&self, avatar: Uuid, now: Duration) -> Option<crate::DisplayName> {
+    pub fn get(&self, avatar: Uuid, now: Duration) -> Option<crate::AvatarName> {
         let (name, until) = self.0.get(&avatar)?;
         (*until > now).then(|| name.clone())
     }
 
-    pub fn keep(&mut self, avatar: Uuid, name: crate::DisplayName, until: Duration, now: Duration) {
+    pub fn keep(&mut self, avatar: Uuid, name: crate::AvatarName, until: Duration, now: Duration) {
         self.0.remove(&avatar);
-        if until <= now || name.text().len() > Self::MAX_NAME_BYTES {
+        let too_long = |name: &str| name.len() > Self::MAX_NAME_BYTES;
+        if until <= now
+            || too_long(name.display_name.text())
+            || name.username.as_deref().is_some_and(too_long)
+        {
             return;
         }
         if self.0.len() >= Self::MAX_NAMES {
@@ -259,7 +273,7 @@ pub(super) fn keep_for<'a>(
 #[cfg(all(test, feature = "display-names"))]
 mod tests {
     use super::*;
-    use crate::DisplayName;
+    use crate::{AvatarName, DisplayName};
 
     #[test]
     fn the_shorter_of_two_expiries_counts_and_an_unreadable_one_keeps_nothing() {
@@ -381,17 +395,30 @@ mod tests {
     fn known_names_expire_and_stay_bounded() {
         let mut known = Known::default();
         let second = Duration::from_secs;
-        let name = |text: &str| DisplayName::Chosen(text.into());
+        let name = |text: &str, username: &str| AvatarName {
+            display_name: DisplayName::Chosen(text.into()),
+            username: Some(username.into()),
+        };
         for avatar in 1..=1500 {
             let until = second(10_000 - avatar as u64);
-            known.keep(Uuid::from_u128(avatar), name("Ada"), until, second(1));
+            known.keep(
+                Uuid::from_u128(avatar),
+                name("Ada", "ada"),
+                until,
+                second(1),
+            );
         }
         assert_eq!(known.0.len(), 1000);
         assert!(known.get(Uuid::from_u128(1), second(1)).is_some());
         assert_eq!(known.get(Uuid::from_u128(1), second(9999)), None);
         let long = "a".repeat(256);
-        for (text, until) in [(long.as_str(), 9000), ("Ada", 1)] {
-            known.keep(Uuid::from_u128(1), name(text), second(until), second(1));
+        for (text, username, until) in [
+            (long.as_str(), "ada", 9000),
+            ("Ada", long.as_str(), 9000),
+            ("Ada", "ada", 1),
+        ] {
+            let name = name(text, username);
+            known.keep(Uuid::from_u128(1), name, second(until), second(1));
             assert_eq!(known.get(Uuid::from_u128(1), Duration::ZERO), None);
         }
     }
