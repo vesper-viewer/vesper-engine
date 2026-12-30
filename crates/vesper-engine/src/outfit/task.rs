@@ -21,8 +21,7 @@ pub(crate) struct Task {
     started: Duration,
     answered: Option<Duration>,
     pieces: Option<Vec<Tried>>,
-    /// When the region had reported her, once everything on her was known.
-    complete: Option<Duration>,
+    complete: bool,
     phase: Phase,
 }
 
@@ -78,7 +77,7 @@ impl Task {
             started: now,
             answered: None,
             pieces: None,
-            complete: None,
+            complete: false,
             phase: Phase::Looking,
         }
     }
@@ -159,12 +158,12 @@ impl Task {
                     worn.contains_key(&piece.saved.item) || matches!(piece.saved.found, Found::Gone)
                 });
             if all_worn {
-                self.complete = wardrobe.is_complete(answered, now).ok();
+                self.complete = wardrobe.is_complete(answered, now).is_ok();
                 return Some(Step::Done);
             }
             match wardrobe.is_complete(answered, now) {
-                Ok(reported) => {
-                    self.complete = Some(reported);
+                Ok(()) => {
+                    self.complete = true;
                     if !self.repairs || self.pieces.is_none() {
                         return Some(Step::Done);
                     }
@@ -183,13 +182,13 @@ impl Task {
     /// Asks for one piece at a time, so that an alert has at most one piece to be about. Asks for
     /// nothing while a missing piece could be on her after all.
     fn ask(&mut self, round: usize, first: usize, wardrobe: &mut Wardrobe, now: Duration) -> Step {
-        if !self.is_something_missing() {
+        if !self.is_something_missing() || self.is_too_late(now) {
             return Step::Done;
         }
         if let Some(until) = wardrobe.describing_until(now) {
             return wardrobe.wait(until, now);
         }
-        if !self.is_complete(wardrobe) {
+        if !wardrobe.is_certain() {
             return Step::Done;
         }
         let pieces = self.pieces.iter_mut().flatten().enumerate();
@@ -213,12 +212,11 @@ impl Task {
     /// Whether the repair ends, because nothing is missing, something came off or it took too long.
     fn is_settled(&mut self, wardrobe: &Wardrobe, now: Duration) -> bool {
         let came_off = self.note_worn(wardrobe);
-        came_off || !self.is_something_missing() || now >= self.started + GIVE_UP + LONGEST_REPAIR
+        came_off || !self.is_something_missing() || self.is_too_late(now)
     }
 
-    fn is_complete(&self, wardrobe: &Wardrobe) -> bool {
-        self.complete
-            .is_some_and(|reported| wardrobe.is_certain(reported))
+    fn is_too_late(&self, now: Duration) -> bool {
+        now >= self.started + GIVE_UP + LONGEST_REPAIR
     }
 
     fn is_something_missing(&self) -> bool {
@@ -239,7 +237,7 @@ impl Task {
 
     pub fn outfit(&self, wardrobe: &Wardrobe) -> Outfit {
         let worn = wardrobe.items();
-        let complete = self.is_complete(wardrobe);
+        let complete = self.complete && wardrobe.is_certain();
         let pieces = self.pieces.as_ref().map(|pieces| {
             let pieces = pieces.iter().map(|piece| Piece {
                 item: piece.saved.item,

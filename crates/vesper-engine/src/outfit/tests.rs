@@ -291,7 +291,11 @@ fn reports_count_in_the_order_the_region_made_them() {
     let scarf = attached(SCARF, HER_NUMBER);
     hear(5, ObjectReport::Removed(vec![hat.number]));
     hear(2, shows(vec![hat.clone(), scarf.clone()]));
+    let (lying, elsewhere) = (10, 11);
+    hear(5, shows(vec![attached(lying, 0), attached(elsewhere, 77)]));
     hear(1, shows(vec![avatar(ME, HER_NUMBER)]));
+    let earlier = [lying, elsewhere].map(|item| attached(item, HER_NUMBER));
+    hear(4, shows(earlier.into()));
     hear(3, shows(vec![attached(TAIL, 77)]));
     hear(4, shows(vec![attached(TAIL, HER_NUMBER)]));
     hear(3, ObjectReport::Removed(vec![attached(TAIL, 0).number]));
@@ -468,6 +472,43 @@ fn nothing_more_is_asked_for_once_it_could_be_on_her() {
         let evidence = scene.ends_with(&[(PieceState::NoAnswer, 1), (UNKNOWN, 0)]);
         assert!(!evidence.complete);
     }
+}
+
+#[test]
+fn a_late_removal_of_her_counts_too() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    let back = vec![avatar(ME, HER_NUMBER), attached(HAT, HER_NUMBER)];
+    let position = scene.position;
+    scene.position += 1;
+    scene.shows(back.clone());
+    let removal = ObjectReport::Removed(vec![HER_NUMBER]);
+    scene.wardrobe.hear(position + 1, removal, scene.now);
+    assert!(!scene.ends().evidence.complete);
+
+    let mut scene = Scene::dressed(true, &[HAT], &[HAT, SCARF]);
+    let position = scene.position;
+    scene.position += 1;
+    scene.puts_on(SCARF);
+    let removal = ObjectReport::Removed(vec![HER_NUMBER]);
+    scene.wardrobe.hear(position + 1, removal, scene.now);
+    scene.shows(back);
+    scene.passes(SECOND * 120);
+    scene.ends_with(&[(WORN, 0), (UNKNOWN, 0)]);
+}
+
+#[test]
+fn nothing_is_asked_for_after_the_time_is_up() {
+    let mut scene = missing_scarf_and_tail();
+    scene.passes(SECOND * 1020);
+    scene.ends_with(&[(MISSING, 0), (WORN, 0), (MISSING, 0)]);
+}
+
+#[test]
+fn the_last_description_in_a_message_counts() {
+    let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+    scene.shows(vec![attached(SCARF, 0), attached(SCARF, HER_NUMBER)]);
+    scene.ends_with(&[(WORN, 0), (WORN, 0)]);
 }
 
 #[test]

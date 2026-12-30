@@ -24,6 +24,7 @@ A piece is **missing** only if it is not worn and all of this holds. Otherwise i
 - Each attachment on her names its item.
 - Every object of hers that the region only mentioned was described when asked, or removed. The engine asks twice, 10 seconds apart.
 - No report was unreadable, and there was room to keep all of them.
+- The region has not removed her since it first described her.
 
 A check that finds every piece ends at once. Otherwise it ends as soon as the evidence is complete, or after 120 seconds without it. The program can read what was lacking in `Outfit::evidence`.
 
@@ -33,13 +34,15 @@ A piece is **gone** if the inventory answered the request for its item without t
 
 It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
 
-Before each request, the engine has the region describe everything that it only mentioned, as above. If an object that could be on her stays undescribed, or if the region removes her after the first request, the repair ends without asking for more. That holds even if she is reported again. If the region removes her during the check before that, the evidence starts over once she is reported again.
+Before each request, the engine has the region describe everything that it only mentioned, as above. If an object that could be on her stays undescribed, the repair ends without asking for more.
+
+If the region removes her after it has described her, the engine no longer knows for certain what is on her. Nothing is called missing or asked for until she arrives in a region again, even if she is reported again.
 
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 
 ## What is kept
 
-The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates and 4,096 objects that were announced and not described. Beyond one of them, nothing is called missing. The engine also remembers the numbers of at least the last 4,096 objects that were removed or not on her, so that a delayed older report does not count. Beyond that it asks the region about an object again before it believes such a report. A saved outfit with more than 512 entries counts as unreadable.
+The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates and 4,096 objects that were announced and not described. Beyond one of them, nothing is called missing. The engine also remembers the numbers of the latest objects that were removed or not on her, 8,192 at most, so that a delayed older report does not count. Beyond that it asks the region about an object again before it believes such a report. A saved outfit with more than 512 entries counts as unreadable.
 
 ## Unit checks
 

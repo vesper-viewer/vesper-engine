@@ -46,6 +46,7 @@ pub(crate) struct Wardrobe {
 
 struct Avatar {
     number: u32,
+    first: i64,
     position: i64,
     since: Duration,
 }
@@ -132,7 +133,7 @@ impl Wardrobe {
 
     fn is_excluded(&self, number: u32, position: i64) -> bool {
         let last = self.excluded.get(&number);
-        last.is_some_and(|last| *last >= position)
+        last.is_some_and(|last| *last > position)
     }
 
     fn described(&mut self, object: &SceneObject, position: i64, now: Duration) {
@@ -191,6 +192,7 @@ impl Wardrobe {
         }
         self.avatar = Some(Avatar {
             number,
+            first: position,
             position,
             since: now,
         });
@@ -301,11 +303,10 @@ impl Wardrobe {
         });
         self.take_off(number, position, now);
         let her = self.avatar.as_ref();
-        if her.is_some_and(|her| her.number == number && her.position <= position) {
+        if her.is_some_and(|her| her.number == number && her.first < position) {
             self.avatar = None;
             self.worn.clear();
-            self.changed = now;
-            self.news = true;
+            self.lose_track();
         }
     }
 
@@ -360,37 +361,27 @@ impl Wardrobe {
             .min()
     }
 
-    /// Whether the region still shows her as reported at that time, and has left nothing open that
-    /// could be on her.
-    pub fn is_certain(&self, reported: Duration) -> bool {
-        let her = self.avatar.as_ref();
-        her.is_some_and(|her| her.since == reported)
+    /// Whether the region has left nothing open that could be on her.
+    pub fn is_certain(&self) -> bool {
+        self.avatar.is_some()
             && !self.lost_track
             && !self.worn.is_empty()
             && self.worn.values().all(|worn| worn.item.is_some())
             && self.announced.values().all(|announced| !announced.yours)
     }
 
-    /// When she was reported, if everything on her has been too, so that what is not there is
-    /// missing. An error is the earliest time that this can change without another report.
-    pub fn is_complete(
-        &self,
-        answered: Duration,
-        now: Duration,
-    ) -> Result<Duration, Option<Duration>> {
+    /// Whether everything on her has been reported, so that what is not there is missing. An error
+    /// is the earliest time that this can change without another report.
+    pub fn is_complete(&self, answered: Duration, now: Duration) -> Result<(), Option<Duration>> {
         let her = self.avatar.as_ref().ok_or(None)?;
         if let Some(until) = self.describing_until(now) {
             return Err(Some(until));
         }
-        if !self.is_certain(her.since) {
+        if !self.is_certain() {
             return Err(None);
         }
         let due = (her.since + ARRIVING).max(self.changed.max(answered) + QUIET);
-        if due <= now {
-            Ok(her.since)
-        } else {
-            Err(Some(due))
-        }
+        if due <= now { Ok(()) } else { Err(Some(due)) }
     }
 
     /// The items she wears and where.

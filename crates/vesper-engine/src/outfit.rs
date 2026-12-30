@@ -81,7 +81,7 @@ pub struct Evidence {
     /// - The region reported her at least 60 seconds ago, and at least one attachment on her.
     /// - Nothing on her changed for 20 seconds, which also passed since the inventory answered.
     /// - Each attachment on her names its item.
-    /// - No report was unreadable or too much to keep.
+    /// - No report was unreadable or too much to keep, and the region has not removed her.
     /// - Nothing of hers waits in [`undescribed`](Self::undescribed).
     pub complete: bool,
     /// Whether the region has reported her at all.
@@ -89,7 +89,8 @@ pub struct Evidence {
     /// Objects that the region mentioned and did not describe, even when asked. One of them could
     /// be on her.
     pub undescribed: usize,
-    /// True if a report was unreadable, or if there was too much to keep.
+    /// True if a report was unreadable, if there was too much to keep, or if the region removed her
+    /// after it had described her. It stays true until she arrives in a region again.
     pub lost_track: bool,
     /// How many attachments the region lists in its latest summary of her looks. Second Life's
     /// documentation does not say how it makes this list. OpenSimulator sends none.
