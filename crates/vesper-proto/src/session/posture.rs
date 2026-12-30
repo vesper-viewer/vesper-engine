@@ -97,6 +97,8 @@ struct Attempt {
     parents: BTreeMap<i64, u32>,
     /// Whether she stood in a report since then that is no longer in `parents`.
     stood: bool,
+    /// The newest report dropped from `parents` that could have told where she was at the offer.
+    forgotten: Option<i64>,
     offer: Option<Offer>,
 }
 
@@ -111,28 +113,44 @@ impl Attempt {
     fn proof(&self, latest: Report) -> Option<(u32, Seated)> {
         let offer = self.offer?;
         let Report { position, parent } = latest;
-        let parent_at = |end| {
-            let mut until_then = self.parents.range(..=end);
-            until_then.next_back().map_or(0, |(_, parent)| *parent)
-        };
         let has_stood = || {
             let mut since = self.parents.range(self.asked_after + 1..);
             self.stood || since.any(|(_, parent)| *parent == 0)
         };
-        let is_new_seat = parent_at(self.asked_after) == 0
+        let at_offer = self.last_until(offer.position);
+        let was_elsewhere = at_offer.map(|(position, _)| position) >= self.forgotten
+            && at_offer.map_or(0, |(_, parent)| parent) != parent;
+        let is_new_seat = self
+            .last_until(self.asked_after)
+            .is_none_or(|(_, p)| p == 0)
             || has_stood()
-            || (position > offer.position && parent_at(offer.position) != parent);
+            || (position > offer.position && was_elsewhere);
         (parent != 0 && position > self.asked_after && is_new_seat)
             .then_some((parent, offer.seated))
     }
 
+    fn last_until(&self, end: i64) -> Option<(i64, u32)> {
+        let last = self.parents.range(..=end).next_back();
+        last.map(|(position, parent)| (*position, *parent))
+    }
+
+    /// Drops the oldest report that no longer matters once there are too many.
     fn hear(&mut self, position: i64, parent: u32) {
         self.parents.insert(position, parent);
-        if self.parents.len() > MOST_PARENTS {
-            let mut since = self.parents.range(self.asked_after + 1..);
-            let oldest = since.next().map(|(position, _)| *position);
-            let forgotten = oldest.and_then(|position| self.parents.remove(&position));
-            self.stood |= forgotten == Some(0);
+        if self.parents.len() <= MOST_PARENTS {
+            return;
+        }
+        let at_offer = self.offer.and_then(|offer| self.last_until(offer.position));
+        let mut since = self.parents.range(self.asked_after + 1..);
+        let oldest =
+            since.find(|(position, _)| at_offer.is_none_or(|(kept, _)| kept != **position));
+        let Some((position, parent)) = oldest.map(|(position, parent)| (*position, *parent)) else {
+            return;
+        };
+        self.parents.remove(&position);
+        self.stood |= parent == 0;
+        if self.offer.is_none() {
+            self.forgotten = self.forgotten.max(Some(position));
         }
     }
 
@@ -266,6 +284,7 @@ impl Connection {
             known,
             parents: known.map(|r| (r.position, r.parent)).into_iter().collect(),
             stood: false,
+            forgotten: None,
             offer: None,
         });
         self.send_control(
