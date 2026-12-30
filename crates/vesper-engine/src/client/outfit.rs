@@ -135,6 +135,7 @@ impl Client {
             look_again: now,
         });
         lock_owed(&state.owed).outfit = Some((id, crate::Outfit::default()));
+        state.tend_outfit(now);
         state.flush_and_wake();
         Ok(id)
     }
@@ -180,6 +181,7 @@ impl State {
         if let Some(request) = self.outfit.as_mut().filter(|request| request.id == id) {
             request.task.saved(saved, now);
             request.look_again = now;
+            self.tend_outfit(now);
             self.flush_and_wake();
         }
     }

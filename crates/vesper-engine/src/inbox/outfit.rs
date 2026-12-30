@@ -102,7 +102,7 @@ impl Source {
         &self,
         mut ask: impl FnMut(&str, &str) -> Option<String>,
     ) -> Option<Vec<SavedPiece>> {
-        let (folders, items) = {
+        let (folders, item_service) = {
             let answer = ask(&self.seed, &super::seed_request(&[FOLDERS, ITEMS]))?;
             let document = Document::parse(&answer).ok()?;
             let map = child(document.root_element(), "map")?;
@@ -115,14 +115,15 @@ impl Source {
         let mut known: BTreeMap<Uuid, Entry> = BTreeMap::new();
         let mut saved = Vec::new();
         folder(&answer, outfit, |folder| {
-            for entry in entries(folder) {
+            for entry in items(folder)?.filter_map(Entry::read) {
                 if entry.parent == Some(outfit) {
                     saved.push(entry);
                 } else {
                     known.insert(entry.id, entry);
                 }
             }
-        })?;
+            Some(())
+        })??;
         if saved.len() > MAX_ENTRIES {
             return None;
         }
@@ -139,23 +140,24 @@ impl Source {
                 !item.is_nil() && !known.contains_key(&item)
             })
             .collect();
-        let mut answered = BTreeSet::new();
+        let mut absent = BTreeSet::new();
         for batch in unknown.chunks(BATCH) {
             // The first link is there for certain. An answer without it proves nothing.
             let proof = batch[0].id;
             let wanted = batch.iter().map(|link| link.leads_to());
             let request = self.item_request(std::iter::once(proof).chain(wanted));
-            let answer = items.as_ref().and_then(|url| ask(url, &request));
+            let answer = item_service.as_ref().and_then(|url| ask(url, &request));
             let found = answer.as_deref().and_then(items_in).unwrap_or_default();
-            if found.iter().any(|entry| entry.id == proof) {
-                answered.extend(batch.iter().map(|link| link.leads_to()));
-                known.extend(found.into_iter().map(|entry| (entry.id, entry)));
+            if found.contains_key(&proof) {
+                let targets = batch.iter().map(|link| link.leads_to());
+                absent.extend(targets.filter(|item| !found.contains_key(item)));
+                known.extend(found.into_values().flatten().map(|entry| (entry.id, entry)));
             }
         }
         Some(
             saved
                 .into_iter()
-                .filter_map(|entry| entry.settle(&mut known, &answered))
+                .filter_map(|entry| entry.settle(&mut known, &absent))
                 .collect(),
         )
     }
@@ -252,7 +254,7 @@ impl Entry {
     fn settle(
         self,
         known: &mut BTreeMap<Uuid, Self>,
-        answered: &BTreeSet<Uuid>,
+        absent: &BTreeSet<Uuid>,
     ) -> Option<SavedPiece> {
         let item = self.leads_to();
         let link = self.wear.name.clone();
@@ -266,7 +268,7 @@ impl Entry {
                 (target.wear.name.clone(), Found::Item(target.wear))
             }
             Some(_) => return None,
-            None if item.is_nil() || answered.contains(&item) => (link, Found::Gone),
+            None if item.is_nil() || absent.contains(&item) => (link, Found::Gone),
             None => (link, Found::Unanswered),
         };
         Some(SavedPiece { item, name, found })
@@ -283,15 +285,20 @@ fn folder<T>(answer: &str, wanted: Uuid, read: impl FnOnce(Node) -> T) -> Option
     Some(read(folder))
 }
 
-fn items_in(answer: &str) -> Option<Vec<Entry>> {
+/// The items in an answer. None for one that is there and cannot be read.
+fn items_in(answer: &str) -> Option<BTreeMap<Uuid, Option<Entry>>> {
     let document = Document::parse(answer).ok()?;
-    Some(entries(child(document.root_element(), "map")?).collect())
+    let items = items(child(document.root_element(), "map")?)?;
+    Some(
+        items
+            .filter_map(|item| Some((id(item, "item_id")?, Entry::read(item))))
+            .collect(),
+    )
 }
 
-fn entries<'a>(map: Node<'a, 'a>) -> impl Iterator<Item = Entry> {
-    let items = field(map, "items").filter(|items| items.has_tag_name("array"));
-    let items = items.into_iter().flat_map(|items| items.children());
-    items.filter_map(Entry::read)
+fn items<'a>(map: Node<'a, 'a>) -> Option<impl Iterator<Item = Node<'a, 'a>>> {
+    let items = field(map, "items").filter(|items| items.has_tag_name("array"))?;
+    Some(items.children())
 }
 
 fn id(map: Node, name: &str) -> Option<Uuid> {

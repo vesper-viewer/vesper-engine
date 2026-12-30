@@ -167,7 +167,8 @@ impl Task {
         }
         let numbers = wardrobe.take_undescribed(now);
         Some(if numbers.is_empty() {
-            Step::Wait(look_again)
+            let describing = wardrobe.describing_until(now);
+            Step::Wait(describing.map_or(look_again, |until| until.min(look_again)))
         } else {
             Step::Describe(numbers)
         })

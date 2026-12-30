@@ -31,8 +31,10 @@ pub(crate) struct Wardrobe {
     worn: BTreeMap<u32, Attached>,
     candidates: BTreeMap<u32, Attached>,
     announced: BTreeMap<u32, Announced>,
-    /// An older report about one of these can still arrive.
+    /// Objects that were deleted or taken off her. An older report about one can still arrive.
     removed: BTreeMap<u32, i64>,
+    /// The latest position that `removed` had no room for.
+    forgotten: Option<i64>,
     changed: Duration,
     next_request: Duration,
     lost_track: bool,
@@ -81,6 +83,7 @@ impl Wardrobe {
             candidates: BTreeMap::new(),
             announced: BTreeMap::new(),
             removed: BTreeMap::new(),
+            forgotten: None,
             changed: Duration::ZERO,
             next_request: Duration::ZERO,
             lost_track: false,
@@ -137,6 +140,9 @@ impl Wardrobe {
         if self.is_gone(number, position) {
             return;
         }
+        if self.forgotten >= Some(position) && !self.removed.contains_key(&number) {
+            return self.announced(number, false, position);
+        }
         if remove_older(&mut self.announced, number, |held| {
             held.position <= position
         }) {
@@ -160,9 +166,11 @@ impl Wardrobe {
                 self.consider(number, attached);
             }
             None => {
-                remove_older(&mut self.candidates, number, |held| {
+                if remove_older(&mut self.candidates, number, |held| {
                     held.position <= position
-                });
+                }) {
+                    self.remember_removal(number, position);
+                }
             }
         }
     }
@@ -217,6 +225,7 @@ impl Wardrobe {
 
     fn take_off(&mut self, number: u32, position: i64, now: Duration) {
         if remove_older(&mut self.worn, number, |worn| worn.position <= position) {
+            self.remember_removal(number, position);
             self.changed = now;
             self.news = true;
         }
@@ -261,15 +270,20 @@ impl Wardrobe {
         }
     }
 
-    fn removed(&mut self, number: u32, position: i64, now: Duration) {
+    fn remember_removal(&mut self, number: u32, position: i64) {
         let last = self.removed.entry(number).or_insert(position);
         *last = position.max(*last);
         if self.removed.len() > MOST_REMOVED {
             let oldest = self.removed.iter().min_by_key(|(_, gone)| **gone);
-            if let Some(oldest) = oldest.map(|(number, _)| *number) {
+            if let Some((oldest, gone)) = oldest.map(|(number, gone)| (*number, *gone)) {
                 self.removed.remove(&oldest);
+                self.forgotten = self.forgotten.max(Some(gone));
             }
         }
+    }
+
+    fn removed(&mut self, number: u32, position: i64, now: Duration) {
+        self.remember_removal(number, position);
         if remove_older(&mut self.announced, number, |held| {
             held.position <= position
         }) {
@@ -319,9 +333,9 @@ impl Wardrobe {
         numbers
     }
 
-    /// When to look again for something [`take_undescribed`](Self::take_undescribed), or for its last answer
-    /// to be overdue. None if nothing more can come.
-    fn describing_until(&self, now: Duration) -> Option<Duration> {
+    /// When [`take_undescribed`](Self::take_undescribed) can have more, or the last answer is
+    /// overdue. None if nothing more can come.
+    pub fn describing_until(&self, now: Duration) -> Option<Duration> {
         let waiting = self.announced.values();
         let waiting = waiting.filter(|announced| announced.may_answer(now));
         waiting

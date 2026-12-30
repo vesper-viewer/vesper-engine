@@ -37,7 +37,7 @@ An attempt is sent once and never resent by the packet layer. No message that re
 
 ## What is kept
 
-The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates, 4,096 announced objects of hers and 256 removals. Beyond one of them, nothing is called missing. A saved outfit with more than 512 entries counts as unreadable.
+The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates and 4,096 objects that were announced and not described. Beyond one of them, nothing is called missing. The engine also remembers the last 256 removals, so that a delayed older report does not count. Beyond that it asks the region about an object again before it believes such a report. A saved outfit with more than 512 entries counts as unreadable.
 
 ## Unit checks
 

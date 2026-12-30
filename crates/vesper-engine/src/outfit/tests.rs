@@ -297,9 +297,44 @@ fn reports_count_in_the_order_the_region_made_them() {
     let dropped = attached(SCARF, 0);
     wardrobe.hear(6, ObjectReport::Described(vec![dropped]), SECOND);
     assert_eq!(items(&wardrobe), [TAIL]);
+    wardrobe.hear(5, ObjectReport::Described(vec![scarf]), SECOND);
+    assert_eq!(items(&wardrobe), [TAIL], "a late report from before that");
     wardrobe.hear(7, ObjectReport::Removed(vec![HER_NUMBER]), SECOND);
     assert_eq!(items(&wardrobe), []);
     assert!(!wardrobe.evidence(false).avatar_reported);
+}
+
+#[test]
+fn a_report_from_before_the_oldest_removal_it_remembers_is_checked() {
+    let mut scene = Scene::dressed(false, &[HAT], &[HAT]);
+    let scarf = attached(SCARF, HER_NUMBER);
+    scene
+        .wardrobe
+        .hear(9, ObjectReport::Removed(vec![scarf.number]), SECOND);
+    let others = (5000..5300).collect();
+    scene
+        .wardrobe
+        .hear(10, ObjectReport::Removed(others), SECOND);
+    let late = ObjectReport::Described(vec![scarf.clone()]);
+    scene.wardrobe.hear(8, late, SECOND);
+    assert_eq!(scene.wardrobe.items().len(), 1);
+    assert_eq!(scene.wardrobe.take_undescribed(scene.now), [scarf.number]);
+    let answer = ObjectReport::Described(vec![scarf]);
+    scene.wardrobe.hear(11, answer, SECOND);
+    assert_eq!(scene.wardrobe.items().len(), 2);
+}
+
+#[test]
+fn she_is_asked_about_again_if_the_region_only_mentioned_her() {
+    let mut scene = Scene::new(false);
+    scene.hears(mentioned(HER_NUMBER, false));
+    scene.task.saved(Some(saved(&[HAT])), scene.now);
+    for _ in 0..2 {
+        assert!(matches!(scene.step(), Step::Describe(numbers) if numbers == [HER_NUMBER]));
+        scene.waits_for(SECOND * 10);
+        scene.passes(SECOND * 10);
+    }
+    scene.waits_for(SECOND * 100);
 }
 
 #[test]

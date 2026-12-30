@@ -124,13 +124,7 @@ impl Inventory {
     }
 
     fn read(&mut self) -> Option<Vec<SavedPiece>> {
-        let source = Source {
-            origin: ORIGIN.into(),
-            seed: format!("{ORIGIN}/seed"),
-            owner: OWNER,
-            root: ROOT,
-        };
-        source.read(|url, request| Some(self.answer(url.strip_prefix(ORIGIN)?, request)))
+        source().read(|url, request| Some(self.answer(url.strip_prefix(ORIGIN)?, request)))
     }
 
     fn found(&mut self) -> Vec<(u128, &'static str)> {
@@ -147,6 +141,15 @@ impl Inventory {
             (piece.item.as_u128(), found)
         });
         pieces.collect()
+    }
+}
+
+fn source() -> Source {
+    Source {
+        origin: ORIGIN.into(),
+        seed: format!("{ORIGIN}/seed"),
+        owner: OWNER,
+        root: ROOT,
     }
 }
 
@@ -238,6 +241,19 @@ fn an_item_is_gone_only_if_the_inventory_answered() {
 }
 
 #[test]
+fn an_item_that_cannot_be_read_is_not_gone() {
+    let mut inventory = Inventory::new(vec![link(1, 0x1a), link(2, 0x2a)], [object(0x1a)]);
+    let source = source();
+    let read = source.read(|url, request| {
+        let answer = inventory.answer(url.strip_prefix(ORIGIN)?, request);
+        Some(answer.replace("<key>type</key><integer>6</integer>", ""))
+    });
+    let found = read.unwrap().into_iter().map(|piece| piece.found);
+    let found: Vec<_> = found.collect();
+    assert!(matches!(found[..], [Found::Unanswered, Found::Gone]));
+}
+
+#[test]
 fn a_large_outfit_is_read_in_parts_and_a_huge_one_is_not() {
     let links = |count| (1..=count).map(|id| link(id, id + 0x1000)).collect();
     let objects = |count| (1..=count).map(|id| object(id + 0x1000));
@@ -253,12 +269,7 @@ fn a_large_outfit_is_read_in_parts_and_a_huge_one_is_not() {
 
 #[test]
 fn an_answer_without_the_folder_is_no_empty_outfit() {
-    let source = Source {
-        origin: ORIGIN.into(),
-        seed: format!("{ORIGIN}/seed"),
-        owner: OWNER,
-        root: ROOT,
-    };
+    let source = source();
     let mut inventory = Inventory::new(vec![link(1, 0x1a)], []);
     for broken in 0..3 {
         for answer in [
@@ -266,6 +277,7 @@ fn an_answer_without_the_folder_is_no_empty_outfit() {
             Some("not XML".to_owned()),
             Some("<llsd><map/></llsd>".to_owned()),
             Some(folder(ELSEWHERE, "")),
+            Some(folder(OUTFIT, "")),
         ] {
             let mut requests = 0;
             let read = source.read(|url, request| {
@@ -284,12 +296,7 @@ fn an_answer_without_the_folder_is_no_empty_outfit() {
 
 #[test]
 fn a_foreign_address_is_not_asked() {
-    let source = Source {
-        origin: ORIGIN.into(),
-        seed: format!("{ORIGIN}/seed"),
-        owner: OWNER,
-        root: ROOT,
-    };
+    let source = source();
     let mut requests = 0;
     let read = source.read(|_, _| {
         requests += 1;

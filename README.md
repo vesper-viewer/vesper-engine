@@ -239,7 +239,7 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 | `PieceState` | Meaning |
 | --- | --- |
 | `Worn { point }` | The region shows it on her. If `asks` is above zero, the engine asked for it. |
-| `Missing` | The region has shown what she wears, and this was not part of it. Only a check reports this. |
+| `Missing` | The region has shown what she wears, and this was not part of it. After `wear_missing()`, it also means that the repair stopped before it asked for this one. |
 | `Refused(reason)` | The region said this when it was asked. The reason can contain an item's name, so do not log it. |
 | `NoAnswer` | It was asked for and did not appear. |
 | `CameOff` | It was on her and came off during the repair, which stopped. Someone may be changing her clothes. |

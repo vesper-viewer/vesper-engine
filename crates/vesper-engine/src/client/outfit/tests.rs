@@ -57,7 +57,9 @@ pub(crate) fn wait_until_dressed(client: &Client) {
         let mut lines = state.link.iter().flat_map(|link| &link.lines);
         lines.any(|line| !line.wardrobe.items().is_empty())
     };
+    let started = clock::now();
     while !is_dressed() {
+        assert!(clock::now() < started + WAIT, "nothing was put on her");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -276,6 +278,7 @@ fn a_logout_before_the_inventory_answers_leaves_nothing_behind() {
     room.client.log_out();
     let outfit = looked(room.next(), request);
     assert!(outfit.interrupted && outfit.pieces.is_none());
+    assert_eq!(outfit.worn.len(), 1);
     read_as(&room.client, request, &[HAT]);
     logout_reply(&room.region);
     let closed = [Event::Closed(CloseReason::LoggedOut)];
