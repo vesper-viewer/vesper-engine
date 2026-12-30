@@ -513,6 +513,43 @@ fn verdict(history: &[&ObjectReport], order: [usize; 4]) -> PieceState {
     }
 }
 
+/// What the region showed, worked out without the wardrobe from the order in which it sent this.
+fn shown(history: &[&ObjectReport]) -> PieceState {
+    let mut her_number = None;
+    let mut came_back = false;
+    let mut parents = std::collections::BTreeMap::new();
+    for report in history {
+        match report {
+            ObjectReport::Described(objects) => {
+                for object in objects {
+                    if object.id == avatar(ME, 0).id {
+                        came_back |= her_number.is_some_and(|number| number != object.number);
+                        her_number = Some(object.number);
+                    } else {
+                        parents.insert(object.number, object.parent);
+                    }
+                }
+            }
+            ObjectReport::Removed(numbers) => {
+                came_back |= her_number.is_some_and(|number| numbers.contains(&number));
+                parents.retain(|number, parent| {
+                    !numbers.contains(number) && !numbers.contains(parent)
+                });
+            }
+            _ => unreachable!(),
+        }
+    }
+    let is_on = |item| {
+        let parent = parents.get(&attached(item, 0).number);
+        parent.is_some() && parent == her_number.as_ref()
+    };
+    match (is_on(SCARF), is_on(HAT) && !came_back) {
+        (true, _) => WORN,
+        (false, true) => MISSING,
+        (false, false) => UNKNOWN,
+    }
+}
+
 #[test]
 fn the_order_of_arrival_makes_nothing_missing() {
     const OTHER_NUMBER: u32 = 901;
@@ -542,16 +579,13 @@ fn the_order_of_arrival_makes_nothing_missing() {
     assert_eq!(orders.len(), 24);
     for number in 0..reports.len().pow(4) {
         let history = digits(number, reports.len()).map(|index| &reports[index]);
-        let in_order = verdict(&history, [0, 1, 2, 3]);
+        let shown = shown(&history);
         for order in &orders {
             let found = verdict(&history, *order);
-            let same = (found == MISSING) == (in_order == MISSING);
-            assert!(same, "{order:?} of {history:?} is {found:?}");
+            let same = (found == MISSING) == (shown == MISSING);
+            assert!(same, "{order:?} of {history:?} is {found:?}, not {shown:?}");
             if !history.contains(&&renumbered) {
-                assert!(
-                    found != WORN || in_order == WORN,
-                    "{order:?} of {history:?}"
-                );
+                assert!(found != WORN || shown == WORN, "{order:?} of {history:?}");
             }
         }
     }
