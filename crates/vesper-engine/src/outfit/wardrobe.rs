@@ -15,7 +15,7 @@ const QUIET: Duration = Duration::from_secs(20);
 const MOST_WORN: usize = 256;
 const MOST_CANDIDATES: usize = 1024;
 const MOST_ANNOUNCED: usize = 4096;
-const MOST_REMOVED: usize = 256;
+const MOST_EXCLUDED: usize = 4096;
 
 /// As many as one message can name.
 const DESCRIBE_AT_ONCE: usize = u8::MAX as usize;
@@ -31,9 +31,10 @@ pub(crate) struct Wardrobe {
     worn: BTreeMap<u32, Attached>,
     candidates: BTreeMap<u32, Attached>,
     announced: BTreeMap<u32, Announced>,
-    /// Objects that were deleted or taken off her. An older report about one can still arrive.
-    removed: BTreeMap<u32, i64>,
-    /// The latest position that `removed` had no room for.
+    /// The latest objects that were not on her, or were removed, and when. An older report that
+    /// says otherwise can still arrive.
+    excluded: BTreeMap<u32, i64>,
+    /// The latest position that `excluded` had no room for.
     forgotten: Option<i64>,
     changed: Duration,
     next_request: Duration,
@@ -82,7 +83,7 @@ impl Wardrobe {
             worn: BTreeMap::new(),
             candidates: BTreeMap::new(),
             announced: BTreeMap::new(),
-            removed: BTreeMap::new(),
+            excluded: BTreeMap::new(),
             forgotten: None,
             changed: Duration::ZERO,
             next_request: Duration::ZERO,
@@ -129,18 +130,17 @@ impl Wardrobe {
         self.news = true;
     }
 
-    fn is_gone(&self, number: u32, position: i64) -> bool {
-        self.removed
-            .get(&number)
-            .is_some_and(|gone| *gone >= position)
+    fn is_excluded(&self, number: u32, position: i64) -> bool {
+        let last = self.excluded.get(&number);
+        last.is_some_and(|last| *last >= position)
     }
 
     fn described(&mut self, object: &SceneObject, position: i64, now: Duration) {
         let number = object.number;
-        if self.is_gone(number, position) {
+        if self.is_excluded(number, position) {
             return;
         }
-        if self.forgotten >= Some(position) && !self.removed.contains_key(&number) {
+        if self.forgotten >= Some(position) && !self.excluded.contains_key(&number) {
             let her = self.avatar.as_ref();
             let yours = her.is_none_or(|her| object.parent == her.number);
             return self.announced(number, yours, position);
@@ -163,16 +163,18 @@ impl Wardrobe {
         };
         match &self.avatar {
             Some(her) if object.parent == her.number => self.put_on(number, attached, now),
-            Some(_) => self.take_off(number, position, now),
+            Some(_) => {
+                self.exclude(number, position);
+                self.take_off(number, position, now);
+            }
             None if object.parent != 0 && (object.item.is_some() || object.state != 0) => {
                 self.consider(number, attached);
             }
             None => {
-                if remove_older(&mut self.candidates, number, |held| {
+                self.exclude(number, position);
+                remove_older(&mut self.candidates, number, |held| {
                     held.position <= position
-                }) {
-                    self.remember_removal(number, position);
-                }
+                });
             }
         }
     }
@@ -197,6 +199,8 @@ impl Wardrobe {
         for (held, attached) in std::mem::take(&mut self.candidates) {
             if attached.parent == number {
                 self.put_on(held, attached, now);
+            } else {
+                self.exclude(held, attached.position);
             }
         }
     }
@@ -227,7 +231,6 @@ impl Wardrobe {
 
     fn take_off(&mut self, number: u32, position: i64, now: Duration) {
         if remove_older(&mut self.worn, number, |worn| worn.position <= position) {
-            self.remember_removal(number, position);
             self.changed = now;
             self.news = true;
         }
@@ -249,7 +252,9 @@ impl Wardrobe {
 
     fn announced(&mut self, number: u32, yours: bool, position: i64) {
         let known = self.worn.get(&number).or(self.candidates.get(&number));
-        if self.is_gone(number, position) || known.is_some_and(|known| known.position > position) {
+        if self.is_excluded(number, position)
+            || known.is_some_and(|known| known.position > position)
+        {
             return;
         }
         let full = self.announced.len() >= MOST_ANNOUNCED;
@@ -272,20 +277,20 @@ impl Wardrobe {
         }
     }
 
-    fn remember_removal(&mut self, number: u32, position: i64) {
-        let last = self.removed.entry(number).or_insert(position);
+    fn exclude(&mut self, number: u32, position: i64) {
+        let last = self.excluded.entry(number).or_insert(position);
         *last = position.max(*last);
-        if self.removed.len() > MOST_REMOVED {
-            let oldest = self.removed.iter().min_by_key(|(_, gone)| **gone);
-            if let Some((oldest, gone)) = oldest.map(|(number, gone)| (*number, *gone)) {
-                self.removed.remove(&oldest);
-                self.forgotten = self.forgotten.max(Some(gone));
-            }
+        if self.excluded.len() > 2 * MOST_EXCLUDED {
+            let mut positions: Vec<i64> = self.excluded.values().copied().collect();
+            positions.sort_unstable();
+            let forgotten = positions[MOST_EXCLUDED];
+            self.excluded.retain(|_, last| *last > forgotten);
+            self.forgotten = self.forgotten.max(Some(forgotten));
         }
     }
 
     fn removed(&mut self, number: u32, position: i64, now: Duration) {
-        self.remember_removal(number, position);
+        self.exclude(number, position);
         if remove_older(&mut self.announced, number, |held| {
             held.position <= position
         }) {
@@ -347,12 +352,21 @@ impl Wardrobe {
 
     /// When [`take_undescribed`](Self::take_undescribed) can have more, or the last answer is
     /// overdue. None if nothing more can come.
-    fn describing_until(&self, now: Duration) -> Option<Duration> {
+    pub fn describing_until(&self, now: Duration) -> Option<Duration> {
         let waiting = self.announced.values();
         let waiting = waiting.filter(|announced| announced.may_answer(now));
         waiting
             .map(|announced| announced.ask_again.max(self.next_request))
             .min()
+    }
+
+    /// Whether the region has left nothing open that could be on her.
+    pub fn is_certain(&self) -> bool {
+        self.avatar.is_some()
+            && !self.lost_track
+            && !self.worn.is_empty()
+            && self.worn.values().all(|worn| worn.item.is_some())
+            && self.announced.values().all(|announced| !announced.yours)
     }
 
     /// Whether everything on her has been reported, so that what is not there is missing. An error
@@ -362,11 +376,7 @@ impl Wardrobe {
         if let Some(until) = self.describing_until(now) {
             return Err(Some(until));
         }
-        if self.lost_track
-            || self.worn.is_empty()
-            || self.worn.values().any(|worn| worn.item.is_none())
-            || self.announced.values().any(|announced| announced.yours)
-        {
+        if !self.is_certain() {
             return Err(None);
         }
         let due = (her.since + ARRIVING).max(self.changed.max(answered) + QUIET);

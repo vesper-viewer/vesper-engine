@@ -91,13 +91,14 @@ impl Client {
     }
 
     /// Like [`check_outfit`](Self::check_outfit), and then asks the region for each piece that is
-    /// missing. Exactly one [`Event::Outfit`] follows, with the result for each piece. A piece
-    /// that came back is [`Worn`](crate::PieceState::Worn) and has been asked for.
+    /// missing. Exactly one [`Event::Outfit`] follows, with the result for each piece.
+    /// [`Piece::asks`](crate::Piece::asks) says how often it was asked for.
     ///
     /// Pieces are asked for one at a time, where they were last worn and next to what is there.
     /// Each gets ten seconds to appear. What is still missing is asked for again after 30 seconds
     /// and once more 90 seconds after that. It all takes less than 20 minutes. It ends as soon as
-    /// nothing is missing, and also when a piece that she wore comes off.
+    /// nothing is missing, and also when a piece that she wore comes off or the region leaves open
+    /// what she wears.
     ///
     /// Nothing that she wears is asked for, taken off or replaced, and the saved outfit stays as
     /// it is.

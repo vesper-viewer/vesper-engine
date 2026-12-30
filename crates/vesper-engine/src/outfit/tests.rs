@@ -304,7 +304,12 @@ fn reports_count_in_the_order_the_region_made_them() {
     assert_eq!(items(&wardrobe), [TAIL]);
     wardrobe.hear(5, ObjectReport::Described(vec![scarf]), SECOND);
     assert_eq!(items(&wardrobe), [TAIL], "a late report from before that");
-    wardrobe.hear(7, ObjectReport::Removed(vec![HER_NUMBER]), SECOND);
+    let bag = 9;
+    wardrobe.hear(8, ObjectReport::Described(vec![attached(bag, 0)]), SECOND);
+    let earlier = attached(bag, HER_NUMBER);
+    wardrobe.hear(7, ObjectReport::Described(vec![earlier]), SECOND);
+    assert_eq!(items(&wardrobe), [TAIL], "it was never seen on her");
+    wardrobe.hear(9, ObjectReport::Removed(vec![HER_NUMBER]), SECOND);
     assert_eq!(items(&wardrobe), []);
     assert!(!wardrobe.evidence(false).avatar_reported);
 }
@@ -316,7 +321,7 @@ fn a_report_from_before_the_oldest_removal_it_remembers_is_checked() {
     scene
         .wardrobe
         .hear(9, ObjectReport::Removed(vec![scarf.number]), SECOND);
-    let others = (5000..5300).collect();
+    let others = (5000..15000).collect();
     scene
         .wardrobe
         .hear(10, ObjectReport::Removed(others), SECOND);
@@ -432,6 +437,31 @@ fn a_piece_that_is_only_mentioned_during_a_repair_is_asked_about() {
         scene.puts_on(TAIL);
         scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
     }
+}
+
+#[test]
+fn nothing_more_is_asked_for_once_it_could_be_on_her() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.passes(SECOND * 9);
+    let tail = attached(TAIL, HER_NUMBER);
+    scene.hears(mentioned(tail.number, true));
+    for _ in 0..2 {
+        assert!(matches!(scene.step(), Step::Describe(_)));
+        scene.passes(SECOND);
+        assert!(matches!(scene.step(), Step::Wait(_)));
+        scene.passes(SECOND * 9);
+    }
+    let evidence = scene.ends_with(&[(PieceState::NoAnswer, 1), (WORN, 0), (UNKNOWN, 0)]);
+    assert!(!evidence.complete);
+
+    let mut scene = Scene::dressed(true, &[HAT], &[SCARF, TAIL]);
+    scene.passes(SECOND * 60);
+    scene.asks_for(SCARF);
+    scene.hears(ObjectReport::Removed(vec![HER_NUMBER]));
+    scene.passes(SECOND * 10);
+    let evidence = scene.ends_with(&[(PieceState::NoAnswer, 1), (UNKNOWN, 0)]);
+    assert!(!evidence.complete);
 }
 
 #[test]

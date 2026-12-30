@@ -57,6 +57,17 @@ impl Tried {
     fn can_be_asked_for(&self) -> bool {
         !self.was_on && matches!(self.saved.found, Found::Item(_))
     }
+
+    fn absent(&self, complete: bool) -> PieceState {
+        match (&self.saved.found, &self.refusal) {
+            (Found::Gone, _) => PieceState::Gone,
+            _ if self.was_on => PieceState::CameOff,
+            (_, Some(reason)) => PieceState::Refused(reason.clone()),
+            _ if self.asks > 0 => PieceState::NoAnswer,
+            (Found::Item(_), _) if complete => PieceState::Missing,
+            _ => PieceState::Unknown,
+        }
+    }
 }
 
 impl Task {
@@ -168,9 +179,16 @@ impl Task {
         Some(wardrobe.wait(look_again, now))
     }
 
-    /// Asks for one piece at a time, so that an alert has at most one piece to be about.
+    /// Asks for one piece at a time, so that an alert has at most one piece to be about. Asks for
+    /// nothing while a missing piece could be on her after all.
     fn ask(&mut self, round: usize, first: usize, wardrobe: &mut Wardrobe, now: Duration) -> Step {
         if !self.is_something_missing() {
+            return Step::Done;
+        }
+        if let Some(until) = wardrobe.describing_until(now) {
+            return wardrobe.wait(until, now);
+        }
+        if !wardrobe.is_certain() {
             return Step::Done;
         }
         let pieces = self.pieces.iter_mut().flatten().enumerate();
@@ -215,13 +233,14 @@ impl Task {
 
     pub fn outfit(&self, wardrobe: &Wardrobe) -> Outfit {
         let worn = wardrobe.items();
+        let complete = self.complete && wardrobe.is_certain();
         let pieces = self.pieces.as_ref().map(|pieces| {
             let pieces = pieces.iter().map(|piece| Piece {
                 item: piece.saved.item,
                 name: piece.saved.name.clone(),
                 state: match worn.get(&piece.saved.item) {
                     Some(&point) => PieceState::Worn { point },
-                    None => self.absent(piece),
+                    None => piece.absent(complete),
                 },
                 asks: piece.asks,
             });
@@ -230,19 +249,8 @@ impl Task {
         Outfit {
             pieces,
             worn: wardrobe.worn(),
-            evidence: wardrobe.evidence(self.complete),
+            evidence: wardrobe.evidence(complete),
             interrupted: false,
-        }
-    }
-
-    fn absent(&self, piece: &Tried) -> PieceState {
-        match (&piece.saved.found, &piece.refusal) {
-            (Found::Gone, _) => PieceState::Gone,
-            _ if piece.was_on => PieceState::CameOff,
-            (_, Some(reason)) => PieceState::Refused(reason.clone()),
-            _ if piece.asks > 0 => PieceState::NoAnswer,
-            (Found::Item(_), _) if self.complete => PieceState::Missing,
-            _ => PieceState::Unknown,
         }
     }
 }

@@ -31,13 +31,15 @@ A piece is **gone** if the inventory answered the request for its item without t
 
 ## What a repair does
 
-It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off, and in any case 15 minutes after the check. These times are product choices. Second Life publishes none.
+It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
+
+Before each request, everything that the region only mentioned has to be described again as above. If something that could be on her stays open, or if the region removes her, the repair ends without asking for more.
 
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 
 ## What is kept
 
-The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates and 4,096 objects that were announced and not described. Beyond one of them, nothing is called missing. The engine also remembers the last 256 removals, so that a delayed older report does not count. Beyond that it asks the region about an object again before it believes such a report. A saved outfit with more than 512 entries counts as unreadable.
+The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates and 4,096 objects that were announced and not described. Beyond one of them, nothing is called missing. The engine also remembers the numbers of at least the last 4,096 objects that were removed or not on her, so that a delayed older report does not count. Beyond that it asks the region about an object again before it believes such a report. A saved outfit with more than 512 entries counts as unreadable.
 
 ## Unit checks
 
@@ -47,6 +49,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | --- | --- |
 | Everything is worn | `Worn` for each, at once |
 | One piece is not shown | `Missing` once the evidence is complete |
+| During a repair, the region mentions an object of hers and never describes it | Nothing more is asked for. A piece that was not asked for is `Unknown`. |
 | It is shown late, before that | `Worn` |
 | The avatar, or anything on her, was never reported | `Unknown` after 120 seconds |
 | The inventory cannot be read | `pieces: None`. `worn` still lists what is on her. |
@@ -109,6 +112,11 @@ The numbers follow the inventory's order. They stay the same between runs while 
 - With this feature the engine names `ObjectAnimation` among the services it asks a region for. OpenSimulator leaves out animated attachments for a client that does not. It never uses that service.
 - An alert has no field for its subject. The engine takes one as a refusal if it arrives while a piece is asked for and contains a word such as "attach" or "wear".
 - The iPhone sign-in does not ask for the inventory's root folder. After it, `pieces` is always `None`.
+
+Two kinds of report are not used as evidence. No region is known to send either one alone. OpenSimulator describes an object in full before it sends the short form.
+
+- A short movement update (`ImprovedTerseObjectUpdate`) about an object that was never described. It says neither whose the object is nor what it came from.
+- An object without an attachment point and without an item, described as attached to her number before she is described.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
