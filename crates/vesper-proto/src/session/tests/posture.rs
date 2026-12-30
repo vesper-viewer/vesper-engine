@@ -228,7 +228,7 @@ fn a_seat_found_too_late_is_kept() {
 }
 
 /// What the region said while a request waited, and whether it can be asked again after that. If
-/// not, the same failure follows without a word to the region.
+/// not, a failure follows without a word to the region.
 #[test]
 fn the_region_is_asked_again_only_if_that_cannot_unseat_her() {
     let (asks, silent) = (None, Some(SitFailure::NoAnswer));
@@ -474,6 +474,39 @@ fn a_standing_report_that_arrives_last_still_counts() {
     trip.old_says(attached_to(5));
     trip.receives(&stood);
     assert_eq!(trip.events(), [Event::Stood, sat(back, Ok(THERE))]);
+}
+
+#[test]
+fn a_long_history_of_reports_still_tells_an_old_seat_from_a_new_one() {
+    let mut trip = Trip::active();
+    trip.old_says(attached_to(7));
+    trip.sit(CHAIR);
+    for _ in 0..100 {
+        trip.old_says(attached_to(7));
+    }
+    trip.old_says(attached_to(5));
+    trip.old_says(offer(CHAIR));
+    trip.old_says(attached_to(5));
+    assert_eq!(trip.events(), []);
+}
+
+#[test]
+fn a_late_proof_does_not_hide_that_she_leaves_a_seat_the_program_knows() {
+    let mut trip = Trip::active();
+    trip.seated_on(BENCH, 5);
+    trip.sit(CHAIR);
+    trip.old_says(alert("No room to sit here"));
+    let request = trip.sit(BENCH);
+    trip.events();
+    let stood = trip.old.send(standing());
+    trip.old_says(offer(BENCH));
+    trip.old_says(attached_to(5));
+    trip.wait(SECOND * 11);
+    assert_eq!(trip.events(), [sat(request, Err(SitFailure::NotShown))]);
+    trip.receives(&stood);
+    assert_eq!(trip.events(), []);
+    trip.old_says(standing());
+    assert_eq!(trip.events(), [Event::Stood]);
 }
 
 #[test]

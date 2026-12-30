@@ -1106,7 +1106,7 @@ impl Client {
     }
 
     /// What the region was told about the avatar and what it has reported since she entered it, to
-    /// find out why [`sit`](Self::sit) or [`check_outfit`](Self::check_outfit) lacks evidence. None
+    /// find out why `sit` or `check_outfit` lacks evidence. None
     /// outside a region, so ask before a logout. The counts start over in the next region. It has
     /// no names, IDs or positions, and `Display` gives one line for a log.
     #[cfg(any(feature = "sitting", feature = "outfit"))]

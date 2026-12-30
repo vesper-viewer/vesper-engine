@@ -42,7 +42,7 @@ Her reported position is never used.
 
 No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, `NotShown` and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
 
-Asking again after that must not pull her off a seat. She may sit there although the region never showed it, so the engine sends nothing and repeats the failure at once in these cases, until she arrives in a region again or a report settles it.
+Asking again after that must not pull her off a seat. She may sit there although the region never showed it, so the engine sends nothing and answers with a failure at once in these cases, until she arrives in another region or a report settles it. The failure is `NotShown` if an offer has arrived by then, however late, and otherwise `NoAnswer`.
 
 - The region offered a seat and has not reported her since.
 - The region has never reported her.
@@ -63,7 +63,7 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | The region alerts that she cannot sit | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
 | The region says nothing, as for an unknown object | `NoAnswer` after 10 seconds |
 | The program asks for any object within 30 seconds of `NoAnswer` or `NotShown` | `Busy`. The engine takes a late offer. A late offer, report or refusal gives no `Sat`. If she still had an earlier seat, a report that she left it gives `Stood`. |
-| The program asks again later and she may sit on a seat that was not shown | The same failure at once. Nothing is sent. |
+| The program asks again later and she may sit on a seat that was not shown | `NotShown` or `NoAnswer` at once, depending on whether an offer has arrived. Nothing is sent. |
 | The region reports nothing until it gets an `AgentUpdate`, or the first one is lost | She is reported after the next one. `Ok` |
 | An offer or refusal arrives that is older than the newest packet known when the program asked | Ignored |
 | A report arrives that is older than that | It never counts as the new seat. One that says she stood by then can let a newer report count. |

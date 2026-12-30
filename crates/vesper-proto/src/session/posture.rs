@@ -14,7 +14,7 @@ const SIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LATE_ANSWER: Duration = Duration::from_secs(30);
 const ABOUT_SITTING: [&str; 6] = ["sit", "sits", "sitting", "seat", "seats", "seated"];
 const STAND_UP: u32 = 0x0001_0000;
-/// Far more than she changes seats while one request is open. Later ones count only by the newest.
+/// Far more reports of her than can be on their way at once.
 const MOST_PARENTS: usize = 64;
 
 /// The avatar sits.
@@ -95,6 +95,8 @@ struct Attempt {
     known: Option<Report>,
     /// What the avatar was attached to, by the position of that report and of every one heard since.
     parents: BTreeMap<i64, u32>,
+    /// Whether she stood in a report since then that is no longer in `parents`.
+    stood: bool,
     offer: Option<Offer>,
 }
 
@@ -115,13 +117,23 @@ impl Attempt {
         };
         let has_stood = || {
             let mut since = self.parents.range(self.asked_after + 1..);
-            since.any(|(_, parent)| *parent == 0)
+            self.stood || since.any(|(_, parent)| *parent == 0)
         };
         let is_new_seat = parent_at(self.asked_after) == 0
             || has_stood()
             || (position > offer.position && parent_at(offer.position) != parent);
         (parent != 0 && position > self.asked_after && is_new_seat)
             .then_some((parent, offer.seated))
+    }
+
+    fn hear(&mut self, position: i64, parent: u32) {
+        self.parents.insert(position, parent);
+        if self.parents.len() > MOST_PARENTS {
+            let mut since = self.parents.range(self.asked_after + 1..);
+            let oldest = since.next().map(|(position, _)| *position);
+            let forgotten = oldest.and_then(|position| self.parents.remove(&position));
+            self.stood |= forgotten == Some(0);
+        }
     }
 
     fn unanswered(&self) -> SitFailure {
@@ -181,9 +193,10 @@ impl Session {
     /// new one.
     ///
     /// Asking again after that is safe. As long as the avatar may sit on a seat that the region has
-    /// not shown, nothing is sent, for any object, and the same failure follows at once. If the
-    /// region has shown her there by then, success follows at once. It is asked again only when its
-    /// reports of her allow it.
+    /// not shown, nothing is sent, for any object, and a failure follows at once. It is
+    /// [`SitFailure::NotShown`] if an offer has arrived by then, however late. If the region has
+    /// shown her there by then, success follows at once. It is asked again only when its reports of
+    /// her allow it.
     ///
     /// Success means that the region answered with a seat and then, or just before, reported the
     /// avatar as attached to something. The avatar's reported position plays no part.
@@ -252,6 +265,7 @@ impl Connection {
             asked_after: self.circuit.newest_position(),
             known,
             parents: known.map(|r| (r.position, r.parent)).into_iter().collect(),
+            stood: false,
             offer: None,
         });
         self.send_control(
@@ -343,10 +357,8 @@ impl Connection {
             is_news |= attempt.known.is_none_or(|r| r.position < position);
         }
         for attempt in [&mut posture.attempt, &mut posture.unsettled] {
-            if let Some(attempt) = attempt
-                && attempt.parents.len() < MOST_PARENTS
-            {
-                attempt.parents.insert(position, parent);
+            if let Some(attempt) = attempt {
+                attempt.hear(position, parent);
             }
         }
         if is_news
@@ -370,12 +382,13 @@ impl Connection {
         let Some((parent, seated)) = attempt.proof(latest) else {
             return;
         };
+        let is_known = posture.seat.as_ref().is_some_and(|s| s.known_to_program);
         posture.seat = Some(Seat {
             object: attempt.object,
             parent,
             seated,
             told_to_leave: false,
-            known_to_program: is_waiting,
+            known_to_program: is_waiting || is_known,
         });
         posture.unsettled = None;
         self.circuit.stop_resending(Purpose::Sit);

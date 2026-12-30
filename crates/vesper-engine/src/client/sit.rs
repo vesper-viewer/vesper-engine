@@ -43,8 +43,9 @@ impl Client {
     /// seconds after either, this returns [`SitError::Busy`].
     ///
     /// Asking again later cannot pull her off a seat that the region has not shown. As long as she
-    /// may be on one, the region is not asked, and the same failure follows at once. If it has shown
-    /// her there by then, success follows at once.
+    /// may be on one, the region is not asked, and a failure follows at once. It is `NotShown` if an
+    /// offer has arrived by then, however late. If the region has shown her there by then, success
+    /// follows at once.
     pub fn sit(&self, object: Uuid) -> Result<SendId, SitError> {
         let mut state = lock(&self.state);
         let request = state
