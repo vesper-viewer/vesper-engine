@@ -251,7 +251,7 @@ fn a_name_without_a_usable_username_says_so_and_never_invents_one() {
         read(&(default.to_owned() + &one + &other)),
         read(&(default.to_owned() + &one)) + &read(&(default.to_owned() + &other)),
         read(&(default.to_owned() + &one)) + &read(default),
-        read(&(default.to_owned() + FAR)),
+        read(&(default.to_owned() + &username(&"a".repeat(256)) + FAR)),
     ];
     for (round, answer) in answers.into_iter().enumerate() {
         let request = visit.ask(1);
@@ -264,6 +264,18 @@ fn a_name_without_a_usable_username_says_so_and_never_invents_one() {
     let request = visit.ask(1);
     assert_eq!(visit.next(), found(request, not_set("Stone Linden"), None));
     visit.region.quiet();
+}
+
+#[test]
+fn a_comment_inside_a_name_never_shortens_it() {
+    let visit = Visit::start();
+    let request = visit.ask(1);
+    visit.region.open_names();
+    let split = username("ada<!-- note -->.stone");
+    let answer = page(&row(avatar(1), "Ada<!-- note --> S", &split));
+    visit.region.asked().0.respond(answer).unwrap();
+    let name = DisplayName::Chosen("Ada S".into());
+    assert_eq!(visit.next(), found(request, name, Some("ada.stone")));
 }
 
 #[test]

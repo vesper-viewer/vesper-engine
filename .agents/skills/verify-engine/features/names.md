@@ -21,7 +21,7 @@ The [client tests](../../../../crates/vesper-engine/src/client/names/tests.rs) u
 | The avatar chose a name | `Chosen` with the name, trimmed |
 | The service marks the name as the default | `NotSet` with the account name |
 | Either of these comes with a username | The same username, trimmed |
-| The username is missing, empty, multiline, ID-like, not text, given twice or different in a repeated row | The display name as usual, with `None` for the username, even if the service gives a first and last name |
+| The username is missing, empty, multiline, ID-like, over 255 bytes, not text, given twice or different in a repeated row | The display name as usual, with `None` for the username, even if the service gives a first and last name |
 | The service leaves the avatar out, or gives an empty, multiline, ID-like or conflicting name | `Unavailable` for that request |
 | The seed or name service fails, or its answer is unreadable or over 512 KiB | `Unavailable`, and the next request works |
 | The service stays silent | Chat continues. An HTTP request stops after 10 seconds. A name request ends within 60. |
@@ -31,7 +31,7 @@ The [client tests](../../../../crates/vesper-engine/src/client/names/tests.rs) u
 - A friend and a request for the same avatar share one lookup. A failed request does not end the lookup of friends.
 - A row for an avatar that nobody asked about is ignored. Its names reach no request.
 - An answer that arrives after a new login is dropped. If a logout or a teleport comes between finding the service and asking it, it is not asked.
-- A name is remembered only until the earlier of `display_name_expires` and the HTTP `max-age`, less the `Age` of the answer. It is not remembered if neither is given, the date is unreadable or the answer says `no-store` or `no-cache`. A remembered answer has the same username, or none, and sends no request. At most 1,000 answers are kept, for one session. One with a display name or username over 255 bytes is not.
+- A name is remembered only until the earlier of `display_name_expires` and the HTTP `max-age`, less the `Age` of the answer. It is not remembered if neither is given, the date is unreadable or the answer says `no-store` or `no-cache`. A remembered answer has the same username, or none, and sends no request. At most 1,000 answers are kept, for one session. One with a display name over 255 bytes is not.
 
 The [teleport tests](../../../../crates/vesper-engine/src/client/teleport/tests/names.rs) arrive in a second region with its own web server during a lookup. The new region answers the request and the old region's late answer is dropped. If the lookup fails during a teleport, it is repeated once the teleport ends, in whichever region she is then.
 

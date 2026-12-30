@@ -189,7 +189,7 @@ Call `request_display_name(avatar)` while the session is active. It returns a re
 | Second Life, single name | `name`, without the last name `Resident` that chat and scripts can show |
 | OpenSimulator | `First Last`, or `Name Resident` |
 
-The Second Life rows come from [its wiki](https://wiki.secondlife.com/wiki/Category:LSL_Avatar/Name) and are not yet checked there. To compare a username with a name written in any of these ways, make both lowercase, turn the space into a period and drop `.resident` from the end. The owner of an account can [change its username](https://wiki.secondlife.com/wiki/LlRequestUsername), and the service gives only the current one.
+The Second Life rows come from [its wiki](https://wiki.secondlife.com/wiki/Category:LSL_Avatar/Name) and are not yet checked there. To compare a username with a name written in any of these ways, make both lowercase, turn the space into a period and drop `.resident` from the end. Compare names from the same grid only. The owner of an account can [change its username](https://wiki.secondlife.com/wiki/LlRequestUsername), and the service gives only the current one.
 
 - Ask for as many names as you need. The engine looks up 40 at a time and never looks up the same name twice at once in one region. A slow service delays neither chat nor other events.
 - The engine remembers a name and its username, or that it had none, only if the service says for how long, and then for no longer. It keeps at most 1,000 names and forgets them when the session ends.

@@ -14,6 +14,6 @@
 
 **Piece**: one attachment in the saved outfit.
 
-**Username**: the name that identifies an account and that its owner signs in with. No two accounts share one.
+**Username**: the name that identifies an account and that its owner signs in with. No two accounts on the same grid share one.
 
 **Display name**: a name that an avatar shows to others. Anyone can choose one, and several avatars can have the same.

@@ -130,7 +130,8 @@ impl Row {
             id,
             name: Self::name(node, "display_name")?,
             #[cfg(feature = "display-names")]
-            username: Self::name(node, "username"),
+            username: Self::name(node, "username")
+                .filter(|username| username.len() <= Known::MAX_NAME_BYTES),
             #[cfg(feature = "display-names")]
             is_default: field(node, "is_display_name_default")
                 .filter(|value| value.has_tag_name("boolean"))
@@ -143,10 +144,11 @@ impl Row {
     }
 
     fn name(node: Node<'_, '_>, key: &str) -> Option<String> {
-        let name = field(node, key)
-            .filter(|v| v.has_tag_name("string") && v.first_element_child().is_none())?
-            .text()?
-            .trim();
+        let value = field(node, key)
+            .filter(|v| v.has_tag_name("string") && v.first_element_child().is_none())?;
+        let text = value.children().filter(|part| part.is_text());
+        let text: String = text.filter_map(|part| part.text()).collect();
+        let name = text.trim();
         let usable = !name.is_empty()
             && !name.chars().any(char::is_control)
             && Uuid::parse_str(name).is_err();
@@ -170,11 +172,7 @@ impl Known {
 
     pub fn keep(&mut self, avatar: Uuid, name: crate::AvatarName, until: Duration, now: Duration) {
         self.0.remove(&avatar);
-        let too_long = |name: &str| name.len() > Self::MAX_NAME_BYTES;
-        if until <= now
-            || too_long(name.display_name.text())
-            || name.username.as_deref().is_some_and(too_long)
-        {
+        if until <= now || name.display_name.text().len() > Self::MAX_NAME_BYTES {
             return;
         }
         if self.0.len() >= Self::MAX_NAMES {
@@ -395,30 +393,20 @@ mod tests {
     fn known_names_expire_and_stay_bounded() {
         let mut known = Known::default();
         let second = Duration::from_secs;
-        let name = |text: &str, username: &str| AvatarName {
+        let name = |text: &str| AvatarName {
             display_name: DisplayName::Chosen(text.into()),
-            username: Some(username.into()),
+            username: None,
         };
         for avatar in 1..=1500 {
             let until = second(10_000 - avatar as u64);
-            known.keep(
-                Uuid::from_u128(avatar),
-                name("Ada", "ada"),
-                until,
-                second(1),
-            );
+            known.keep(Uuid::from_u128(avatar), name("Ada"), until, second(1));
         }
         assert_eq!(known.0.len(), 1000);
         assert!(known.get(Uuid::from_u128(1), second(1)).is_some());
         assert_eq!(known.get(Uuid::from_u128(1), second(9999)), None);
         let long = "a".repeat(256);
-        for (text, username, until) in [
-            (long.as_str(), "ada", 9000),
-            ("Ada", long.as_str(), 9000),
-            ("Ada", "ada", 1),
-        ] {
-            let name = name(text, username);
-            known.keep(Uuid::from_u128(1), name, second(until), second(1));
+        for (text, until) in [(long.as_str(), 9000), ("Ada", 1)] {
+            known.keep(Uuid::from_u128(1), name(text), second(until), second(1));
             assert_eq!(known.get(Uuid::from_u128(1), Duration::ZERO), None);
         }
     }

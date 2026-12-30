@@ -241,8 +241,11 @@ mod requests {
         /// To compare any of these forms, change both sides the same way: make them lowercase,
         /// turn the space into a period and drop `.resident` from the end.
         ///
-        /// No two accounts share a username, but the owner of an account can change it. Only the
-        /// avatar ID is permanent.
+        /// The service also gives an older first and last name. They add only capital letters and
+        /// the word `Resident`, so the engine leaves them out.
+        ///
+        /// No two accounts on the same grid share a username, but the owner of an account can
+        /// change it. Only the avatar ID is permanent.
         ///
         /// [formats]: https://wiki.secondlife.com/wiki/Category:LSL_Avatar/Name
         pub username: Option<String>,
