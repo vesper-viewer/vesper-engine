@@ -38,6 +38,8 @@ Before each request, the engine has the region describe everything that it only 
 
 If the region removes her after it has described her, the engine no longer knows for certain what is on her. Nothing is called missing or asked for until she arrives in a region again, even if she is reported again.
 
+Reports can arrive in another order than the region sent them. The engine goes by the order in which they were sent.
+
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 
 ## What is kept
@@ -63,7 +65,8 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | A link leads to an item that no longer exists | `Gone`. It is never asked for. |
 | Two links lead to one item | One piece |
 | The saved outfit has clothing, body parts, gestures, animations or folders | Left out |
-| The region removes her, then reports her again | A piece that is not shown is `Unknown` for the rest of this visit. The next arrival starts afresh, also in the same region. |
+| Up to four reports arrive in any order | Nothing is `Missing` that would not be in the order sent |
+| The region removes her, then reports her again | A piece that is not shown and was not asked for is `Unknown` for the rest of this visit. The next arrival starts afresh, also in the same region. |
 | A large outfit with nothing on her but one piece | Ends within the time limit |
 | The program asks again before the result, or during a teleport | `Busy` |
 | A teleport, logout, closing region or crash | `interrupted: true` with the last known states, before any `Closed`. Chat, teleports and sitting go on as before. |

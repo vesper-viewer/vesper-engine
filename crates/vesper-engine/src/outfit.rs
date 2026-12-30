@@ -112,15 +112,16 @@ impl std::fmt::Display for Outfit {
                 };
                 writeln!(
                     f,
-                    "Saved attachments: {}. Worn: {}. Missing: {}. Gone: {}. Unknown: {}.",
+                    "Saved attachments: {}. Worn: {}. Missing: {}. Gone: {}. Unknown: {}. \
+                     Refused: {}. No answer: {}. Came off: {}.",
                     pieces.len(),
                     count(|state| matches!(state, PieceState::Worn { .. })),
-                    count(|state| {
-                        use PieceState::{CameOff, Missing, NoAnswer, Refused};
-                        matches!(state, Missing | Refused(_) | NoAnswer | CameOff)
-                    }),
+                    count(|state| *state == PieceState::Missing),
                     count(|state| *state == PieceState::Gone),
                     count(|state| *state == PieceState::Unknown),
+                    count(|state| matches!(state, PieceState::Refused(_))),
+                    count(|state| *state == PieceState::NoAnswer),
+                    count(|state| *state == PieceState::CameOff),
                 )?;
                 for (index, piece) in pieces.iter().enumerate() {
                     writeln!(f, "{}: {:?}, asked {}", index + 1, piece.state, piece.asks)?;

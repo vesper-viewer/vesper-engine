@@ -139,6 +139,10 @@ impl Wardrobe {
     fn described(&mut self, object: &SceneObject, position: i64, now: Duration) {
         let number = object.number;
         if self.is_excluded(number, position) {
+            if object.id == self.me {
+                // The region has removed her since.
+                self.lose_track();
+            }
             return;
         }
         if self.forgotten >= Some(position) && !self.excluded.contains_key(&number) {
@@ -182,13 +186,18 @@ impl Wardrobe {
 
     fn met_her(&mut self, number: u32, position: i64, now: Duration) {
         if let Some(her) = &mut self.avatar {
-            if her.number == number || her.position > position {
-                her.position = her.position.max(position);
+            her.first = her.first.min(position);
+            let is_older = her.position > position;
+            her.position = her.position.max(position);
+            if her.number == number {
                 return;
             }
-            // What was put on the new number until now has been overlooked.
-            self.worn.clear();
+            // What was put on one of the numbers until now has been overlooked.
             self.lose_track();
+            if is_older {
+                return;
+            }
+            self.worn.clear();
         }
         self.avatar = Some(Avatar {
             number,
@@ -208,6 +217,10 @@ impl Wardrobe {
     }
 
     fn put_on(&mut self, number: u32, attached: Attached, now: Duration) {
+        if self.is_excluded(attached.parent, attached.position) {
+            // It was on something that the region has removed since.
+            return;
+        }
         let full = self.worn.len() >= MOST_WORN;
         match self.worn.entry(number) {
             Entry::Occupied(mut worn) => {
@@ -302,11 +315,17 @@ impl Wardrobe {
             held.position <= position
         });
         self.take_off(number, position, now);
-        let her = self.avatar.as_ref();
-        if her.is_some_and(|her| her.number == number && her.first < position) {
+        let Some(her) = self.avatar.as_ref().filter(|her| her.number == number) else {
+            return;
+        };
+        if her.first < position {
             self.avatar = None;
             self.worn.clear();
             self.lose_track();
+        } else {
+            self.worn.retain(|_, worn| worn.position >= position);
+            self.changed = now;
+            self.news = true;
         }
     }
 

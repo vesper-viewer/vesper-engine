@@ -497,6 +497,66 @@ fn a_late_removal_of_her_counts_too() {
     scene.ends_with(&[(WORN, 0), (UNKNOWN, 0)]);
 }
 
+/// What a minute's evidence says about the scarf when these reports arrive in this order.
+fn verdict(history: &[&ObjectReport], order: [usize; 4]) -> PieceState {
+    let mut wardrobe = Wardrobe::new(ME);
+    for index in order {
+        let position = i64::try_from(index).unwrap();
+        wardrobe.hear(position, history[index].clone(), SECOND);
+    }
+    if wardrobe.items().contains_key(&Uuid::from_u128(SCARF)) {
+        WORN
+    } else if wardrobe.is_complete(SECOND, SECOND * 61).is_ok() {
+        MISSING
+    } else {
+        UNKNOWN
+    }
+}
+
+#[test]
+fn the_order_of_arrival_makes_nothing_missing() {
+    const OTHER_NUMBER: u32 = 901;
+    let her = |number, items: &[u128]| {
+        let on = items.iter().map(|item| attached(*item, number));
+        ObjectReport::Described([avatar(ME, number)].into_iter().chain(on).collect())
+    };
+    let scarf = |parent| ObjectReport::Described(vec![attached(SCARF, parent)]);
+    let renumbered = her(OTHER_NUMBER, &[HAT]);
+    let reports = [
+        her(HER_NUMBER, &[HAT]),
+        her(HER_NUMBER, &[HAT, SCARF]),
+        scarf(HER_NUMBER),
+        scarf(0),
+        ObjectReport::Removed(vec![attached(SCARF, 0).number]),
+        ObjectReport::Removed(vec![HER_NUMBER]),
+        ObjectReport::Removed(vec![OTHER_NUMBER]),
+        renumbered.clone(),
+    ];
+    let digits = |number: usize, base: usize| {
+        [1, base, base.pow(2), base.pow(3)].map(|place| number / place % base)
+    };
+    let orders = (0..256).map(|number| digits(number, 4));
+    let orders: Vec<_> = orders
+        .filter(|order| (0..4).all(|index| order.contains(&index)))
+        .collect();
+    assert_eq!(orders.len(), 24);
+    for number in 0..reports.len().pow(4) {
+        let history = digits(number, reports.len()).map(|index| &reports[index]);
+        let in_order = verdict(&history, [0, 1, 2, 3]);
+        for order in &orders {
+            let found = verdict(&history, *order);
+            let same = (found == MISSING) == (in_order == MISSING);
+            assert!(same, "{order:?} of {history:?} is {found:?}");
+            if !history.contains(&&renumbered) {
+                assert!(
+                    found != WORN || in_order == WORN,
+                    "{order:?} of {history:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn nothing_is_asked_for_after_the_time_is_up() {
     let mut scene = missing_scarf_and_tail();
@@ -624,7 +684,8 @@ fn debug_output_names_nothing() {
         panic!("{outfit:?}");
     };
     let lines = outfit.to_string();
-    let counts = "Saved attachments: 3. Worn: 1. Missing: 2. Gone: 0. Unknown: 0.\n\
+    let counts = "Saved attachments: 3. Worn: 1. Missing: 1. Gone: 0. Unknown: 0. \
+        Refused: 1. No answer: 0. Came off: 0.\n\
         1: Refused([hidden]), asked 1\n2: Worn { point: 7 }, asked 0\n3: Missing, asked 0\n\
         Shown on her: 1. In the saved outfit: 1. Without an item: 0.\nEvidence { complete: true";
     assert!(lines.starts_with(counts), "{lines}");
