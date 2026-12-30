@@ -455,13 +455,19 @@ fn nothing_more_is_asked_for_once_it_could_be_on_her() {
     let evidence = scene.ends_with(&[(PieceState::NoAnswer, 1), (WORN, 0), (UNKNOWN, 0)]);
     assert!(!evidence.complete);
 
-    let mut scene = Scene::dressed(true, &[HAT], &[SCARF, TAIL]);
-    scene.passes(SECOND * 60);
-    scene.asks_for(SCARF);
-    scene.hears(ObjectReport::Removed(vec![HER_NUMBER]));
-    scene.passes(SECOND * 10);
-    let evidence = scene.ends_with(&[(PieceState::NoAnswer, 1), (UNKNOWN, 0)]);
-    assert!(!evidence.complete);
+    for returns in [false, true] {
+        let mut scene = Scene::dressed(true, &[HAT], &[SCARF, TAIL]);
+        scene.passes(SECOND * 60);
+        scene.asks_for(SCARF);
+        scene.passes(SECOND);
+        scene.hears(ObjectReport::Removed(vec![HER_NUMBER]));
+        if returns {
+            scene.shows(vec![avatar(ME, HER_NUMBER), attached(HAT, HER_NUMBER)]);
+        }
+        scene.passes(SECOND * 9);
+        let evidence = scene.ends_with(&[(PieceState::NoAnswer, 1), (UNKNOWN, 0)]);
+        assert!(!evidence.complete);
+    }
 }
 
 #[test]

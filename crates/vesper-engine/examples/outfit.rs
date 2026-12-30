@@ -49,7 +49,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::Outfit { outfit, .. } => {
                 println!("After {} seconds:\n{outfit}", started.elapsed().as_secs());
-                if std::mem::take(&mut repair) && !outfit.interrupted {
+                let evidence = &outfit.evidence;
+                let is_doubtful = evidence.listed > Some(evidence.listed_and_worn);
+                if repair && is_doubtful {
+                    println!("The region lists more than it shows. Nothing is asked for.");
+                }
+                if std::mem::take(&mut repair) && !is_doubtful && !outfit.interrupted {
                     println!("Asking for what is missing.");
                     client.wear_missing()?;
                 } else {

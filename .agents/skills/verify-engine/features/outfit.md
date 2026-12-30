@@ -33,7 +33,7 @@ A piece is **gone** if the inventory answered the request for its item without t
 
 It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
 
-Before each request, everything that the region only mentioned has to be described again as above. If something that could be on her stays open, or if the region removes her, the repair ends without asking for more.
+Before each request, the engine has the region describe everything that it only mentioned, as above. If an object that could be on her stays undescribed, or if the region removes her, the repair ends without asking for more. That holds even if she is reported again.
 
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 
@@ -95,7 +95,7 @@ cargo run --locked -p vesper-engine --example outfit \
 
 The numbers follow the inventory's order. They stay the same between runs while the saved outfit does, as long as the inventory keeps its order. Add `--wear` to ask for what is missing after the first report. `second-life` in place of the address signs in to the live service. That needs the account owner's approval each time.
 
-Before you use `--wear`, compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful and do not use `--wear` on that result. If `listed` is `None`, the report had no such cross-check.
+Compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful. The example then asks for nothing, even with `--wear`. A program that calls `wear_missing` has to compare them itself. If `listed` is `None`, the report had no such cross-check.
 
 | Report | Meaning |
 | --- | --- |

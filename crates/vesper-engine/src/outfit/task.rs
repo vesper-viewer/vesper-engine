@@ -21,7 +21,8 @@ pub(crate) struct Task {
     started: Duration,
     answered: Option<Duration>,
     pieces: Option<Vec<Tried>>,
-    complete: bool,
+    /// When the region had reported her, once everything on her was known.
+    complete: Option<Duration>,
     phase: Phase,
 }
 
@@ -77,7 +78,7 @@ impl Task {
             started: now,
             answered: None,
             pieces: None,
-            complete: false,
+            complete: None,
             phase: Phase::Looking,
         }
     }
@@ -158,12 +159,12 @@ impl Task {
                     worn.contains_key(&piece.saved.item) || matches!(piece.saved.found, Found::Gone)
                 });
             if all_worn {
-                self.complete = wardrobe.is_complete(answered, now).is_ok();
+                self.complete = wardrobe.is_complete(answered, now).ok();
                 return Some(Step::Done);
             }
             match wardrobe.is_complete(answered, now) {
-                Ok(()) => {
-                    self.complete = true;
+                Ok(reported) => {
+                    self.complete = Some(reported);
                     if !self.repairs || self.pieces.is_none() {
                         return Some(Step::Done);
                     }
@@ -188,7 +189,7 @@ impl Task {
         if let Some(until) = wardrobe.describing_until(now) {
             return wardrobe.wait(until, now);
         }
-        if !wardrobe.is_certain() {
+        if !self.is_complete(wardrobe) {
             return Step::Done;
         }
         let pieces = self.pieces.iter_mut().flatten().enumerate();
@@ -215,6 +216,11 @@ impl Task {
         came_off || !self.is_something_missing() || now >= self.started + GIVE_UP + LONGEST_REPAIR
     }
 
+    fn is_complete(&self, wardrobe: &Wardrobe) -> bool {
+        self.complete
+            .is_some_and(|reported| wardrobe.is_certain(reported))
+    }
+
     fn is_something_missing(&self) -> bool {
         let mut pieces = self.pieces.iter().flatten();
         pieces.any(Tried::can_be_asked_for)
@@ -233,7 +239,7 @@ impl Task {
 
     pub fn outfit(&self, wardrobe: &Wardrobe) -> Outfit {
         let worn = wardrobe.items();
-        let complete = self.complete && wardrobe.is_certain();
+        let complete = self.is_complete(wardrobe);
         let pieces = self.pieces.as_ref().map(|pieces| {
             let pieces = pieces.iter().map(|piece| Piece {
                 item: piece.saved.item,
