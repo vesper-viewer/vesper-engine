@@ -479,8 +479,12 @@ fn debug_output_names_nothing() {
     let PieceState::Refused(_) = &outfit.pieces.as_ref().unwrap()[0].state else {
         panic!("{outfit:?}");
     };
-    let shown = format!("{outfit:?}");
-    assert!(shown.contains("Refused([hidden])") && shown.contains("Worn { point: 7, .. }"));
+    let lines = outfit.to_string();
+    let counts = "Saved attachments: 3. Worn: 1. Missing: 2. Gone: 0. Unknown: 0.\n\
+        1: Refused([hidden]), asked 1\n2: Worn { point: 7 }, asked 0\n3: Missing, asked 0\n\
+        Shown on her: 1. In the saved outfit: 1. Without an item: 0.\nEvidence { complete: true";
+    assert!(lines.starts_with(counts), "{lines}");
+    let shown = format!("{outfit:?} {lines}");
     for secret in ["Secret", "Cannot", "0000"] {
         assert!(!shown.contains(secret), "found {secret}");
     }

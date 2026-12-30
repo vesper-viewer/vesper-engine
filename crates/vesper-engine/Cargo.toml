@@ -30,6 +30,10 @@ name = "conference"
 required-features = ["conferences", "unattended-login"]
 
 [[example]]
+name = "outfit"
+required-features = ["outfit", "region-events", "unattended-login"]
+
+[[example]]
 name = "unattended"
 required-features = ["unattended-login"]
 

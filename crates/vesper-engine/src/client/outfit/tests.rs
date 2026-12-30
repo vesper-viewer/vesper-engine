@@ -5,6 +5,13 @@
     target_os = "linux"
 ))]
 mod secrets;
+
+#[cfg(all(
+    feature = "display-names",
+    feature = "region-events",
+    target_os = "linux"
+))]
+mod opensim;
 #[cfg(all(
     feature = "region-events",
     feature = "unattended-login",
@@ -43,6 +50,7 @@ pub(crate) fn puts_on(item: u128) -> Message {
 }
 
 /// Returns once the client knows what the region shows on her.
+#[cfg(feature = "region-events")]
 pub(crate) fn wait_until_dressed(client: &Client) {
     let is_dressed = || {
         let state = lock(&client.state);

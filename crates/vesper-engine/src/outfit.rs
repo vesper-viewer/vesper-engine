@@ -10,7 +10,10 @@ pub(crate) use wardrobe::Wardrobe;
 use uuid::Uuid;
 
 /// The attachments in the saved outfit, next to what the region shows on the avatar. Body shape,
-/// skin and clothing layers are not attachments and are left out. `Debug` hides names and IDs.
+/// skin and clothing layers are not attachments and are left out.
+///
+/// `Debug` and `Display` hide names, IDs and the region's words, so both are fit for a log.
+/// `Display` has a line of counts, a line for each piece by its place in the list and the evidence.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outfit {
     /// One entry for each attachment in the saved outfit, in the inventory's order. None if the
@@ -93,6 +96,49 @@ pub struct Evidence {
     pub listed: Option<usize>,
     /// How many of those the region also shows on her.
     pub listed_and_worn: usize,
+}
+
+impl std::fmt::Display for Outfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.interrupted {
+            writeln!(f, "Interrupted. This was known until then.")?;
+        }
+        match &self.pieces {
+            None => writeln!(f, "The saved outfit could not be read.")?,
+            Some(pieces) => {
+                let count = |wanted: fn(&PieceState) -> bool| {
+                    pieces.iter().filter(|piece| wanted(&piece.state)).count()
+                };
+                writeln!(
+                    f,
+                    "Saved attachments: {}. Worn: {}. Missing: {}. Gone: {}. Unknown: {}.",
+                    pieces.len(),
+                    count(|state| matches!(state, PieceState::Worn { .. })),
+                    count(|state| {
+                        use PieceState::{CameOff, Missing, NoAnswer, Refused};
+                        matches!(state, Missing | Refused(_) | NoAnswer | CameOff)
+                    }),
+                    count(|state| *state == PieceState::Gone),
+                    count(|state| *state == PieceState::Unknown),
+                )?;
+                for (index, piece) in pieces.iter().enumerate() {
+                    writeln!(f, "{}: {:?}, asked {}", index + 1, piece.state, piece.asks)?;
+                }
+            }
+        }
+        let saved = |worn: &&Worn| {
+            let mut pieces = self.pieces.iter().flatten();
+            pieces.any(|piece| Some(piece.item) == worn.item)
+        };
+        writeln!(
+            f,
+            "Shown on her: {}. In the saved outfit: {}. Without an item: {}.",
+            self.worn.len(),
+            self.worn.iter().filter(saved).count(),
+            self.worn.iter().filter(|worn| worn.item.is_none()).count(),
+        )?;
+        write!(f, "{:?}", self.evidence)
+    }
 }
 
 impl std::fmt::Debug for Piece {

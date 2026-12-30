@@ -1,0 +1,122 @@
+# Verify the outfit
+
+With the `outfit` feature, a program compares the attachments in the saved outfit with what the region shows on the avatar. `Client::check_outfit` changes nothing. `Client::wear_missing` also asks the region for what is missing. Each gives one `Event::Outfit`.
+
+Run these commands on Linux with Python 3, Docker and Docker Compose. Use disposable accounts and local servers only.
+
+```sh
+cargo test --locked -p vesper-proto --lib objects
+cargo test --locked -p vesper-engine --lib --all-features outfit
+cargo test --locked -p vesper-engine --lib --all-features whole_session
+scripts/test-chat --outfit
+```
+
+`scripts/test-chat --outfit 38` does the same with 38 attachments.
+
+## What counts as proof
+
+A piece is **worn** when the region describes an object that names the piece's inventory item and has the avatar as its parent. The name is the object's `AttachItemID`. The parent is the avatar's own number in the region, so the region has to describe her first.
+
+A piece is **missing** only if it is not worn and all of this holds. Otherwise it is **unknown**.
+
+- The region described her at least 60 seconds ago, and at least one attachment on her.
+- Nothing on her changed for 20 seconds, and the inventory answered at least 20 seconds ago.
+- Each attachment on her names its item.
+- Every object of hers that the region only mentioned was described when asked, or removed. The engine asks twice, 10 seconds apart.
+- No report was unreadable, and there was room to keep all of them.
+
+A check that finds every piece ends at once. Otherwise it ends as soon as the evidence is complete, or after 120 seconds without it. The program can read what was lacking in `Outfit::evidence`.
+
+A piece is **gone** if the inventory answered the request for its item without the item. A request that failed leaves it unknown.
+
+## What a repair does
+
+It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when something she wore comes off, and in any case 15 minutes after the check. These times are product choices. Second Life publishes none.
+
+An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
+
+## What is kept
+
+The engine keeps attachments and unidentified candidates for one avatar, never the objects around her. The limits are 256 attachments, 1,024 candidates, 4,096 announced objects of hers and 256 removals. Beyond one of them, nothing is called missing. A saved outfit with more than 512 entries counts as unreadable.
+
+## Unit checks
+
+The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a network. The [inventory](../../../../crates/vesper-engine/src/inbox/outfit/tests.rs) has scripted answers. The [client](../../../../crates/vesper-engine/src/client/outfit/tests.rs) and [teleport](../../../../crates/vesper-engine/src/client/teleport/tests/outfit.rs) tests use scripted regions on loopback. Confirm these results.
+
+| Case | Result |
+| --- | --- |
+| Everything is worn | `Worn` for each, at once |
+| One piece is not shown | `Missing` once the evidence is complete |
+| It is shown late, before that | `Worn` |
+| The avatar, or anything on her, was never reported | `Unknown` after 120 seconds |
+| The inventory cannot be read | `pieces: None`. `worn` still lists what is on her. |
+| The region says that it cannot attach a piece | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
+| The region says nothing | `NoAnswer` after three requests |
+| It answers during a pause | `Worn` |
+| A piece she wore comes off during a repair | `CameOff`. The repair ends and does not put it back. |
+| A link leads to an item that no longer exists | `Gone`. It is never asked for. |
+| Two links lead to one item | One piece |
+| The saved outfit has clothing, body parts, gestures, animations or folders | Left out |
+| A large outfit with nothing on her but one piece | Ends within the time limit |
+| The program asks again before the result, or during a teleport | `Busy` |
+| A teleport, logout, closing region or crash | `interrupted: true` with the last known states, before any `Closed`. Chat, teleports and sitting go on as before. |
+
+The `whole_session` test includes a check and a repair. No item name, item ID or avatar ID may appear in the log or `Debug` output.
+
+## The disposable region
+
+`scripts/test-chat --outfit` fills Ada's saved outfit before the region starts. It has eight boxes, a second link to one of them, a link to an item that does not exist and a shirt. Check the transcript for these results.
+
+1. Ada puts the boxes on and logs out. When she returns, the region puts them back by itself.
+2. The check finds eight pieces worn and one gone. The shirt and the second link are not listed.
+3. The test takes the third box off. The next check waits until the evidence is complete and reports only that piece missing. Ada and Ben chat.
+4. `wear_missing` asks once and the box comes back. The other seven are the same objects as before. Ada and Ben chat.
+5. She logs out before the region has saved that change, so the region does not restore the third box next time.
+6. The [`outfit` example](#check-an-outfit-by-position) signs in with `--wear`. It reports the third piece missing, asks once and reports it worn. No name or ID is in its output.
+
+The local region cannot show these parts.
+
+- **A refusal or no answer.** OpenSimulator says nothing when it cannot attach a piece. Scripted regions cover both.
+- **An attachment that the region believes she wears and does not show.** OpenSimulator ignores a request for such a piece. The result would be `NoAnswer`.
+- **The region's own list.** OpenSimulator does not list attachments in `AvatarAppearance`, so `listed` is always `None`.
+
+## Check an outfit by position
+
+The `outfit` example signs in, prints one report and signs out. It prints counts and a numbered line for each piece, never a name or an ID.
+
+```sh
+cargo run --locked -p vesper-engine --example outfit \
+  --features outfit,region-events,unattended-login -- \
+  http://127.0.0.1:9000/ Ada Resident <hash file>
+```
+
+The numbers follow the inventory's order. They stay the same between runs while the saved outfit does, as long as the inventory keeps its order. Add `--wear` to ask for what is missing after the first report. `second-life` in place of the address signs in to the live service. That needs the account owner's approval each time.
+
+| Report | Meaning |
+| --- | --- |
+| A piece is `Worn` | The region has it on her. If nobody sees it, the piece itself or how it is drawn is the cause, and asking for it cannot help. |
+| `Missing`, then `Worn` with `--wear` | The region did not restore it, and asking works. |
+| `Missing`, then `NoAnswer` or `Refused` | The region did not restore it and will not attach it. The program can show the reason of a refusal. |
+| `Gone` | The saved outfit points to an item that is no longer there. Save the outfit again in a viewer. |
+| The piece is not in the list | The saved outfit does not contain it. |
+| `Unknown` | Read the evidence line. It says what the region did not report. |
+
+## Protocol evidence and limits
+
+- Linden Lab's [message template](https://github.com/secondlife/master-message-template) defines `ObjectUpdate`, `ObjectUpdateCompressed`, `ObjectUpdateCached`, `RequestMultipleObjects`, `KillObject`, `RezSingleAttachmentFromInv` and the attachment list in `AvatarAppearance`. It does not define `AttachItemID` or the contents of a compressed update.
+- Linden Lab's [Inventory API](https://wiki.secondlife.com/wiki/Inventory_API) and [login protocols](https://wiki.secondlife.com/wiki/Current_login_protocols) pages define the folder and item requests, the link types and `inventory-root`. The page on inventory is from 2013.
+- [OpenSimulator](https://github.com/opensim/opensim/tree/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d) and [LibreMetaverse](https://github.com/cinderblocks/libremetaverse), both under BSD licenses, agree on `AttachItemID`, on the attachment point in the object's state and on `0x80`.
+- With this feature the engine names `ObjectAnimation` among the services it asks a region for. OpenSimulator leaves out animated attachments for a client that does not. It never uses that service.
+- An alert has no field for its subject. The engine takes one as a refusal if it arrives while a piece is asked for and contains a word such as "attach" or "wear".
+- The iPhone sign-in does not ask for the inventory's root folder. After it, `pieces` is always `None`.
+
+Public documentation does not settle the following. Treat each as a guess until a live check.
+
+- Whether the region describes the avatar's own attachments to a client that never sends its camera position. Without that, every piece not shown is `Unknown`.
+- Whether 60 and 20 seconds are long enough for a slow region.
+- Whether the region reports `AttachItemID` for every attachment.
+- Whether the region restores the whole outfit by itself, or leaves part of that to the viewer. Viewers can ask for missing pieces themselves.
+- Whether the region attaches a piece again that it believes she already wears.
+- How it words a refusal, and whether it uses `AlertMessage`. The engine does not read `AgentAlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions wearing or attaching ends the current attempt as `Refused`.
+
+Nothing here has contacted Second Life. How the live service behaves is unverified.

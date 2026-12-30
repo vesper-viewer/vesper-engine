@@ -30,6 +30,8 @@
 
 [Verify sitting](sit.md) covers sitting on an object by ID, refusals, standing up and a teleport from a seat.
 
+[Verify the outfit](outfit.md) covers saved, worn and missing attachments, asking for the missing ones, and a report by position without names.
+
 [Rehearse terminal chat](chat-rehearsal.md) covers the opt-in Linux client, one test peer and explicit sends with local fixtures.
 
 [Verify the private Linux chat candidate](supervised-chat.md) covers the separate build, offline checks and the approval required before a human session.

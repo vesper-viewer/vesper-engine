@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exchanges nearby chat and instant messages with a simulator.
-//! The engine has no user interface and requests no world detail, except about an outfit on request. Friend pictures load only on explicit request.
+//! The engine has no user interface and requests no world detail, except about an outfit on
+//! request. Friend pictures load only on explicit request.
 //!
 //! Each [`Client`] is one avatar. Logging in returns who it is. Everything after that arrives, in
 //! order, on the receiver made with the client.

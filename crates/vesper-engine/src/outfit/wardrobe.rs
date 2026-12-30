@@ -356,6 +356,20 @@ impl Wardrobe {
         named.collect()
     }
 
+    #[cfg(all(
+        test,
+        feature = "display-names",
+        feature = "region-events",
+        target_os = "linux"
+    ))]
+    pub fn objects(&self) -> BTreeMap<Uuid, Uuid> {
+        let named = self.worn.values().filter_map(|worn| {
+            let ItemId(item) = worn.item?;
+            Some((Uuid::from_bytes(item), Uuid::from_bytes(worn.id.0)))
+        });
+        named.collect()
+    }
+
     pub fn worn(&self) -> Vec<Worn> {
         let worn = self.worn.values().map(|worn| Worn {
             item: worn.item.map(|ItemId(item)| Uuid::from_bytes(item)),
