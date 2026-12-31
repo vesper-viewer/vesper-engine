@@ -114,7 +114,7 @@ Each request prints its result and how long it took.
 
 One false success remains possible. The region itself moves her to another seat just before the request, and that news is delayed. If nothing newer had arrived before the request, or if only a repeat of the news has arrived when the request is decided, it can count as proof. `Stood` follows once the region reports the seat she asked for.
 
-Another needs a longer chain. The region offers a seat, no copy of `AgentSit` or of its acknowledgement arrives, the request ends as `NotShown`, and something else seats her later. The next request for the first seat is then `Ok`.
+Another needs no lost packet. The region offers a seat but never seats her, and it does not report her again. The request ends as `NotShown`, or as `Refused` after an alert. If something else seats her later, the next request for the first seat is `Ok`.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
