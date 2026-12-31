@@ -143,6 +143,23 @@ impl Scene {
         self.task.outfit(&self.wardrobe)
     }
 
+    /// Whether a repair can start now from the last check.
+    fn repairs_at_once(&mut self) -> bool {
+        let check = self.wardrobe.take_check(self.now);
+        let task = check.map(|check| Task::after(check, self.now));
+        task.is_some_and(|task| {
+            self.task = task;
+            true
+        })
+    }
+
+    /// The items on her and how many seconds after her the region first showed them.
+    fn times(&self) -> Vec<(u128, u64)> {
+        let worn = self.wardrobe.worn().into_iter();
+        worn.map(|worn| (worn.item.unwrap().as_u128(), worn.after.as_secs()))
+            .collect()
+    }
+
     fn ends_with(&mut self, states: &[(PieceState, u8)]) -> Evidence {
         let outfit = self.ends();
         let pieces = outfit.pieces.unwrap().into_iter();
@@ -626,6 +643,115 @@ fn a_silent_region_is_asked_three_times_with_pauses() {
     scene.ends_with(&[(silent.clone(), 3), (WORN, 0), (silent, 3)]);
 }
 
+fn checked() -> Scene {
+    let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+    scene.passes(SECOND * 60);
+    scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
+    scene
+}
+
+#[test]
+fn a_repair_goes_on_from_the_check_that_just_ended() {
+    let mut scene = checked();
+    scene.passes(SECOND * 19);
+    assert!(scene.repairs_at_once());
+    scene.asks_for(SCARF);
+    assert!(!scene.repairs_at_once(), "a check serves one repair");
+    scene.puts_on(SCARF);
+    let evidence = scene.ends_with(&[(WORN, 0), (WORN, 1)]);
+    assert!(evidence.complete);
+    assert!(!scene.repairs_at_once(), "a repair is not a check");
+
+    let mut stale = checked();
+    stale.passes(SECOND * 20);
+    assert!(!stale.repairs_at_once());
+}
+
+#[test]
+fn a_repair_reads_the_inventory_again_if_it_did_not_answer_for_every_piece() {
+    for (found, at_once) in [(Found::Gone, true), (Found::Unanswered, false)] {
+        let mut scene = Scene::dressed(false, &[HAT], &[]);
+        let mut pieces = saved(&[HAT, SCARF, TAIL]);
+        pieces[2].found = found;
+        scene.task.saved(Some(pieces), scene.now);
+        scene.passes(SECOND * 60);
+        scene.ends();
+        assert_eq!(scene.repairs_at_once(), at_once);
+    }
+}
+
+#[test]
+fn a_repair_looks_again_if_anything_on_her_changed_since_the_check() {
+    let changes: [fn(&mut Scene); 6] = [
+        |scene| scene.puts_on(TAIL),
+        |scene| scene.takes_off(HAT),
+        |scene| {
+            scene.takes_off(HAT);
+            scene.puts_on(HAT);
+        },
+        |scene| scene.hears(mentioned(attached(SCARF, 0).number, true)),
+        |scene| scene.hears(ObjectReport::Unreadable),
+        |scene| {
+            scene.hears(ObjectReport::Removed(vec![HER_NUMBER]));
+            scene.shows(vec![avatar(ME, HER_NUMBER), attached(HAT, HER_NUMBER)]);
+        },
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        for later in [0, 19] {
+            let mut scene = checked();
+            change(&mut scene);
+            scene.passes(SECOND * later);
+            assert!(!scene.repairs_at_once(), "change {index} after {later} s");
+        }
+    }
+}
+
+#[test]
+fn each_piece_keeps_the_time_it_was_first_shown() {
+    let mut scene = Scene::new(false);
+    scene.puts_on(HAT);
+    scene.passes(SECOND * 5);
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    scene.passes(SECOND * 2);
+    let unnamed = SceneObject {
+        item: None,
+        ..attached(SCARF, HER_NUMBER)
+    };
+    scene.shows(vec![unnamed]);
+    scene.passes(SECOND);
+    scene.puts_on(TAIL);
+    scene.passes(SECOND);
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    let moved = SceneObject {
+        state: 0x50,
+        ..attached(TAIL, HER_NUMBER)
+    };
+    scene.shows(vec![moved]);
+    scene.puts_on(HAT);
+    scene.puts_on(SCARF);
+    assert_eq!(scene.times(), [(HAT, 0), (SCARF, 2), (TAIL, 3)]);
+
+    scene.takes_off(SCARF);
+    assert_eq!(scene.times(), [(HAT, 0), (TAIL, 3)]);
+    scene.passes(SECOND * 80);
+    scene.puts_on(SCARF);
+    assert_eq!(scene.times(), [(HAT, 0), (SCARF, 84), (TAIL, 3)]);
+
+    let successor = SceneObject {
+        number: attached(TAIL, 0).number,
+        ..attached(4, HER_NUMBER)
+    };
+    scene.shows(vec![successor]);
+    assert_eq!(scene.times(), [(HAT, 0), (SCARF, 84), (4, 84)]);
+
+    scene.hears(ObjectReport::Removed(vec![HER_NUMBER]));
+    assert_eq!(scene.times(), []);
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    scene.passes(SECOND);
+    scene.puts_on(HAT);
+    assert_eq!(scene.times(), [(HAT, 1)]);
+}
+
 #[test]
 fn a_late_answer_during_a_pause_counts() {
     let mut scene = missing_scarf_and_tail();
@@ -709,6 +835,23 @@ fn a_piece_that_is_gone_is_neither_missing_nor_asked_for() {
 }
 
 #[test]
+fn the_times_are_sorted_and_stand_alone() {
+    let mut scene = Scene::dressed(false, &[TAIL], &[HAT, SCARF, TAIL]);
+    scene.passes(Duration::from_millis(940));
+    scene.puts_on(SCARF);
+    scene.passes(Duration::from_millis(80_260));
+    scene.puts_on(HAT);
+    let outfit = scene.ends();
+    let lines = outfit.to_string();
+    let times: Vec<_> = lines
+        .lines()
+        .filter(|line| line.contains("after"))
+        .collect();
+    assert_eq!(times, ["Shown after: 0.0, 0.9, 81.2 s."]);
+    assert!(!Outfit::default().to_string().contains("after"));
+}
+
+#[test]
 fn debug_output_names_nothing() {
     let mut scene = missing_scarf_and_tail();
     scene.asks_for(SCARF);
@@ -721,7 +864,8 @@ fn debug_output_names_nothing() {
     let counts = "Saved attachments: 3. Worn: 1. Missing: 1. Gone: 0. Unknown: 0. \
         Refused: 1. No answer: 0. Came off: 0.\n\
         1: Refused([hidden]), asked 1\n2: Worn { point: 7 }, asked 0\n3: Missing, asked 0\n\
-        Shown on her: 1. In the saved outfit: 1. Without an item: 0.\nEvidence { complete: true";
+        Shown on her: 1. In the saved outfit: 1. Without an item: 0.\n\
+        Shown after: 0.0 s.\nEvidence { complete: true";
     assert!(lines.starts_with(counts), "{lines}");
     let shown = format!("{outfit:?} {lines}");
     for secret in ["Secret", "Cannot", "0000"] {

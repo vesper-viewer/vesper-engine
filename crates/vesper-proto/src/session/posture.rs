@@ -64,6 +64,8 @@ pub(super) struct Posture {
     unsettled: Option<Attempt>,
     /// The region can still answer an ended attempt until then.
     late_answer_until: Duration,
+    /// Words of another refusal that the program waits for.
+    other_refusal: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -418,6 +420,14 @@ impl Connection {
         events.extend(posture.attempt.take().map(|a| a.result(Ok(seated))));
     }
 
+    pub(super) fn expect_alert_about(&mut self, words: &'static [&'static str]) {
+        self.posture.other_refusal = words;
+    }
+
+    pub(super) fn may_refuse_to_sit(&self, alert: &Alert) -> bool {
+        self.posture.attempt.is_some() && alert.has_word(&ABOUT_SITTING)
+    }
+
     /// Regions refuse with an alert, which does not say what it is about. Only its words can tell.
     pub(super) fn alerted(
         &mut self,
@@ -427,7 +437,10 @@ impl Connection {
         now: Duration,
     ) {
         let is_new = |attempt: &Attempt| position > attempt.asked_after;
-        if self.posture.attempt.as_ref().is_some_and(is_new) && alert.has_word(&ABOUT_SITTING) {
+        if self.posture.attempt.as_ref().is_some_and(is_new)
+            && self.may_refuse_to_sit(alert)
+            && !alert.has_word(self.posture.other_refusal)
+        {
             let reason = without_addresses(&alert.message, self.circuit_code);
             self.fail_to_sit(SitFailure::Refused(reason), events, now);
         }

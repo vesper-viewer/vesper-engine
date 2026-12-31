@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Evidence, Step, Worn};
+use crate::inbox::outfit::SavedPiece;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::Duration,
@@ -40,8 +41,16 @@ pub(crate) struct Wardrobe {
     next_request: Duration,
     lost_track: bool,
     listed: Option<Vec<ObjectId>>,
+    check: Option<Check>,
     /// News since the last [`take_news`](Self::take_news).
     news: bool,
+}
+
+/// A check that found something missing here, for a repair that follows at once.
+pub(crate) struct Check {
+    pub saved: Vec<SavedPiece>,
+    pub answered: Duration,
+    pub ended: Duration,
 }
 
 struct Avatar {
@@ -53,6 +62,8 @@ struct Avatar {
 
 struct Attached {
     position: i64,
+    /// When the region first showed this object on her.
+    shown: Duration,
     parent: u32,
     id: ObjectId,
     item: Option<ItemId>,
@@ -90,6 +101,7 @@ impl Wardrobe {
             next_request: Duration::ZERO,
             lost_track: false,
             listed: None,
+            check: None,
             news: false,
         }
     }
@@ -161,6 +173,7 @@ impl Wardrobe {
         }
         let attached = Attached {
             position,
+            shown: now,
             parent: object.parent,
             id: object.id,
             item: object.item,
@@ -216,7 +229,7 @@ impl Wardrobe {
         }
     }
 
-    fn put_on(&mut self, number: u32, attached: Attached, now: Duration) {
+    fn put_on(&mut self, number: u32, mut attached: Attached, now: Duration) {
         if self.is_excluded(attached.parent, attached.position) {
             // It was on something that the region has removed since.
             return;
@@ -230,6 +243,9 @@ impl Wardrobe {
                 }
                 let same =
                     (old.id, old.item, old.point) == (attached.id, attached.item, attached.point);
+                if old.id == attached.id {
+                    attached.shown = old.shown;
+                }
                 worn.insert(attached);
                 if same {
                     return;
@@ -403,6 +419,18 @@ impl Wardrobe {
         if due <= now { Ok(()) } else { Err(Some(due)) }
     }
 
+    pub fn keep_check(&mut self, check: Check) {
+        self.check = Some(check);
+    }
+
+    /// The last check, if a repair can go on from it. A change on her since then is younger than
+    /// the check, so it counts as too recent for complete evidence.
+    pub fn take_check(&mut self, now: Duration) -> Option<Check> {
+        let check = self.check.take()?;
+        let is_recent = now < check.ended + QUIET;
+        (is_recent && self.is_complete(check.answered, now).is_ok()).then_some(check)
+    }
+
     /// The items she wears and where.
     pub fn items(&self) -> BTreeMap<Uuid, u8> {
         let named = self.worn.values().filter_map(|worn| {
@@ -427,9 +455,13 @@ impl Wardrobe {
     }
 
     pub fn worn(&self) -> Vec<Worn> {
+        let Some(her) = &self.avatar else {
+            return Vec::new();
+        };
         let worn = self.worn.values().map(|worn| Worn {
             item: worn.item.map(|ItemId(item)| Uuid::from_bytes(item)),
             point: worn.point,
+            after: worn.shown.saturating_sub(her.since),
         });
         worn.collect()
     }

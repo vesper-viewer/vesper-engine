@@ -110,7 +110,7 @@ Each request prints its result and how long it took.
 - The engine sends a zero offset, so an object with a [sit target](https://create.secondlife.com/script-reference/functions/llsittarget/) decides where she sits. The region chooses a spot on an object without one.
 - Linden Lab says that a script [cannot teleport a seated avatar](https://create.secondlife.com/script-reference/functions/llteleportagent/). It does not say what happens when a viewer asks, so the engine always stands her up first.
 - OpenSimulator [seats her](https://github.com/opensim/opensim/blob/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d/OpenSim/Region/Framework/Scenes/ScenePresence.cs) as soon as it sends the offer. It names a linked object by its root and says nothing about an unknown object.
-- An alert has no field for its subject. The engine takes one as a refusal if it contains "sit", "sits", "sitting", "seat", "seats" or "seated".
+- An alert has no field for its subject. The engine takes one as a refusal if it contains "sit", "sits", "sitting", "seat", "seats" or "seated". Once a [repair of the outfit](outfit.md) has asked for a piece, an alert that also has a word about attaching ends no request to sit until the repair is over. A real refusal in such words then ends as `NoAnswer`, or as `NotShown` after an offer.
 
 One false success remains possible. The region itself moves her to another seat just before the request, and that news is delayed. If nothing newer had arrived before the request, or if only a repeat of the news has arrived when the request is decided, it can count as proof. `Stood` follows once the region reports the seat she asked for.
 

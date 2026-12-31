@@ -456,9 +456,23 @@ impl Session {
     /// What an alert says, if it has one of these words. The words are in lowercase. Regions refuse
     /// with an alert, which does not say what it is about. `[hidden]` replaces anything that could
     /// be an address, a code or an ID.
+    ///
+    /// None if the alert is also about sitting while a request to sit is waiting.
     pub fn alert_about(&self, alert: &Alert, words: &[&str]) -> Option<String> {
         let current = self.current().filter(|_| alert.has_word(words))?;
+        if current.may_refuse_to_sit(alert) {
+            return None;
+        }
         Some(without_addresses(&alert.message, current.circuit_code))
+    }
+
+    /// The lowercase words of a refusal that the program waits for from this region, besides one to
+    /// sit. An alert that has one of them does not end a request to sit, because it could be about
+    /// either. An empty list means that the program waits for none.
+    pub fn expect_alert_about(&mut self, circuit: CircuitId, words: &'static [&'static str]) {
+        if let Some(connection) = self.phase.connection(circuit) {
+            connection.expect_alert_about(words);
+        }
     }
 
     fn current(&self) -> Option<&Connection> {

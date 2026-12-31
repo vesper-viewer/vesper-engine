@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Outfit, Piece, PieceState, Wardrobe};
+use super::{Check, Outfit, Piece, PieceState, Wardrobe};
 use crate::inbox::outfit::{Found, SavedPiece};
 use std::time::Duration;
 use vesper_proto::WearItem;
@@ -82,6 +82,13 @@ impl Task {
         }
     }
 
+    /// A repair of what this check found missing.
+    pub fn after(check: Check, now: Duration) -> Self {
+        let mut task = Self::new(true, now);
+        task.saved(Some(check.saved), check.answered);
+        task
+    }
+
     /// What the inventory says the saved outfit is.
     pub fn saved(&mut self, saved: Option<Vec<SavedPiece>>, now: Duration) {
         self.answered = Some(now);
@@ -98,6 +105,11 @@ impl Task {
 
     pub fn is_asking(&self) -> bool {
         matches!(self.phase, Phase::Asking { .. })
+    }
+
+    /// Whether an alert could be about a piece, also a late one.
+    pub fn has_asked(&self) -> bool {
+        !matches!(self.phase, Phase::Looking)
     }
 
     /// The region refused something while a piece was asked for.
@@ -164,7 +176,19 @@ impl Task {
             match wardrobe.is_complete(answered, now) {
                 Ok(()) => {
                     self.complete = true;
-                    if !self.repairs || self.pieces.is_none() {
+                    let Some(pieces) = &self.pieces else {
+                        return Some(Step::Done);
+                    };
+                    if !self.repairs {
+                        let saved: Vec<_> = pieces.iter().map(|p| p.saved.clone()).collect();
+                        // The inventory can still answer for the others when it is read again.
+                        if saved.iter().all(|p| !matches!(p.found, Found::Unanswered)) {
+                            wardrobe.keep_check(Check {
+                                saved,
+                                answered,
+                                ended: now,
+                            });
+                        }
                         return Some(Step::Done);
                     }
                     self.note_worn(wardrobe);

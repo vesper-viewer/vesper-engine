@@ -154,7 +154,9 @@ fn outfit_in_region() {
     assert_eq!(objects(&ada.client), untouched, "a check changes nothing");
     talk(&ada, &ben, "after the check");
 
+    let started = Instant::now();
     let outfit = result(&ada, true);
+    assert!(started.elapsed() < WAIT, "it looked again first");
     let (back, asks) = state(&outfit, REMOVED);
     assert!(is_worn(back) && asks == 1);
     assert_eq!(count(&outfit, is_worn), pieces);
