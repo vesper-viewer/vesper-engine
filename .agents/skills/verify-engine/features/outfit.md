@@ -75,6 +75,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | The avatar, or anything on her, was never reported | `Unknown` after 120 seconds |
 | The inventory cannot be read | `pieces: None`. `worn` still lists what is on her. |
 | The region says that it cannot attach a piece | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
+| An alert has words about attaching and about sitting, such as `Cannot attach Sit HUD.`, while a request to sit waits too | It refuses neither. Each ends by its own answer or time limit. |
 | The region says nothing | `NoAnswer` after three requests |
 | It answers during a pause | `Worn` |
 | A piece she wore comes off during a repair | `CameOff`. The repair ends and does not put it back. |
@@ -135,7 +136,7 @@ Compare two numbers in the evidence line. `listed` is the region's own count of 
 - Linden Lab's [Inventory API](https://wiki.secondlife.com/wiki/Inventory_API) and [login protocols](https://wiki.secondlife.com/wiki/Current_login_protocols) pages define the folder and item requests, the link types and `inventory-root`. The page on inventory is from 2013.
 - [OpenSimulator](https://github.com/opensim/opensim/tree/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d) and [LibreMetaverse](https://github.com/cinderblocks/libremetaverse), both under BSD licenses, agree on `AttachItemID`, on the attachment point in the object's state and on `0x80`.
 - With this feature the engine names `ObjectAnimation` among the services it asks a region for. OpenSimulator leaves out animated attachments for a client that does not. It never uses that service.
-- An alert has no field for its subject. The engine takes one as a refusal if it arrives while a piece is asked for and contains a word such as "attach" or "wear".
+- An alert has no field for its subject. The engine takes one as a refusal if it arrives while a piece is asked for and contains a word such as "attach" or "wear". If it also has a word about sitting while a request to sit waits, it counts for neither. An alert that only names a piece, with a word such as "sit" in the name and none about attaching, still counts as a refused seat.
 - The iPhone sign-in does not ask for the inventory's root folder. After it, `pieces` is always `None`.
 
 Two kinds of report are not used as evidence. OpenSimulator describes an object in full first. There is no public evidence either way for Second Life.

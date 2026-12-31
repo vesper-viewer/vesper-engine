@@ -45,6 +45,9 @@ struct Limits {
     waits: u8,
     /// The program asks again after a request without an answer.
     asks_again: bool,
+    /// The program also waits for an attachment. The region refuses that once, in words that could
+    /// be about the seat too.
+    attaches: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -53,6 +56,7 @@ enum Action {
     LogOut,
     Offers,
     Refuses,
+    RefusesToAttach,
     Unseats,
     Repeats,
     Moves,
@@ -78,6 +82,7 @@ impl fmt::Debug for Action {
             Self::LogOut => f.write_str("log out"),
             Self::Offers => f.write_str("region offers the seat"),
             Self::Refuses => f.write_str("region refuses"),
+            Self::RefusesToAttach => f.write_str("region refuses an attachment"),
             Self::Repeats => f.write_str("region repeats its last report"),
             Self::Moves => f.write_str("region moves the avatar to a stool"),
             Self::Unseats => f.write_str("region unseats the avatar"),
@@ -114,6 +119,7 @@ struct Seen {
     attempts: Vec<Attempt>,
     requests: Vec<(u32, usize)>,
     refused: BTreeSet<usize>,
+    refused_to_attach: bool,
     unseated: u8,
     repeated: u8,
     /// The news that the region moved her by itself.
@@ -465,6 +471,10 @@ impl Model for Limits {
     fn init_states(&self) -> Vec<World> {
         let mut world = World::active();
         world.numbers_acks = self.ends_with_the_last_request();
+        if self.attaches {
+            let circuit = world.viewer.circuit().unwrap();
+            world.viewer.expect_alert_about(circuit, &["attach"]);
+        }
         if self.starts_on_first {
             world.sit(self.wanted[0]).unwrap();
             world.collect();
@@ -502,6 +512,9 @@ impl Model for Limits {
         if !world.region.logged_out {
             if !world.owed.is_empty() {
                 actions.extend([Action::Offers, Action::Refuses]);
+            }
+            if self.attaches && !world.seen.refused_to_attach {
+                actions.push(Action::RefusesToAttach);
             }
             if world.seat.is_some() && world.seen.unseated < self.unseats {
                 actions.push(Action::Unseats);
@@ -542,6 +555,10 @@ impl Model for Limits {
                 world.stand();
                 world.seen.refused.insert(attempt);
                 world.says(alert("No room to sit here"));
+            }
+            Action::RefusesToAttach => {
+                world.seen.refused_to_attach = true;
+                world.says(alert("Cannot attach Sit HUD"));
             }
             Action::Unseats => {
                 world.seen.unseated += 1;
@@ -751,6 +768,7 @@ fn a_seat_the_region_chose_is_not_mistaken_for_another() {
             closes: false,
             waits: 0,
             asks_again: false,
+            attaches: false,
         });
     }
 }
@@ -775,6 +793,24 @@ fn sitting_settles_once_whatever_ends_it() {
         closes: true,
         waits: 2,
         asks_again: false,
+        attaches: false,
+    });
+}
+
+#[test]
+fn an_alert_that_could_be_about_an_attachment_ends_no_request_to_sit() {
+    check_with_each_region("sit and attach", |region| Limits {
+        region,
+        wanted: &[BENCH, CHAIR],
+        starts_on_first: false,
+        unseats: 0,
+        repeats: 0,
+        moves: 0,
+        log_out: false,
+        closes: false,
+        waits: 0,
+        asks_again: false,
+        attaches: true,
     });
 }
 
@@ -791,6 +827,7 @@ fn seats_can_be_changed() {
         closes: false,
         waits: 0,
         asks_again: false,
+        attaches: false,
     });
 }
 
@@ -807,6 +844,7 @@ fn a_seat_that_was_left_can_be_taken_again() {
         closes: false,
         waits: 0,
         asks_again: false,
+        attaches: false,
     });
 }
 
@@ -824,6 +862,7 @@ fn asking_again_after_silence_cannot_unseat_her() {
             closes: false,
             waits: 0,
             asks_again: true,
+            attaches: false,
         });
     }
 }
@@ -843,6 +882,7 @@ fn asking_again_after_an_offer_cannot_unseat_her() {
             closes: false,
             waits: 0,
             asks_again: true,
+            attaches: false,
         });
     }
 }

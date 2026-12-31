@@ -1419,6 +1419,8 @@ impl State {
         }
         lock_owed(&self.owed).expire(now);
         if let Some((circuit, bytes)) = data {
+            #[cfg(feature = "outfit")]
+            self.expect_refusal(circuit);
             _ = self.session.receive(circuit, bytes, now);
             #[cfg(test)]
             assert!(self.crash != Some(Crash::BeforeFlush));

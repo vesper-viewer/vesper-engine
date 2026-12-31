@@ -207,6 +207,14 @@ impl State {
         lock_owed(&self.owed).interrupt_outfit();
     }
 
+    /// Tells the session before each packet whether an alert could be about a piece.
+    pub(super) fn expect_refusal(&mut self, circuit: CircuitId) {
+        let mut request = self.outfit.iter();
+        let has_asked = request.any(|r| r.circuit == circuit && r.task.has_asked());
+        let words: &[&str] = if has_asked { &ABOUT_WEARING } else { &[] };
+        self.session.expect_alert_about(circuit, words);
+    }
+
     pub(super) fn refused_to_attach(&mut self, circuit: CircuitId, alert: &Alert) {
         if let Some(request) = &mut self.outfit
             && request.circuit == circuit

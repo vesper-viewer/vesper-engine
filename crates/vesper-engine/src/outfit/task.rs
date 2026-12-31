@@ -107,6 +107,11 @@ impl Task {
         matches!(self.phase, Phase::Asking { .. })
     }
 
+    /// Whether an alert could be about a piece, also a late one.
+    pub fn has_asked(&self) -> bool {
+        !matches!(self.phase, Phase::Looking)
+    }
+
     /// The region refused something while a piece was asked for.
     pub fn refused(&mut self, reason: String) {
         if let Phase::Asking { piece, until, .. } = &mut self.phase

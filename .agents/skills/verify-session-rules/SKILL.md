@@ -24,7 +24,7 @@ Use the repository root and the pinned Rust toolchain.
 cargo test --locked -p vesper-proto --lib model -- --nocapture
 ```
 
-Expect nineteen passing tests: six for one region, seven for teleports and six for sitting. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
+Expect twenty passing tests: six for one region, seven for teleports and seven for sitting. Each prints how many states and steps it explored. The searches use the available cores and up to 1 GB of memory each at the checked-in limits.
 
 A search keeps every state in memory, so a small change to its limits can use up the machine. A second free teleport attempt did that once. `MOST_STEPS` in each model file stops a search that grows too large and fails the test. For teleports that is at about 4 GB. Lower the limits instead of raising it. Start from a fixed history, as the later teleport searches do. On a shared machine also run `ulimit -v 16000000` first in the same shell.
 
@@ -65,10 +65,11 @@ The [sitting model](../../../crates/vesper-proto/src/session/tests/posture_model
 | `seats_can_be_changed` | Two seats, one after the other |
 | `a_seat_that_was_left_can_be_taken_again` | From the first seat to another and back |
 | `a_seat_the_region_chose_is_not_mistaken_for_another` | The region can move her to a stool by itself before the last request. She stands first in one search and sits in the other. A false success is allowed only if nothing that has arrived can tell that news from the new seat. |
+| `an_alert_that_could_be_about_an_attachment_ends_no_request_to_sit` | Two seats, one after the other, while the program also waits for an attachment. The region refuses that once, at any step, with an alert that mentions sitting too. |
 | `asking_again_after_silence_cannot_unseat_her` | A second request, for the same seat or another, once the first has ended without an answer and 30 seconds have passed. Packets of the first can arrive after it ended. Whatever has not arrived after the 30 seconds is lost. |
 | `asking_again_after_an_offer_cannot_unseat_her` | The same for someone who sat elsewhere first. She asks for the offered seat again, or for her old one. The region can repeat a report of the old seat. It ends with the last request. It checks only seats whose offer arrived, because the loss of a whole answer is an accepted gap. The region numbers its acknowledgements, as OpenSimulator does not. Without numbers there is a known gap, described in the [sitting guide](../verify-engine/features/sit.md). |
 
-A request that may still be answered blocks the next one for 30 seconds. Every search assumes that a copy of a request does not reach the region after a later request. The model does not cover an alert about something else that mentions a seat, or an offer that names another object.
+A request that may still be answered blocks the next one for 30 seconds. Every search assumes that a copy of a request does not reach the region after a later request. The model does not cover any other alert about something else that mentions a seat, or an offer that names another object.
 
 The properties are in `Limits::properties` in [model.rs](../../../crates/vesper-proto/src/session/tests/model.rs), [teleport_model.rs](../../../crates/vesper-proto/src/session/tests/teleport_model.rs) and [posture_model.rs](../../../crates/vesper-proto/src/session/tests/posture_model.rs). Each name states the rule. The model records when the caller first gets a logout request, even if the packet never arrives. It checks the four-second send limit and the five-second reply limit separately. A cancelled login that succeeds must send movement completion and logout in the same step without becoming active. The login search has no chat actions. Check [send rejection](../verify-engine/features/sessions.md) separately. OpenSimulator needs a root agent to clear grid presence. The model checks the outgoing messages. The [chat walkthrough](../verify-engine/features/chat.md) verifies offline status and immediate reentry on the actual server. No time passes while the model waits for the login result.
 
@@ -126,6 +127,7 @@ After you change the model, break the code in a scratch copy and confirm that th
 | Log out only the new region halfway | Logout is confirmed only by the region that has the avatar |
 | Keep the old circuit after arrival | Two circuits exist only during a move or logout |
 | Allow a request to sit while an earlier one can still be answered | A refusal of an earlier request does not end this one |
+| Let an alert that could be about an attachment end a request to sit | A refusal of an earlier request does not end this one |
 | Let a report that still names the old seat prove the new one | Success means that the region seated her there since the request |
 | Answer at once for a seat she was told to leave | Success means that the region seated her there since the request |
 | Let a report from before the offer prove a new seat while she leaves an old one | Success means that the region seated her there since the request |

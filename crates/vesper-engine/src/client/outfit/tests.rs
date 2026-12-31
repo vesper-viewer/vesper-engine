@@ -30,6 +30,11 @@ use crate::{
     clock,
     outfit::tests::{attached, avatar, saved, wear_item},
 };
+#[cfg(feature = "sitting")]
+use crate::{
+    SitFailure,
+    client::sit::tests::{CHAIR, THERE, attached_to, offer, sat},
+};
 use std::{net::UdpSocket, sync::mpsc::Receiver, time::Duration};
 use vesper_proto::{Alert, Message};
 
@@ -256,6 +261,63 @@ fn a_refusal_carries_the_reason_and_no_id() {
     much_later(&room.client, 400);
     let outfit = looked(room.next(), request);
     let refused = PieceState::Refused("Cannot attach it, try 3.".into());
+    assert_eq!(states(&outfit), [ON, refused]);
+}
+
+#[cfg(feature = "sitting")]
+#[test]
+fn an_alert_about_a_piece_and_a_seat_refuses_neither() {
+    let (mut room, repair) = Room::repairing();
+    let seat = room.client.sit(CHAIR).unwrap();
+    assert!(matches!(room.hears(), Message::AgentRequestSit { .. }));
+    room.refuses("Cannot attach Sit HUD.");
+    room.still_chats();
+    room.says(offer(CHAIR));
+    assert_eq!(room.hears(), Message::AgentSit(AGENT));
+    room.says(attached_to(5));
+    assert_eq!(room.next(), sat(seat, Ok(THERE)));
+
+    much_later(&room.client, 100);
+    much_later(&room.client, 200);
+    room.is_asked_for(SCARF);
+    room.refuses("Cannot attach Sit HUD.");
+    room.still_chats();
+    room.client.log_out();
+    let outfit = looked(room.next(), repair);
+    let refused = PieceState::Refused("Cannot attach Sit HUD.".into());
+    assert_eq!(
+        states(&outfit),
+        [ON, refused],
+        "no seat is waiting any more"
+    );
+
+    let (mut room, repair) = Room::repairing();
+    let seat = room.client.sit(CHAIR).unwrap();
+    assert!(matches!(room.hears(), Message::AgentRequestSit { .. }));
+    room.refuses("Cannot attach Sit HUD.");
+    room.still_chats();
+    room.client.log_out();
+    let (sits, outfits): (Vec<_>, Vec<_>) = [room.next(), room.next()]
+        .into_iter()
+        .partition(|event| matches!(event, Event::Sat { .. }));
+    assert_eq!(sits, [sat(seat, Err(SitFailure::Interrupted))]);
+    is_interrupted(outfits.into_iter().next().unwrap(), repair);
+}
+
+#[cfg(feature = "sitting")]
+#[test]
+fn an_alert_about_one_of_a_piece_and_a_seat_refuses_that_one() {
+    let (mut room, repair) = Room::repairing();
+    let seat = room.client.sit(CHAIR).unwrap();
+    assert!(matches!(room.hears(), Message::AgentRequestSit { .. }));
+    room.refuses("Cannot attach it.");
+    room.still_chats();
+    room.refuses("No room to sit.");
+    let refused = SitFailure::Refused("No room to sit.".into());
+    assert_eq!(room.next(), sat(seat, Err(refused)));
+    room.client.log_out();
+    let outfit = looked(room.next(), repair);
+    let refused = PieceState::Refused("Cannot attach it.".into());
     assert_eq!(states(&outfit), [ON, refused]);
 }
 
