@@ -49,6 +49,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Event::Outfit { outfit, .. } => {
                 println!("After {} seconds:\n{outfit}", started.elapsed().as_secs());
+                if let Some(reports) = client.avatar_reports() {
+                    println!("{reports}");
+                }
                 let evidence = &outfit.evidence;
                 let is_doubtful = evidence.listed > Some(evidence.listed_and_worn);
                 if repair && is_doubtful {

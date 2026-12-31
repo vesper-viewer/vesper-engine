@@ -13,6 +13,7 @@ const RETRY: Duration = Duration::from_secs(30);
 const NOWHERE: CircuitId = CircuitId(0);
 
 /// Two regions. Nothing travels until a test carries it.
+#[derive(Clone)]
 pub(super) struct Trip {
     pub viewer: Session,
     pub old: Simulator,

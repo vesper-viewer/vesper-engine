@@ -61,6 +61,11 @@ fn sit_in_region() {
     assert_eq!(sit(&ada, CHAIR), Ok(Seated { same_object: true }));
     is_soon_seen(&ben, &ada, true);
     talk(&ada, &ben, "seated");
+    let reports = ada.client.avatar_reports().unwrap();
+    println!("{reports}");
+    assert!(reports.first_reported.is_some() && reports.attached == Some(true));
+    assert_eq!((reports.seat_requests, reports.seat_offers), (1, 1));
+    assert_eq!((reports.unreadable, reports.undecodable), (0, 0));
 
     let request = ada.client.teleport("Mesa").unwrap();
     hears_that_she_stood(&ada);

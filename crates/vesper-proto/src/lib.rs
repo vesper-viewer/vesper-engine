@@ -14,8 +14,8 @@ pub use message::{
 };
 pub use outcomes::Outcomes;
 pub use session::{
-    CircuitId, CloseReason, Event, ObjectReport, Seated, SendId, Session, SessionError,
-    SessionPass, SitFailure, TeleportFailure,
+    AvatarReports, CircuitId, CloseReason, Event, ObjectReport, Seated, SendId, Session,
+    SessionError, SessionPass, SitFailure, TeleportFailure,
 };
 use wire::{Reader, Writer, count};
 
@@ -74,6 +74,7 @@ impl Packet {
                     | Message::AgentRequestSit { .. }
                     | Message::AvatarSitResponse(_)
                     | Message::AgentUpdate { .. }
+                    | Message::AgentThrottle { .. }
                     | Message::ObjectUpdate(_)
                     | Message::RequestMultipleObjects { .. }
                     | Message::RezSingleAttachmentFromInv { .. }

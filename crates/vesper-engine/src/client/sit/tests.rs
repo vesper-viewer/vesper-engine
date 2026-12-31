@@ -11,7 +11,9 @@ use super::SitError;
 use crate::{
     Client, CloseReason, Conversation, Event, Seated, SendId, SitFailure, Uuid,
     client::{
-        crash_tests::{CRASHES, QUIET, crash_on_next_packet, log_in, until_closed},
+        crash_tests::{
+            CRASHES, QUIET, crash_on_next_packet, hears_where_she_looks, log_in, until_closed,
+        },
         lock,
         support::{AGENT, WAIT, activate, logout_reply, receive_reliable, reply},
     },
@@ -97,11 +99,11 @@ impl Room {
         request
     }
 
-    fn ends_unanswered(&mut self, request: SendId) {
+    fn ends_unanswered(&mut self, request: SendId, failure: SitFailure) {
         self.is_quiet();
         let later = clock::now() + Duration::from_secs(10);
         lock(&self.client.state).process(None, later);
-        assert_eq!(self.next(), sat(request, Err(SitFailure::NoAnswer)));
+        assert_eq!(self.next(), sat(request, Err(failure)));
     }
 
     fn still_chats(&mut self) {
@@ -131,6 +133,41 @@ fn she_sits_and_the_program_hears_when_she_no_longer_does() {
 }
 
 #[test]
+fn a_region_that_waits_to_hear_where_she_looks_shows_her_seat() {
+    let mut room = Room::enter();
+    let before = room.client.avatar_reports().unwrap();
+    assert_eq!(before.first_reported, None);
+    hears_where_she_looks(&room.region);
+    room.says(attached_to(0));
+    let request = room.ask(CHAIR);
+    room.says(offer(CHAIR));
+    assert_eq!(room.hears(), Message::AgentSit(AGENT));
+    hears_where_she_looks(&room.region);
+    room.says(attached_to(5));
+    assert_eq!(room.next(), sat(request, Ok(THERE)));
+
+    let reports = room.client.avatar_reports().unwrap();
+    assert!(reports.updates_sent >= 2);
+    assert!(reports.first_reported <= Some(reports.since_entry));
+    assert_eq!((reports.full, reports.about_her), (2, 2));
+    assert_eq!(reports.attached, Some(true));
+    assert_eq!((reports.seat_requests, reports.seat_offers), (1, 1));
+}
+
+#[test]
+fn an_offered_seat_that_is_never_shown_is_not_the_same_as_silence() {
+    let mut room = Room::enter();
+    let request = room.ask(CHAIR);
+    room.says(offer(CHAIR));
+    assert_eq!(room.hears(), Message::AgentSit(AGENT));
+    room.ends_unanswered(request, SitFailure::NotShown);
+    assert_eq!(room.client.sit(CHAIR), Err(SitError::Busy));
+    let reports = room.client.avatar_reports().unwrap();
+    assert_eq!((reports.seat_requests, reports.seat_offers), (1, 1));
+    assert_eq!(reports.first_reported, None);
+}
+
+#[test]
 fn a_refusal_carries_the_reason_and_no_id() {
     let mut room = Room::enter();
     let request = room.ask(CHAIR);
@@ -147,7 +184,7 @@ fn a_refusal_carries_the_reason_and_no_id() {
 fn an_unknown_object_gets_no_answer_and_a_late_one_changes_nothing() {
     let mut room = Room::enter();
     let unknown = room.ask(BENCH);
-    room.ends_unanswered(unknown);
+    room.ends_unanswered(unknown, SitFailure::NoAnswer);
     for object in [BENCH, CHAIR] {
         assert_eq!(room.client.sit(object), Err(SitError::Busy));
     }
@@ -231,11 +268,13 @@ pub(crate) fn debug_output(
     let stood = next();
     assert_eq!(stood, Event::Stood);
 
+    let reports = client.avatar_reports().unwrap();
     let Message::AgentRequestSit { object, .. } = asked.message else {
         panic!("{asked:?}");
     };
     let shown = format!(
-        "{refused:?} {failure} {failure:?} {busy} {busy:?} {seated:?} {stood:?} {object:?} {:?} {:?}",
+        "{refused:?} {failure} {failure:?} {busy} {busy:?} {seated:?} {stood:?} {object:?} {reports} \
+         {reports:?} {:?} {:?}",
         offer(CHAIR),
         attached_to(5)
     );

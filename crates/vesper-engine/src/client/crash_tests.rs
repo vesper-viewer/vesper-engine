@@ -21,6 +21,26 @@ use super::support::{
 pub(super) const CRASHES: [Crash; 2] = [Crash::Unlocked, Crash::BeforeFlush];
 pub(super) const QUIET: Duration = Duration::from_millis(300);
 
+/// Returns once the client has said where she looks, as some regions want before they report her.
+#[cfg(any(feature = "sitting", feature = "outfit"))]
+pub(super) fn hears_where_she_looks(region: &UdpSocket) {
+    loop {
+        let packet = super::support::receive(region);
+        if packet.reliable {
+            reply(region, 0, Message::PacketAck(vec![packet.sequence]));
+        }
+        if matches!(
+            packet.message,
+            Message::AgentUpdate {
+                control_flags: 0,
+                ..
+            }
+        ) {
+            return;
+        }
+    }
+}
+
 pub(super) fn log_in(client: &Client) -> UdpSocket {
     let region = UdpSocket::bind("127.0.0.1:0").unwrap();
     region.set_read_timeout(Some(WAIT)).unwrap();

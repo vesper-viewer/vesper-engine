@@ -12,7 +12,8 @@ use vesper_proto::SessionError;
 pub enum SitError {
     NotActive,
     /// Another request to sit or a teleport has not had its result, or the region can still answer
-    /// a request to sit that ended without an answer in the last 30 seconds.
+    /// a request to sit that ended without an answer in the last 30 seconds. A late offer starts
+    /// that time again.
     Busy,
 }
 
@@ -34,9 +35,18 @@ impl Client {
     /// first.
     ///
     /// Success means that the region answered with a seat and reported the avatar as attached to
-    /// something. [`Seated`](crate::Seated) says whether it named this object. Many regions say nothing about an object that is unknown or too far away. That
-    /// ends as [`SitFailure::NoAnswer`](crate::SitFailure::NoAnswer). For 30 seconds after it, this
-    /// returns [`SitError::Busy`].
+    /// something. [`Seated`](crate::Seated) says whether it named this object.
+    ///
+    /// Without that proof the result says how far it came. Many regions say nothing about an object
+    /// that is unknown or too far away. That ends as
+    /// [`SitFailure::NoAnswer`](crate::SitFailure::NoAnswer). After
+    /// [`SitFailure::NotShown`](crate::SitFailure::NotShown) she may well be sitting there. For 30
+    /// seconds after either, this returns [`SitError::Busy`].
+    ///
+    /// Asking again later cannot pull her off a seat that the region offered and has not shown. As
+    /// long as she may be on one, the region is not asked, and `NotShown` follows at once. If the
+    /// region has shown her there by then, success follows at once. If the region had reported her
+    /// before and its whole answer was lost, asking again can move her once.
     pub fn sit(&self, object: Uuid) -> Result<SendId, SitError> {
         let mut state = lock(&self.state);
         let request = state

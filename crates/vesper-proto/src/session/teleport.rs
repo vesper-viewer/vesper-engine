@@ -184,7 +184,8 @@ impl Session {
             agent: online.here.agent,
             circuit_code: online.here.circuit_code,
         };
-        let next = Connection::open(id, pass, now);
+        let mut next = Connection::open(id, pass, now);
+        next.own_avatar.wanted = online.here.own_avatar.wanted;
         online.left = Some(std::mem::replace(&mut online.here, next));
         Some(id)
     }

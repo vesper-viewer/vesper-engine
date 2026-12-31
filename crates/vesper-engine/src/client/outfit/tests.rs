@@ -23,7 +23,7 @@ use super::OutfitError;
 use crate::{
     Client, CloseReason, Conversation, Event, Outfit, PieceState, SendId, Uuid,
     client::{
-        crash_tests::{CRASHES, crash_on_next_packet, log_in, until_closed},
+        crash_tests::{CRASHES, crash_on_next_packet, hears_where_she_looks, log_in, until_closed},
         lock,
         support::{AGENT, WAIT, activate, logout_reply, receive_reliable, reply},
     },
@@ -192,6 +192,19 @@ fn a_check_changes_nothing_and_a_repair_asks_only_for_what_is_missing() {
     let asks = outfit.pieces.unwrap().into_iter().map(|piece| piece.asks);
     assert_eq!(asks.collect::<Vec<_>>(), [0, 1, 1]);
     room.still_chats();
+}
+
+#[test]
+fn a_region_that_waits_to_hear_where_she_looks_shows_her_outfit() {
+    let (client, events) = Client::new();
+    let region = activate(log_in(&client), &events);
+    let check = client.check_outfit().unwrap();
+    read_as(&client, check, &[HAT, SCARF]);
+    hears_where_she_looks(&region);
+    reply(&region, 21, dressed(&[HAT, SCARF]));
+    let outfit = looked(events.recv_timeout(WAIT).unwrap(), check);
+    assert!(outfit.evidence.avatar_reported);
+    assert_eq!(states(&outfit), [ON, ON]);
 }
 
 #[test]
