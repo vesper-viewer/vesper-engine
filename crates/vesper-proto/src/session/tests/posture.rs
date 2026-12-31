@@ -262,6 +262,7 @@ fn the_region_is_asked_again_only_if_that_cannot_unseat_her() {
             trip.sit(BENCH);
             for answer in answers.clone() {
                 trip.old_says(answer);
+                trip.carry();
             }
             trip.wait(SECOND * 40);
             trip.events();
@@ -491,65 +492,124 @@ fn a_long_history_of_reports_still_tells_an_old_seat_from_a_new_one() {
 }
 
 #[test]
-fn a_long_history_never_proves_more_than_every_report_would() {
-    let mut seed = 1_u32;
-    let mut below = |limit: usize| {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        (seed >> 16) as usize % limit
-    };
-    let mut proven = 0;
-    for case in 0..600 {
-        let most_late = [1, 60, 150][case % 3];
-        let mut trip = Trip::active();
-        trip.old_says(attached_to(7));
-        let request = trip.sit(CHAIR);
-        let offered = below(200);
-        let mut parent = 7;
-        let mut arrivals: Vec<_> = (0..200)
-            .map(|sent| {
-                if below(60) == 0 {
-                    parent = [5, 7, 9, 0][below(4)];
-                }
-                let is_offer = sent == offered;
-                let says = if is_offer {
-                    offer(CHAIR)
-                } else {
-                    attached_to(parent)
-                };
-                let datagram = trip.old.send(says);
-                (sent + below(most_late), sent, parent, datagram)
-            })
-            .collect();
-        arrivals.sort_by_key(|(arrival, ..)| *arrival);
-
-        let mut reports = std::collections::BTreeMap::new();
-        let mut is_offered = false;
-        for (_, sent, parent, datagram) in arrivals {
-            if sent == offered {
-                is_offered = true;
-            } else {
-                reports.insert(sent, parent);
-            }
-            let at_offer = reports.range(..offered).next_back().map_or(7, |r| *r.1);
-            let is_seated = reports.last_key_value().is_some_and(|(newest, parent)| {
-                let has_stood = reports.values().any(|parent| *parent == 0);
-                *parent != 0 && (has_stood || *newest > offered && at_offer != *parent)
-            });
-            trip.receives(&datagram);
-            let events = trip.events();
-            if events.contains(&sat(request, Ok(THERE))) {
-                assert!(is_offered && is_seated, "case {case}: not shown yet");
-                proven += 1;
-                break;
-            }
-            let may_miss = most_late > 60;
-            assert!(
-                may_miss || !(is_offered && is_seated),
-                "case {case}: missed"
-            );
-        }
+fn an_offer_that_many_reports_overtake_still_proves_the_seat() {
+    let mut trip = Trip::active();
+    trip.seated_on(BENCH, 5);
+    let request = trip.sit(CHAIR);
+    trip.old_says(attached_to(5));
+    let late = trip.old.send(offer(CHAIR));
+    for _ in 0..100 {
+        trip.old_says(attached_to(6));
     }
-    assert!(proven > 200, "{proven}");
+    trip.receives(&late);
+    assert_eq!(trip.events(), [Event::Stood, sat(request, Ok(THERE))]);
+}
+
+/// The region sent that report before it heard that she takes the seat.
+#[test]
+fn a_report_from_before_she_took_the_seat_does_not_allow_another_request() {
+    for (before, repeat) in [(standing(), standing()), (attached_to(7), attached_to(7))] {
+        let mut trip = Trip::active();
+        trip.old_says(before);
+        trip.sit(CHAIR);
+        trip.sent();
+        trip.old_says(offer(CHAIR));
+        trip.old_says(repeat);
+        trip.carry();
+        trip.wait(SECOND * 40);
+        trip.events();
+        trip.sent();
+        let again = trip.sit(CHAIR);
+        assert_eq!(trip.sent(), []);
+        assert_eq!(trip.events(), [sat(again, Err(SitFailure::NotShown))]);
+    }
+}
+
+#[test]
+fn a_compressed_report_counts_like_a_full_one() {
+    let compressed = |report| match report {
+        Message::ObjectUpdate(objects) => Message::ObjectUpdateCompressed {
+            objects,
+            unread: vec![],
+        },
+        _ => unreachable!(),
+    };
+    let mut trip = Trip::active();
+    trip.old_says(compressed(standing()));
+    let request = trip.sit(BENCH);
+    trip.old_says(offer(BENCH));
+    trip.old_says(compressed(attached_to(5)));
+    assert_eq!(trip.events().last(), Some(&sat(request, Ok(THERE))));
+}
+
+#[test]
+fn an_alert_after_an_offer_does_not_allow_another_request() {
+    let mut trip = Trip::active();
+    trip.old_says(standing());
+    trip.sit(BENCH);
+    trip.old_says(offer(BENCH));
+    trip.old_says(alert("Please take a seat"));
+    let too_soon = trip.viewer.sit(BENCH, trip.now);
+    assert_eq!(too_soon, Err(SessionError::SitUnderWay));
+    trip.wait(SECOND * 30);
+    trip.sent();
+    trip.events();
+    let again = trip.sit(BENCH);
+    assert_eq!(trip.sent(), []);
+    assert_eq!(trip.events(), [sat(again, Err(SitFailure::NotShown))]);
+}
+
+#[test]
+fn a_report_after_the_time_for_answers_allows_another_request() {
+    let mut trip = Trip::active();
+    trip.sit(BENCH);
+    trip.old_says(offer(BENCH));
+    trip.wait(SECOND * 40);
+    trip.old_says(standing());
+    trip.sent();
+    trip.sit(BENCH);
+    assert_eq!(requests(&trip.sent()), [BENCH]);
+}
+
+#[test]
+fn an_old_offer_does_not_prove_a_seat_she_takes_after_standing() {
+    let mut trip = Trip::active();
+    trip.old_says(standing());
+    trip.sit(BENCH);
+    trip.old_says(offer(BENCH));
+    trip.carry();
+    trip.wait(SECOND * 10);
+    trip.old_says(standing());
+    trip.wait(SECOND * 30);
+    trip.old_says(attached_to(7));
+    trip.events();
+    trip.sent();
+    trip.sit(BENCH);
+    assert_eq!(trip.events(), []);
+    assert_eq!(requests(&trip.sent()), [BENCH]);
+}
+
+#[test]
+fn a_late_offer_is_not_taken_once_she_leaves() {
+    let mut trip = Trip::active();
+    trip.sit(BENCH);
+    trip.chat("still on its way");
+    trip.viewer.log_out(trip.now);
+    trip.sent();
+    trip.old_says(offer(BENCH));
+    assert!(!trip.sent().contains(&Message::AgentSit(agent(1))));
+
+    let mut trip = Trip::active();
+    trip.sit(BENCH);
+    trip.wait(SECOND * 10);
+    trip.sent();
+    trip.old_says(offer(BENCH));
+    assert_eq!(trip.sent(), [Message::AgentSit(agent(1))]);
+    trip.viewer.teleport(NEXT_REGION, trip.now).unwrap();
+    trip.old_says(map_reply(map(13, NEXT_REGION)));
+    assert!(stands(&trip.sent()));
+    trip.wait(SECOND * 5);
+    assert!(!trip.sent().contains(&Message::AgentSit(agent(1))));
 }
 
 #[test]

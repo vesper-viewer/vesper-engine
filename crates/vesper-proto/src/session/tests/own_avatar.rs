@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::simulator::{
-    NEXT_REGION, REGION, Simulator, agent, attached_to, offer, pass, refusal, standing,
+    NEXT_REGION, REGION, Simulator, agent, attached_to, chat_in, offer, pass, refusal, standing,
 };
 use super::teleport::Trip;
 use crate::{
@@ -134,6 +134,59 @@ fn she_sends_one_update_a_second_until_logout() {
     trip.chat("pending");
     trip.viewer.log_out(trip.now);
     assert_eq!(updates(&trip.pass_time(SECOND * 3)), 0);
+}
+
+/// The region numbers everything it sends, as Second Life does, and one packet in 50 is lost.
+#[test]
+fn two_days_in_a_region_leave_nothing_behind() {
+    let mut trip = Trip::silent(|_| false);
+    trip.viewer.sit(BENCH, trip.now).unwrap();
+    let mut largest_by_hour = [0; 48];
+    let mut updates = 0;
+    for second in 1..=48 * 60 * 60 {
+        trip.now = SECOND * second;
+        trip.viewer.tick(trip.now);
+        let mut says = Vec::new();
+        for (_, message) in trip.lose() {
+            match message {
+                Message::StartPingCheck { ping_id, .. } => {
+                    says.push(Message::CompletePingCheck { ping_id });
+                }
+                message => updates += usize::from(message == UPDATE),
+            }
+        }
+        if second % 5 == 0 {
+            says.push(Message::StartPingCheck {
+                ping_id: second as u8,
+                oldest_unacked: 0,
+            });
+        }
+        if second % 7 == 0 {
+            says.extend([standing(), chat_in("hello")]);
+        }
+        for message in says {
+            let datagram = trip.old.send(message);
+            if !Packet::decode(&datagram)
+                .unwrap()
+                .sequence
+                .is_multiple_of(50)
+            {
+                trip.viewer
+                    .receive(trip.old_circuit, &datagram, trip.now)
+                    .unwrap();
+            }
+        }
+        trip.old.unacknowledged.clear();
+        trip.events();
+        if second % 60 == 0 {
+            let hour = (second as usize - 1) / 3600;
+            let size = format!("{:?}", trip.viewer).len();
+            largest_by_hour[hour] = size.max(largest_by_hour[hour]);
+        }
+    }
+    assert_eq!(updates, 48 * 60 * 60);
+    let [first, .., last] = largest_by_hour;
+    assert!(last < first + first / 4, "{largest_by_hour:?}");
 }
 
 #[test]

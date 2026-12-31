@@ -228,12 +228,12 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 
 | `SitFailure` | What to do |
 | --- | --- |
-| `Refused(reason)` | She did not sit down. Show or log the reason. |
+| `Refused(reason)` | Show or log the reason. An alert after an offer can be about something else, so she may sit there. `sit` then returns `Busy` for 30 seconds, and the next request ends as `NotShown`. |
 | `NoAnswer` | The region offered no seat. Regions often say nothing about an object that is unknown or too far away. Check the ID. |
 | `NotShown` | The region offered a seat and never showed her on it. She may sit there. |
 | `Interrupted` | A teleport, a logout or the end of the session came first. If the region then refuses the teleport, `sit` returns `Busy` for up to 30 seconds. |
 
-- **Asking again.** After `NoAnswer` or `NotShown` she can still sit down late without another event. For 30 seconds `sit` returns `Busy` for any object, because the engine could not tell a late answer from a new one. After that, asking again is safe. While she may sit on a seat that the region has not shown, the engine sends nothing and a failure comes back at once. It is `NotShown` if an offer has arrived by then, however late. Arriving in another region ends that.
+- **Asking again.** After `NoAnswer` or `NotShown` she can still sit down late without another event. For 30 seconds `sit` returns `Busy` for any object, because the engine could not tell a late answer from a new one. After that, the engine asks the region again only if she cannot be on a seat that it offered and has not shown. Until then it sends nothing and `NotShown` comes back at once. If no offer arrived, it is `NoAnswer`, and only when the region has not reported her at all or she may already be on that seat. A new report of her or arriving in another region ends that. One case remains: if the region had reported her before the request and its whole answer was lost, the next request can move her once.
 - **Diagnostics.** `avatar_reports()` counts what the region was told and what it reported since she arrived. Its `Display` line has no names, IDs or positions. With `sitting` or `outfit`, the engine sends an `AgentUpdate` every second so that the region reports her.
 - **Standing up.** `Event::Stood` arrives when the region reports that she left the seat. This adds no network traffic. There is no event for a seat that `Sat` did not confirm.
 - **Teleport.** The engine stands her up just before it asks the region to move her, so `Stood` can arrive before `Teleported`. An unknown or offline destination leaves her seated. If the region refuses to move her, she can be left standing. After a teleport, ask her to sit again.

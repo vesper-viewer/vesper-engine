@@ -14,8 +14,6 @@ const SIT_TIMEOUT: Duration = Duration::from_secs(10);
 const LATE_ANSWER: Duration = Duration::from_secs(30);
 const ABOUT_SITTING: [&str; 6] = ["sit", "sits", "sitting", "seat", "seats", "seated"];
 const STAND_UP: u32 = 0x0001_0000;
-/// Far more reports of her than can be on their way at once.
-const MOST_PARENTS: usize = 64;
 
 /// The avatar sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,11 +93,10 @@ struct Attempt {
     known: Option<Report>,
     /// What the avatar was attached to, by the position of that report and of every one heard since.
     parents: BTreeMap<i64, u32>,
-    /// Whether she stood in a report since then that is no longer in `parents`.
-    stood: bool,
-    /// The newest report dropped from `parents` that could have told where she was at the offer.
-    forgotten: Option<i64>,
     offer: Option<Offer>,
+    /// The newest packet when the region acknowledged [`Message::AgentSit`]. Only a later report can
+    /// tell that she did not sit down. OpenSimulator does not number its acknowledgements.
+    taken: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,63 +110,25 @@ impl Attempt {
     fn proof(&self, latest: Report) -> Option<(u32, Seated)> {
         let offer = self.offer?;
         let Report { position, parent } = latest;
+        let parent_at = |end| {
+            let mut until_then = self.parents.range(..=end);
+            until_then.next_back().map_or(0, |(_, parent)| *parent)
+        };
         let has_stood = || {
             let mut since = self.parents.range(self.asked_after + 1..);
-            self.stood || since.any(|(_, parent)| *parent == 0)
+            since.any(|(_, parent)| *parent == 0)
         };
-        let at_offer = self.last_until(offer.position);
-        let was_elsewhere = at_offer.map(|(position, _)| position) >= self.forgotten
-            && at_offer.map_or(0, |(_, parent)| parent) != parent;
-        let is_new_seat = self
-            .last_until(self.asked_after)
-            .is_none_or(|(_, p)| p == 0)
+        let is_new_seat = parent_at(self.asked_after) == 0
             || has_stood()
-            || (position > offer.position && was_elsewhere);
+            || (position > offer.position && parent_at(offer.position) != parent);
         (parent != 0 && position > self.asked_after && is_new_seat)
             .then_some((parent, offer.seated))
-    }
-
-    fn last_until(&self, end: i64) -> Option<(i64, u32)> {
-        let last = self.parents.range(..=end).next_back();
-        last.map(|(position, parent)| (*position, *parent))
-    }
-
-    /// Drops the oldest report that no longer matters once there are too many.
-    fn hear(&mut self, position: i64, parent: u32) {
-        self.parents.insert(position, parent);
-        if self.parents.len() <= MOST_PARENTS {
-            return;
-        }
-        let at_offer = self.offer.and_then(|offer| self.last_until(offer.position));
-        let mut since = self.parents.range(self.asked_after + 1..);
-        let oldest =
-            since.find(|(position, _)| at_offer.is_none_or(|(kept, _)| kept != **position));
-        let Some((position, parent)) = oldest.map(|(position, parent)| (*position, *parent)) else {
-            return;
-        };
-        self.parents.remove(&position);
-        self.stood |= parent == 0;
-        if self.offer.is_none() {
-            self.forgotten = self.forgotten.max(Some(position));
-        }
     }
 
     fn unanswered(&self) -> SitFailure {
         match self.offer {
             Some(_) => SitFailure::NotShown,
             None => SitFailure::NoAnswer,
-        }
-    }
-
-    /// Whether she may have sat down since, as far as the newest report of her shows. After an
-    /// offer only a newer report can tell that she did not.
-    fn may_have_seated_her(&self, latest: Option<Report>, wanted: ObjectId) -> bool {
-        let Some(latest) = latest else { return true };
-        match self.offer {
-            Some(offer) => latest.position <= offer.position,
-            None => {
-                latest.position > self.asked_after && latest.parent != 0 && self.object == wanted
-            }
         }
     }
 
@@ -189,9 +148,28 @@ impl Posture {
     /// Why asking for this object now could pull her off a seat that the region has not shown.
     fn doubt(&self, object: ObjectId) -> Option<SitFailure> {
         let earlier = self.unsettled.as_ref()?;
-        earlier
-            .may_have_seated_her(self.latest, object)
-            .then(|| earlier.unanswered())
+        let may_sit = earlier.offer.is_some()
+            || self.latest.is_none_or(|latest| {
+                latest.position > earlier.asked_after
+                    && latest.parent != 0
+                    && earlier.object == object
+            });
+        may_sit.then(|| earlier.unanswered())
+    }
+
+    fn forget_if_settled(&mut self) {
+        let latest = self.latest.map(|report| report.position);
+        self.unsettled
+            .take_if(|attempt| attempt.taken.is_some() && latest > attempt.taken);
+    }
+
+    pub fn acknowledged(&mut self, newest: i64) {
+        if let Some(attempt) = self.attempt.as_mut().or(self.unsettled.as_mut())
+            && attempt.offer.is_some()
+        {
+            attempt.taken = Some(newest);
+        }
+        self.forget_if_settled();
     }
 
     pub fn interrupt(&mut self) -> Option<Event> {
@@ -210,11 +188,11 @@ impl Session {
     /// [`SessionError::SitUnderWay`] for 30 seconds, because nothing would tell a late answer from a
     /// new one.
     ///
-    /// Asking again after that is safe. As long as the avatar may sit on a seat that the region has
-    /// not shown, nothing is sent, for any object, and a failure follows at once. It is
-    /// [`SitFailure::NotShown`] if an offer has arrived by then, however late. If the region has
-    /// shown her there by then, success follows at once. It is asked again only when its reports of
-    /// her allow it.
+    /// After that, as long as the avatar may sit on a seat that the region offered and has not
+    /// shown, nothing is sent, for any object, and [`SitFailure::NotShown`] follows at once. If the
+    /// region has shown her there by then, success follows at once. Without an offer, the region is
+    /// asked again unless it has not reported her or she may already be on that seat. If it had
+    /// reported her before and its whole answer was lost, that can move her once.
     ///
     /// Success means that the region answered with a seat and then, or just before, reported the
     /// avatar as attached to something. The avatar's reported position plays no part.
@@ -283,9 +261,8 @@ impl Connection {
             asked_after: self.circuit.newest_position(),
             known,
             parents: known.map(|r| (r.position, r.parent)).into_iter().collect(),
-            stood: false,
-            forgotten: None,
             offer: None,
+            taken: None,
         });
         self.send_control(
             Message::AgentRequestSit {
@@ -322,13 +299,22 @@ impl Connection {
         events: &mut VecDeque<Event>,
         now: Duration,
     ) {
+        let leaves = failure == SitFailure::Interrupted;
+        if leaves {
+            self.posture.unsettled = None;
+            self.circuit.stop_resending(Purpose::Sit);
+        }
         let Some(attempt) = self.posture.attempt.take() else {
             return;
         };
-        self.circuit.stop_resending(Purpose::Sit);
-        if !matches!(failure, SitFailure::Refused(_)) {
+        if attempt.offer.is_none() {
+            self.circuit.stop_resending(Purpose::Sit);
+        }
+        // An alert after an offer can be about something else.
+        if attempt.offer.is_some() || !matches!(failure, SitFailure::Refused(_)) {
             self.posture.late_answer_until = now + LATE_ANSWER;
-            self.posture.unsettled = Some(attempt.clone());
+            self.posture.unsettled = (!leaves).then(|| attempt.clone());
+            self.posture.forget_if_settled();
         }
         events.push_back(attempt.result(Err(failure)));
     }
@@ -342,7 +328,9 @@ impl Connection {
         now: Duration,
     ) {
         let posture = &mut self.posture;
-        let Some(attempt) = posture.attempt.as_mut().or(posture.unsettled.as_mut()) else {
+        let can_be_late = now < posture.late_answer_until;
+        let late = posture.unsettled.as_mut().filter(|_| can_be_late);
+        let Some(attempt) = posture.attempt.as_mut().or(late) else {
             return;
         };
         if attempt.offer.is_some() || position <= attempt.asked_after {
@@ -363,20 +351,25 @@ impl Connection {
         objects: &[SceneObject],
         position: i64,
         events: &mut VecDeque<Event>,
+        now: Duration,
     ) {
         let Some(parent) = self.find_her(objects).map(|her| her.parent) else {
             return;
         };
         let posture = &mut self.posture;
-        let mut is_news = posture.latest.is_none_or(|r| r.position < position);
-        if is_news {
+        let is_newest = posture.latest.is_none_or(|r| r.position < position);
+        let mut is_news = is_newest;
+        if is_newest {
             posture.latest = Some(Report { position, parent });
         }
         if let Some(attempt) = &posture.attempt {
             is_news |= attempt.known.is_none_or(|r| r.position < position);
         }
-        let attempts = posture.attempt.iter_mut().chain(&mut posture.unsettled);
-        attempts.for_each(|attempt| attempt.hear(position, parent));
+        let can_be_late = now < posture.late_answer_until;
+        let late = posture.unsettled.as_mut().filter(|_| can_be_late);
+        for attempt in posture.attempt.iter_mut().chain(late) {
+            attempt.parents.insert(position, parent);
+        }
         if is_news
             && let Some(left) = posture.seat.take_if(|seat| seat.parent != parent)
             && left.known_to_program
@@ -384,6 +377,11 @@ impl Connection {
             events.push_back(Event::Stood);
         }
         self.sit_if_proven(events);
+        let posture = &mut self.posture;
+        posture.forget_if_settled();
+        if is_newest && !can_be_late {
+            posture.unsettled.take_if(|attempt| attempt.offer.is_some());
+        }
     }
 
     fn sit_if_proven(&mut self, events: &mut VecDeque<Event>) {

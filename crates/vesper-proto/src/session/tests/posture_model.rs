@@ -99,6 +99,8 @@ struct World {
     now: Duration,
     waits: u8,
     region: Simulator,
+    /// As Second Life does. That multiplies the states, so only the search that needs it does so.
+    numbers_acks: bool,
     to_region: BTreeSet<Vec<u8>>,
     to_viewer: BTreeSet<Vec<u8>>,
     owed: VecDeque<(usize, Uuid)>,
@@ -133,8 +135,12 @@ struct Seen {
     newest_report: Option<(u32, u32)>,
     /// The report that she sat down where she sits now.
     seat_report: u32,
+    /// The viewer has heard an offer since the last request that reached the region.
+    heard_offer: bool,
     /// A new request or a control went out while she had a seat that was not shown to the viewer.
     was_told_to_leave_unshown: bool,
+    /// The same, after an offer that the viewer heard.
+    was_told_to_leave_offered: bool,
     logging_out: bool,
     closed: Vec<CloseReason>,
     after_close: bool,
@@ -177,6 +183,7 @@ impl World {
             now: Duration::ZERO,
             waits: 0,
             region,
+            numbers_acks: false,
             to_region: BTreeSet::new(),
             to_viewer: BTreeSet::new(),
             owed: VecDeque::new(),
@@ -203,8 +210,11 @@ impl World {
         let id = self.viewer.sit(object, self.now).ok()?;
         self.outcomes.accepted(id, ());
         let mut seats: BTreeSet<_> = self.seat.into_iter().collect();
-        if !self.seen.told_to_stand {
-            seats.extend(self.seen.believed);
+        let is_told_to_stand = self.seen.told_to_stand;
+        seats.extend(self.seen.believed.filter(|_| !is_told_to_stand));
+        // A seat offered since she was told to stand can be shown late, and the news that she left
+        // it can be lost.
+        if !is_told_to_stand || self.seen.heard_offer {
             let earlier = self.seen.attempts.last().map(|attempt| attempt.object);
             let shown = self.seen.newest_report.map(|(_, parent)| parent);
             seats.extend(earlier.filter(|object| shown == Some(object[0].into())));
@@ -242,8 +252,9 @@ impl World {
 
     fn is_told_to_leave(&mut self) {
         let newest = self.seen.newest_report.map(|(sequence, _)| sequence);
-        self.seen.was_told_to_leave_unshown |=
-            self.seat.is_some() && newest < Some(self.seen.seat_report);
+        let is_unshown = self.seat.is_some() && newest < Some(self.seen.seat_report);
+        self.seen.was_told_to_leave_unshown |= is_unshown;
+        self.seen.was_told_to_leave_offered |= is_unshown && self.seen.heard_offer;
     }
 
     fn stand(&mut self) {
@@ -278,7 +289,12 @@ impl World {
         let packet = Packet::decode(datagram).unwrap();
         let heard = self.region.reliable_messages.len();
         let replies = self.region.receive(datagram);
-        self.to_viewer.extend(replies);
+        for reply in replies {
+            match Packet::decode(&reply).unwrap().message {
+                acks @ Message::PacketAck(_) if self.numbers_acks => self.says(acks),
+                _ => self.to_viewer.extend([reply]),
+            }
+        }
         let is_new = self.region.reliable_messages.len() > heard;
         match packet.message {
             Message::AgentRequestSit { object, .. } if is_new => {
@@ -309,6 +325,7 @@ impl World {
                 sequence, message, ..
             } = Packet::decode(datagram).unwrap();
             self.seen.newest_heard = self.seen.newest_heard.max(sequence);
+            self.seen.heard_offer |= matches!(message, Message::AvatarSitResponse(_));
             if let Message::ObjectUpdate(objects) = message {
                 let report = Some((sequence, objects[0].parent));
                 self.seen.newest_report = self.seen.newest_report.max(report);
@@ -333,6 +350,7 @@ impl World {
                     if !self.seen.requests.contains(&request) {
                         self.seen.requests.push(request);
                         self.is_told_to_leave();
+                        self.seen.heard_offer = false;
                     }
                 }
                 Message::AgentUpdate { .. } => {
@@ -433,12 +451,20 @@ impl World {
     }
 }
 
+impl Limits {
+    /// Nothing after the last request matters to a search for what it takes from her.
+    fn ends_with_the_last_request(&self) -> bool {
+        self.asks_again && self.starts_on_first
+    }
+}
+
 impl Model for Limits {
     type State = World;
     type Action = Action;
 
     fn init_states(&self) -> Vec<World> {
         let mut world = World::active();
+        world.numbers_acks = self.ends_with_the_last_request();
         if self.starts_on_first {
             world.sit(self.wanted[0]).unwrap();
             world.collect();
@@ -449,6 +475,9 @@ impl Model for Limits {
     }
 
     fn actions(&self, world: &World, actions: &mut Vec<Action>) {
+        if self.ends_with_the_last_request() && world.seen.attempts.len() == self.wanted.len() {
+            return;
+        }
         if world.open() {
             if world.seen.attempts.len() < self.wanted.len() && !world.waiting() {
                 actions.push(Action::Sit);
@@ -620,7 +649,11 @@ impl Model for Limits {
             ),
             Property::always(
                 "asking again never takes a seat from her that the region has not shown",
-                |m: &Self, w: &World| !m.asks_again || !w.seen.was_told_to_leave_unshown,
+                |m: &Self, w: &World| {
+                    !m.asks_again
+                        || !w.seen.was_told_to_leave_offered
+                            && (m.starts_on_first || !w.seen.was_told_to_leave_unshown)
+                },
             ),
             Property::always(
                 "losing the session settles the rest and closes once",
@@ -657,7 +690,7 @@ impl Model for Limits {
         properties.push(Property::sometimes("she sits down", |_, w: &World| {
             w.result() == Some(&Ok(THERE))
         }));
-        if self.wanted.len() > 1 {
+        if self.wanted.len() > 1 && !self.ends_with_the_last_request() {
             properties.push(Property::sometimes(
                 "the last request succeeds after an earlier answer",
                 |_, w: &World| {
@@ -793,4 +826,21 @@ fn asking_again_after_silence_cannot_unseat_her() {
             asks_again: true,
         });
     }
+}
+
+/// If the region's whole answer is lost, an older report of her cannot tell that she moved.
+#[test]
+fn asking_again_after_an_offer_cannot_unseat_her() {
+    check_with_each_region("change seats, then ask again", |region| Limits {
+        region,
+        wanted: &[BENCH, CHAIR, CHAIR],
+        starts_on_first: true,
+        unseats: 0,
+        repeats: 1,
+        moves: 0,
+        log_out: false,
+        closes: false,
+        waits: 0,
+        asks_again: true,
+    });
 }

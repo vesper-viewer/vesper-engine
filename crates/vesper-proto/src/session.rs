@@ -617,7 +617,11 @@ impl Session {
             match purpose {
                 Purpose::OpenCircuit => connection.opened(now),
                 Purpose::Send(id) => self.events.push_back(Event::Acknowledged(id)),
-                Purpose::EnterRegion | Purpose::Teleport | Purpose::Sit | Purpose::Other => {}
+                Purpose::Sit => {
+                    let newest = connection.circuit.newest_position();
+                    connection.posture.acknowledged(newest);
+                }
+                Purpose::EnterRegion | Purpose::Teleport | Purpose::Other => {}
             }
         }
         if let Some(message) = &new_message {
@@ -924,13 +928,14 @@ impl Connection {
         match message {
             Message::ObjectUpdate(objects) => {
                 tell(ObjectReport::Described(objects.clone()));
-                self.objects_reported(&objects, position, events);
+                self.objects_reported(&objects, position, events, now);
             }
             Message::ObjectUpdateCompressed { objects, unread } => {
-                tell(ObjectReport::Described(objects));
+                tell(ObjectReport::Described(objects.clone()));
                 if !unread.is_empty() {
                     tell(ObjectReport::Announced(unread));
                 }
+                self.objects_reported(&objects, position, events, now);
             }
             Message::ObjectUpdateCached(objects) => tell(ObjectReport::Announced(objects)),
             Message::KillObject(numbers) => tell(ObjectReport::Removed(numbers)),

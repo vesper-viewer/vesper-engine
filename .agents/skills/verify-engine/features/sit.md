@@ -29,7 +29,7 @@ A region decides what to tell a client. Nothing here works unless it reports the
 A request succeeds only when the region has done both of these.
 
 1. It answered with `AvatarSitResponse`, which offers the seat.
-2. It sent an `ObjectUpdate` that lists the avatar with a parent object. The report must be newer than the request.
+2. It sent an `ObjectUpdate` or `ObjectUpdateCompressed` that lists the avatar with a parent object. The report must be newer than the request.
 
 An offer or refusal that is older than the newest packet known at the request does not count. An older report cannot show the new seat, but it can still show what she was attached to when the program asked. If she was attached to nothing when the program asked, the report may come before or after the offer. If she was attached to something, one of these has to hold as well.
 
@@ -40,15 +40,19 @@ Her reported position is never used.
 
 `Seated::same_object` says whether the offer named the object that the program asked for. An offer can name the root of a linked object instead, and the engine cannot tell that from an offer of an unrelated seat. So it counts as success, but says `false`.
 
-No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, `NotShown` and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
+No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, `NotShown`, a refusal after an offer and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
 
-Asking again after that must not pull her off a seat. She may sit there although the region never showed it, so the engine sends nothing and answers with a failure at once in these cases, until she arrives in another region or a report settles it. The failure is `NotShown` if an offer has arrived by then, however late, and otherwise `NoAnswer`.
+Asking again after that must not pull her off a seat. She may sit there although the region never showed it, so the engine sends nothing and answers with a failure at once in these cases, until she arrives in another region or a report settles it. The failure is `NotShown` if an offer arrived within those 30 seconds, and otherwise `NoAnswer`. An offer that comes later is not taken.
 
-- The region offered a seat and has not reported her since.
+- The region offered a seat and has not reported her since it acknowledged `AgentSit`, or since the 30 seconds passed. It can have sent an earlier report before it seated her. This also holds after a refusal, because an alert can be about something else.
 - The region has never reported her.
 - The region offered nothing, has since reported her attached to something, and the program asks for the same object.
 
 If a late offer and report prove the seat, the next request for it is `Ok` at once. Otherwise the region is asked again.
+
+One gap is accepted. If the region reported her before the request and then nothing of its answer arrives, neither the offer nor the report, the engine asks again and can move her once. The region sends both reliably, so every copy of both has to be lost while the session goes on. Refusing instead would block every later request after a wrong ID, because a region does not report an avatar that stands still.
+
+A teleport or logout ends the whole matter. No late offer is taken after that.
 
 ## Unit checks
 
@@ -63,6 +67,8 @@ The [scenario tests](../../../../crates/vesper-proto/src/session/tests/posture.r
 | The region alerts that she cannot sit | `Refused` with its words. IDs, addresses and codes show as `[hidden]`. |
 | The region says nothing, as for an unknown object | `NoAnswer` after 10 seconds |
 | The program asks for any object within 30 seconds of `NoAnswer` or `NotShown` | `Busy`. The engine takes a late offer. A late offer, report or refusal gives no `Sat`. If she still had an earlier seat, a report that she left it gives `Stood`. |
+| The region repeats an old report between its offer and the acknowledgement of `AgentSit` | It settles nothing. A later request is `NotShown` at once. |
+| The region offers a seat, then sends an alert about a seat | `Refused`, then `Busy` for 30 seconds. A later request is `NotShown` at once. |
 | The program asks again later and she may sit on a seat that was not shown | `NotShown` or `NoAnswer` at once, depending on whether an offer has arrived. Nothing is sent. |
 | The region reports nothing until it gets an `AgentUpdate`, or the first one is lost | She is reported after the next one. `Ok` |
 | An offer or refusal arrives that is older than the newest packet known when the program asked | Ignored |
@@ -105,6 +111,8 @@ Each request prints its result and how long it took.
 - An alert has no field for its subject. The engine takes one as a refusal if it contains "sit", "sits", "sitting", "seat", "seats" or "seated".
 
 One false success remains possible. The region itself moves her to another seat just before the request, and that news is delayed. If nothing newer had arrived before the request, or if only a repeat of the news has arrived when the request is decided, it can count as proof. `Stood` follows once the region reports the seat she asked for.
+
+Another needs a longer chain. The region offers a seat, no copy of `AgentSit` or of its acknowledgement arrives, the request ends as `NotShown`, and something else seats her later. The next request for the first seat is then `Ok`.
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
