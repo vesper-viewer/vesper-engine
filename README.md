@@ -246,7 +246,7 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 
 1. Call `check_outfit()` while the session is active. It returns a request ID, or an error if nothing was asked. Only one check or repair runs at a time, and none during a teleport. It changes nothing.
 2. Read `Event::Outfit { request, outfit }`. It arrives once, at once if everything is worn and within about two minutes otherwise. `outfit.pieces` lists the attachments in the saved outfit, and `outfit.worn` what the region shows on her.
-3. If a piece is `Missing`, call `wear_missing()`. It asks for the missing pieces only, up to three times each. Right after a check it asks at once. After 20 seconds, or if anything on her changed, it checks again first. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
+3. If a piece is `Missing`, call `wear_missing()`. It asks for the missing pieces only, up to three times each. Right after a check it asks at once. It checks again first after 20 seconds, if anything on her changed, in another region or if the inventory did not answer for every piece. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
 
 | `PieceState` | Meaning |
 | --- | --- |

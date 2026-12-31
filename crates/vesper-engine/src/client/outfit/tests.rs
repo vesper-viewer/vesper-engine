@@ -214,6 +214,37 @@ fn a_repair_right_after_a_check_asks_at_once() {
 }
 
 #[test]
+fn a_repair_right_after_a_check_still_asks_about_what_was_only_mentioned() {
+    let mut room = Room::enter(&[HAT]);
+    let number = attached(SCARF, HER_NUMBER).number;
+    let yours = false;
+    room.says(Message::ObjectUpdateCached(vec![
+        vesper_proto::AnnouncedObject { number, yours },
+    ]));
+    room.still_chats();
+    let described = Message::RequestMultipleObjects {
+        agent: AGENT,
+        objects: vec![number],
+    };
+    let check = room.client.check_outfit().unwrap();
+    read_as(&room.client, check, &[HAT, SCARF]);
+    assert_eq!(room.hears(), described);
+    much_later(&room.client, 11);
+    assert_eq!(room.hears(), described);
+    much_later(&room.client, 61);
+    let outfit = looked(room.next(), check);
+    assert_eq!(states(&outfit), [ON, PieceState::Missing]);
+
+    let soon = clock::now() + Duration::from_secs(62);
+    let repair = room.client.look_at_outfit(true, soon).unwrap();
+    assert_eq!(room.hears(), described);
+    room.says(puts_on(SCARF));
+    let outfit = looked(room.next(), repair);
+    assert_eq!(states(&outfit), [ON, ON]);
+    assert_eq!(outfit.pieces.unwrap()[1].asks, 0);
+}
+
+#[test]
 fn a_new_check_replaces_the_last_one() {
     let mut room = Room::enter(&[HAT]);
     let check = room.client.check_outfit().unwrap();

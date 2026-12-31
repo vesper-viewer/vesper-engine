@@ -30,7 +30,7 @@ A piece is **missing** only if it is not worn and all of this holds. Otherwise i
 
 A check that finds every piece ends at once. Otherwise it ends as soon as the evidence is complete, or after 120 seconds without it. The program can read what was lacking in `Outfit::evidence`.
 
-`Worn::after` is the time from the region's first report of her to its first report of the object on her. A repeated report keeps it, also when it adds the item or changes the attachment point. A piece that comes off and goes back on gets the later time. In the next region, or after the region removed her, all times start again. `Display` prints them sorted, for example `Shown after: 0.3, 0.9, 81.2 s.`.
+`Worn::after` is the time from the region's first report of her to its first report of the object on her. A repeated report keeps it, also when it adds the item or changes the attachment point. A piece that comes off and goes back on gets the later time. If it is the same object with the same number and the report of its removal arrives last, it keeps the earlier time. In the next region, or after the region removed her, all times start again. `Display` prints them sorted, for example `Shown after: 0.3, 0.9, 81.2 s.`.
 
 A piece is **gone** if the inventory answered the request for its item without the item. A request that failed leaves it unknown.
 
@@ -43,7 +43,7 @@ A repair goes on from the last check and asks at once if all of this holds. Othe
 - The inventory answered for every piece, also if the answer was that it has no such item.
 - Nothing on her changed since, and the evidence is still complete.
 
-The repair then uses the saved outfit as that check read it.
+The repair then uses the saved outfit as that check read it. If the region mentioned objects and never described them, the engine first asks about them again, as above.
 
 It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
 
@@ -70,6 +70,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | During a repair, the region mentions an object of hers and never describes it | Nothing more is asked for. A piece that was not asked for is `Unknown`. |
 | It is shown late, before that | `Worn` |
 | A repair right after that check | Asked for at once, without reading the inventory |
+| The same, and the region mentioned an object without describing it | It is asked about first. A piece that turns out to be worn is not asked for. |
 | A repair 20 seconds after the check, after a change on her, in the next region or without an answer for every piece | It looks again first |
 | The region reports nothing until it gets an `AgentUpdate` | `Worn` |
 | The avatar, or anything on her, was never reported | `Unknown` after 120 seconds |
@@ -152,7 +153,7 @@ Public documentation does not settle the following. Treat each as a guess until 
 
 - Whether Second Life describes the avatar and her attachments to this engine now. A view of one meter is known to be enough for another client to see its own avatar. Whether it is enough for attachments is unknown. If she is reported and `worn` is empty, widen the view before anything else. Without reports, every piece not shown is `Unknown`.
 - Whether `listed` has a value now. The region held it back while the reply to its handshake had no flag.
-- Whether 60 and 20 seconds are long enough for a slow region. The `Shown after` line of a live check can tell.
+- Whether 60 and 20 seconds are long enough for a slow region. The `Shown after` lines of live checks help to judge that. A piece that comes after the check is not in its line, only in that of a later report, so one short list does not prove that the waits are long enough.
 - Whether the region reports `AttachItemID` for every attachment.
 - Whether the region ever sends only one of the two reports above for something that she wears.
 - Whether the region restores the whole outfit by itself, or leaves part of that to the viewer. Viewers can ask for missing pieces themselves.

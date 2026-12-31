@@ -128,10 +128,10 @@ impl Client {
         let source = state.inbox.outfit_source(me);
         let line = state.line_mut(circuit).ok_or(OutfitError::NotActive)?;
         let check = line.wardrobe.take_check(now).filter(|_| repairs);
+        line.wardrobe.ask_again();
         let task = if let Some(check) = check {
             Task::after(check, now)
         } else {
-            line.wardrobe.ask_again();
             let mut task = Task::new(repairs, now);
             if let Some(source) = source {
                 let shared = std::sync::Arc::downgrade(&self.state);
