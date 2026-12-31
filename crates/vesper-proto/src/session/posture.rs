@@ -186,7 +186,7 @@ impl Session {
     ///
     /// After [`SitFailure::NoAnswer`] or [`SitFailure::NotShown`] this returns
     /// [`SessionError::SitUnderWay`] for 30 seconds, because nothing would tell a late answer from a
-    /// new one.
+    /// new one. A late offer starts that time again.
     ///
     /// After that, as long as the avatar may sit on a seat that the region offered and has not
     /// shown, nothing is sent, for any object, and [`SitFailure::NotShown`] follows at once. If the
@@ -341,6 +341,9 @@ impl Connection {
             position,
             seated: Seated { same_object },
         });
+        if posture.attempt.is_none() {
+            posture.late_answer_until = now + LATE_ANSWER;
+        }
         self.circuit.stop_resending(Purpose::Sit);
         self.send_control(Message::AgentSit(self.agent), Purpose::Sit, now);
         self.sit_if_proven(events);

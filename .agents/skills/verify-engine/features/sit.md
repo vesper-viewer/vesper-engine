@@ -40,7 +40,7 @@ Her reported position is never used.
 
 `Seated::same_object` says whether the offer named the object that the program asked for. An offer can name the root of a linked object instead, and the engine cannot tell that from an offer of an unrelated seat. So it counts as success, but says `false`.
 
-No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, `NotShown`, a refusal after an offer and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result.
+No answer says which request it belongs to. After a request that ended without one, `Client::sit` returns `Busy` for 30 seconds for every object. That covers `NoAnswer`, `NotShown`, a refusal after an offer and a request ended by a teleport that the region then refused. Whatever arrives in that time changes no result. A late offer starts the 30 seconds again, because the region then has `AgentSit` to answer.
 
 Asking again after that must not pull her off a seat. She may sit there although the region never showed it, so the engine sends nothing and answers with a failure at once in these cases, until she arrives in another region or a report settles it. The failure is `NotShown` if an offer arrived within those 30 seconds, and otherwise `NoAnswer`. An offer that comes later is not taken.
 

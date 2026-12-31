@@ -12,7 +12,8 @@ use vesper_proto::SessionError;
 pub enum SitError {
     NotActive,
     /// Another request to sit or a teleport has not had its result, or the region can still answer
-    /// a request to sit that ended without an answer in the last 30 seconds.
+    /// a request to sit that ended without an answer in the last 30 seconds. A late offer starts
+    /// that time again.
     Busy,
 }
 

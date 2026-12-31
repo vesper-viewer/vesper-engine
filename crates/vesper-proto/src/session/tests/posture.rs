@@ -335,13 +335,18 @@ fn no_seat_can_be_asked_for_until_an_old_answer_is_too_late() {
         let refused = trip.viewer.sit(object, trip.now);
         assert_eq!(refused, Err(SessionError::SitUnderWay));
     }
+    let mut without_offer = trip.clone();
+    without_offer.wait(Duration::from_millis(1));
+    without_offer.sit(BENCH);
+
     trip.old_says(alert("No room to sit on the bench"));
     trip.old_says(offer(BENCH));
     trip.old_says(attached_to(5));
     trip.old_says(standing());
     let taken = vec![Message::AgentSit(agent(1))];
     assert_eq!((trip.sent(), trip.events()), (taken, vec![]));
-    trip.wait(Duration::from_millis(1));
+    trip.wait(SECOND * 30);
+    trip.sent();
     let request = trip.sit(BENCH);
     trip.old_says(offer(BENCH));
     trip.old_says(attached_to(5));
@@ -581,6 +586,26 @@ fn a_very_late_report_from_before_the_offer_does_not_allow_another_request() {
     trip.wait(SECOND * 40);
     trip.receives(&old);
     trip.events();
+    trip.sent();
+    let again = trip.sit(CHAIR);
+    assert_eq!(trip.sent(), []);
+    assert_eq!(trip.events(), [sat(again, Err(SitFailure::NotShown))]);
+}
+
+#[test]
+fn the_time_for_answers_starts_again_when_she_takes_a_late_offer() {
+    let mut trip = Trip::active();
+    trip.old_says(standing());
+    trip.sit(BENCH);
+    trip.wait(SECOND * 39);
+    trip.old_says(offer(BENCH));
+    trip.wait(SECOND);
+    trip.old_says(standing());
+    trip.events();
+    trip.sent();
+    let too_soon = trip.viewer.sit(CHAIR, trip.now);
+    assert_eq!(too_soon, Err(SessionError::SitUnderWay));
+    trip.wait(SECOND * 29);
     trip.sent();
     let again = trip.sit(CHAIR);
     assert_eq!(trip.sent(), []);
