@@ -572,6 +572,22 @@ fn a_report_after_the_time_for_answers_allows_another_request() {
 }
 
 #[test]
+fn a_very_late_report_from_before_the_offer_does_not_allow_another_request() {
+    let mut trip = Trip::active();
+    trip.old_says(standing());
+    trip.sit(BENCH);
+    let old = trip.old.send(standing());
+    trip.old_says(offer(BENCH));
+    trip.wait(SECOND * 40);
+    trip.receives(&old);
+    trip.events();
+    trip.sent();
+    let again = trip.sit(CHAIR);
+    assert_eq!(trip.sent(), []);
+    assert_eq!(trip.events(), [sat(again, Err(SitFailure::NotShown))]);
+}
+
+#[test]
 fn an_old_offer_does_not_prove_a_seat_she_takes_after_standing() {
     let mut trip = Trip::active();
     trip.old_says(standing());

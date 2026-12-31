@@ -380,7 +380,10 @@ impl Connection {
         let posture = &mut self.posture;
         posture.forget_if_settled();
         if is_newest && !can_be_late {
-            posture.unsettled.take_if(|attempt| attempt.offer.is_some());
+            let is_since = |offer: Offer| offer.position < position;
+            posture
+                .unsettled
+                .take_if(|a| a.taken.is_none() && a.offer.is_some_and(is_since));
         }
     }
 

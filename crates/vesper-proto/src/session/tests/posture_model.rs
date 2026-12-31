@@ -831,16 +831,18 @@ fn asking_again_after_silence_cannot_unseat_her() {
 /// If the region's whole answer is lost, an older report of her cannot tell that she moved.
 #[test]
 fn asking_again_after_an_offer_cannot_unseat_her() {
-    check_with_each_region("change seats, then ask again", |region| Limits {
-        region,
-        wanted: &[BENCH, CHAIR, CHAIR],
-        starts_on_first: true,
-        unseats: 0,
-        repeats: 1,
-        moves: 0,
-        log_out: false,
-        closes: false,
-        waits: 0,
-        asks_again: true,
-    });
+    for wanted in [&[BENCH, CHAIR, CHAIR], &[BENCH, CHAIR, BENCH]] {
+        check_with_each_region("change seats, then ask again", |region| Limits {
+            region,
+            wanted,
+            starts_on_first: true,
+            unseats: 0,
+            repeats: 1,
+            moves: 0,
+            log_out: false,
+            closes: false,
+            waits: 0,
+            asks_again: true,
+        });
+    }
 }
