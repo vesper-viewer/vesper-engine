@@ -618,8 +618,12 @@ impl Session {
                 Purpose::OpenCircuit => connection.opened(now),
                 Purpose::Send(id) => self.events.push_back(Event::Acknowledged(id)),
                 Purpose::Sit => {
-                    let newest = connection.circuit.newest_position();
-                    connection.posture.acknowledged(newest);
+                    // OpenSimulator does not number its acknowledgements.
+                    let position = match sequence {
+                        0 => connection.circuit.newest_position() + 1,
+                        _ => connection.circuit.position(sequence),
+                    };
+                    connection.posture.acknowledged(position);
                 }
                 Purpose::EnterRegion | Purpose::Teleport | Purpose::Other => {}
             }

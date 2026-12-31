@@ -141,6 +141,10 @@ fn she_sends_one_update_a_second_until_logout() {
 fn two_days_in_a_region_leave_nothing_behind() {
     let mut trip = Trip::silent(|_| false);
     trip.viewer.sit(BENCH, trip.now).unwrap();
+    let before = format!("{:?}", trip.viewer).len();
+    for _ in 0..500 {
+        trip.old_says(standing());
+    }
     let mut largest_by_hour = [0; 48];
     let mut updates = 0;
     for second in 1..=48 * 60 * 60 {
@@ -187,6 +191,7 @@ fn two_days_in_a_region_leave_nothing_behind() {
     assert_eq!(updates, 48 * 60 * 60);
     let [first, .., last] = largest_by_hour;
     assert!(last < first + first / 4, "{largest_by_hour:?}");
+    assert!(last < 2 * before, "{before} {largest_by_hour:?}");
 }
 
 #[test]

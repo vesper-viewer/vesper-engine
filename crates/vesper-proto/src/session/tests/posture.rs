@@ -6,7 +6,7 @@ use super::simulator::{
 };
 use super::teleport::Trip;
 use crate::{
-    Alert, CloseReason, Event, Message, ObjectId, Seated, SendId, SessionError, SitFailure,
+    Alert, CloseReason, Event, Message, ObjectId, Packet, Seated, SendId, SessionError, SitFailure,
     TeleportFailure, Uuid,
 };
 use std::time::Duration;
@@ -610,6 +610,42 @@ fn the_time_for_answers_starts_again_when_she_takes_a_late_offer() {
     let again = trip.sit(CHAIR);
     assert_eq!(trip.sent(), []);
     assert_eq!(trip.events(), [sat(again, Err(SitFailure::NotShown))]);
+}
+
+/// The report was sent with or after the acknowledgement, so she did not sit down.
+#[test]
+fn a_report_that_overtakes_or_carries_the_acknowledgement_settles_the_offer() {
+    for is_carried in [false, true] {
+        let mut trip = Trip::active();
+        trip.old_says(standing());
+        trip.sit(BENCH);
+        trip.sent();
+        trip.old_says(offer(BENCH));
+        let mut taken = Vec::new();
+        while let Some((_, datagram)) = trip.viewer.poll_transmit() {
+            let packet = Packet::decode(&datagram).unwrap();
+            if matches!(packet.message, Message::AgentSit(_)) {
+                taken.push(packet.sequence);
+            }
+        }
+        assert_eq!(taken.len(), 1);
+        if is_carried {
+            let mut report = Packet::decode(&trip.old.send(standing())).unwrap();
+            report.appended_acks = taken;
+            trip.receives(&report.encode().unwrap());
+        } else {
+            let acknowledgement = trip.old.send(Message::PacketAck(taken));
+            trip.old_says(standing());
+            trip.receives(&acknowledgement);
+        }
+        trip.wait(SECOND * 40);
+        trip.old_says(attached_to(7));
+        trip.events();
+        trip.sent();
+        trip.sit(BENCH);
+        assert_eq!(trip.events(), [], "{is_carried}");
+        assert_eq!(requests(&trip.sent()), [BENCH], "{is_carried}");
+    }
 }
 
 #[test]

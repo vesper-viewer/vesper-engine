@@ -94,8 +94,8 @@ struct Attempt {
     /// What the avatar was attached to, by the position of that report and of every one heard since.
     parents: BTreeMap<i64, u32>,
     offer: Option<Offer>,
-    /// The newest packet when the region acknowledged [`Message::AgentSit`]. Only a later report can
-    /// tell that she did not sit down. OpenSimulator does not number its acknowledgements.
+    /// The first packet that the region can have sent after it heard [`Message::AgentSit`]. No older
+    /// report can tell that she did not sit down.
     taken: Option<i64>,
 }
 
@@ -160,14 +160,14 @@ impl Posture {
     fn forget_if_settled(&mut self) {
         let latest = self.latest.map(|report| report.position);
         self.unsettled
-            .take_if(|attempt| attempt.taken.is_some() && latest > attempt.taken);
+            .take_if(|attempt| attempt.taken.is_some() && latest >= attempt.taken);
     }
 
-    pub fn acknowledged(&mut self, newest: i64) {
+    pub fn acknowledged(&mut self, position: i64) {
         if let Some(attempt) = self.attempt.as_mut().or(self.unsettled.as_mut())
             && attempt.offer.is_some()
         {
-            attempt.taken = Some(newest);
+            attempt.taken = Some(position);
         }
         self.forget_if_settled();
     }
@@ -368,10 +368,13 @@ impl Connection {
         if let Some(attempt) = &posture.attempt {
             is_news |= attempt.known.is_none_or(|r| r.position < position);
         }
-        let can_be_late = now < posture.late_answer_until;
-        let late = posture.unsettled.as_mut().filter(|_| can_be_late);
-        for attempt in posture.attempt.iter_mut().chain(late) {
-            attempt.parents.insert(position, parent);
+        let is_too_late = posture.attempt.is_none() && now >= posture.late_answer_until;
+        if let Some(attempt) = posture.attempt.as_mut().or(posture.unsettled.as_mut()) {
+            if !is_too_late {
+                attempt.parents.insert(position, parent);
+            } else if attempt.offer.is_none() {
+                attempt.parents.clear();
+            }
         }
         if is_news
             && let Some(left) = posture.seat.take_if(|seat| seat.parent != parent)
@@ -382,7 +385,7 @@ impl Connection {
         self.sit_if_proven(events);
         let posture = &mut self.posture;
         posture.forget_if_settled();
-        if is_newest && !can_be_late {
+        if is_newest && is_too_late {
             let is_since = |offer: Offer| offer.position < position;
             posture
                 .unsettled

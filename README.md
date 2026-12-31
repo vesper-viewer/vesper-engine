@@ -228,7 +228,7 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 
 | `SitFailure` | What to do |
 | --- | --- |
-| `Refused(reason)` | Show or log the reason. An alert after an offer can be about something else, so she may sit there. `sit` then returns `Busy` for 30 seconds, and the next request ends as `NotShown`. |
+| `Refused(reason)` | Show or log the reason. An alert after an offer can be about something else, so she may sit there. `sit` then returns `Busy` for 30 seconds, and the next request ends as `NotShown` unless the region has shown where she is. |
 | `NoAnswer` | The region offered no seat. Regions often say nothing about an object that is unknown or too far away. Check the ID. |
 | `NotShown` | The region offered a seat and never showed her on it. She may sit there. |
 | `Interrupted` | A teleport, a logout or the end of the session came first. If the region then refuses the teleport, `sit` returns `Busy` for up to 30 seconds. |
