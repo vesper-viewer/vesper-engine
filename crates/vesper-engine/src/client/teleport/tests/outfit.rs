@@ -48,3 +48,30 @@ fn leaving_ends_a_repair_and_the_next_region_is_looked_at_afresh() {
     assert_eq!(states(&outfit), [on]);
     assert!(!outfit.interrupted);
 }
+
+#[test]
+fn a_check_and_its_times_stay_in_their_region() {
+    let mut trip = Trip::start();
+    trip.harbor_says(dressed(&[HAT]));
+    wait_until_dressed(&trip.client);
+    let check = trip.client.check_outfit().unwrap();
+    read_as(&trip.client, check, &[HAT, SCARF]);
+    much_later(&trip.client, 121);
+    let outfit = looked(trip.next(), check);
+    assert!(outfit.evidence.complete);
+
+    let request = trip.client.teleport("Mesa").unwrap();
+    while !matches!(trip.harbor_hears(), Message::MapNameRequest { .. }) {}
+    trip.map(13);
+    while !matches!(trip.harbor_hears(), Message::TeleportLocationRequest { .. }) {}
+    trip.arrive();
+    assert_eq!(trip.next(), arrived(request, "Mesa"));
+    reply(&trip.mesa.socket, 40, dressed(&[HAT]));
+    wait_until_dressed(&trip.client);
+    let soon = clock::now() + Duration::from_secs(122);
+    let repair = trip.client.look_at_outfit(true, soon).unwrap();
+    trip.still_in("Mesa");
+    read_as(&trip.client, repair, &[HAT]);
+    let outfit = looked(trip.next(), repair);
+    assert_eq!(outfit.worn[0].after, Duration::ZERO);
+}

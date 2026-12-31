@@ -246,7 +246,7 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 
 1. Call `check_outfit()` while the session is active. It returns a request ID, or an error if nothing was asked. Only one check or repair runs at a time, and none during a teleport. It changes nothing.
 2. Read `Event::Outfit { request, outfit }`. It arrives once, at once if everything is worn and within about two minutes otherwise. `outfit.pieces` lists the attachments in the saved outfit, and `outfit.worn` what the region shows on her.
-3. If a piece is `Missing`, call `wear_missing()`. It checks again and asks for the missing pieces only, up to three times each. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
+3. If a piece is `Missing`, call `wear_missing()`. It asks for the missing pieces only, up to three times each. Right after a check it asks at once. After 20 seconds, or if anything on her changed, it checks again first. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
 
 | `PieceState` | Meaning |
 | --- | --- |
@@ -262,8 +262,9 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 - **Interrupted.** A teleport, a logout or the end of the session ends a check or repair with `outfit.interrupted` set. Ask again in the next region.
 - **Nothing else changes.** A failure here never ends the session and never delays chat, teleports or sitting.
 - **What it reads.** Only the names of the top folders, the saved outfit's folder and the items it names. After the [iPhone sign-in](#iphone-sign-in) the saved outfit cannot be read, so `pieces` is `None`.
+- **Times.** `Worn::after` says how long after her the region first showed each attachment. The `Display` line `Shown after` has the sorted times.
 - If a piece stays `Unknown`, [`avatar_reports()`](#sitting) shows whether the region reported the avatar at all.
-- `Debug` and `Display` output of an `Outfit` has counts and positions only, so you can log it. Names, IDs and reasons never appear in errors, logs or `Debug` output. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
+- `Debug` and `Display` output of an `Outfit` has counts, attachment points and times only, so you can log it. Names, IDs and reasons never appear in errors, logs or `Debug` output. Like [region events](#region-events), this feature removes debug and trace messages of the `log` crate from the whole program.
 
 ## Conferences
 

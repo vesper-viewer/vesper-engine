@@ -195,6 +195,37 @@ fn a_check_changes_nothing_and_a_repair_asks_only_for_what_is_missing() {
 }
 
 #[test]
+fn a_repair_right_after_a_check_asks_at_once() {
+    let mut room = Room::enter(&[HAT]);
+    let check = room.client.check_outfit().unwrap();
+    read_as(&room.client, check, &[HAT, SCARF]);
+    much_later(&room.client, 61);
+    looked(room.next(), check);
+    let soon = clock::now() + Duration::from_secs(62);
+    let repair = room.client.look_at_outfit(true, soon).unwrap();
+    room.is_asked_for(SCARF);
+    room.says(puts_on(SCARF));
+    assert_eq!(states(&looked(room.next(), repair)), [ON, ON]);
+}
+
+#[test]
+fn a_new_check_replaces_the_last_one() {
+    let mut room = Room::enter(&[HAT]);
+    let check = room.client.check_outfit().unwrap();
+    read_as(&room.client, check, &[HAT, SCARF]);
+    much_later(&room.client, 61);
+    looked(room.next(), check);
+    let soon = clock::now() + Duration::from_secs(62);
+    let check = room.client.look_at_outfit(false, soon).unwrap();
+    read_as(&room.client, check, &[HAT]);
+    assert_eq!(states(&looked(room.next(), check)), [ON]);
+    let repair = room.client.look_at_outfit(true, soon).unwrap();
+    room.still_chats();
+    read_as(&room.client, repair, &[HAT]);
+    assert_eq!(states(&looked(room.next(), repair)), [ON]);
+}
+
+#[test]
 fn a_region_that_waits_to_hear_where_she_looks_shows_her_outfit() {
     let (client, events) = Client::new();
     let region = activate(log_in(&client), &events);

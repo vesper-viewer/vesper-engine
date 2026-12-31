@@ -5,15 +5,17 @@ pub(crate) mod tests;
 mod wardrobe;
 
 pub(crate) use task::{Step, Task};
-pub(crate) use wardrobe::Wardrobe;
+pub(crate) use wardrobe::{Check, Wardrobe};
 
+use std::time::Duration;
 use uuid::Uuid;
 
 /// The attachments in the saved outfit, next to what the region shows on the avatar. Body shape,
 /// skin and clothing layers are not attachments and are left out.
 ///
 /// `Debug` and `Display` hide names, IDs and the region's words, so both are fit for a log.
-/// `Display` has a line of counts, a line for each piece by its place in the list and the evidence.
+/// `Display` has a line of counts, a line for each piece by its place in the list, the sorted times
+/// from [`Worn::after`] and the evidence.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outfit {
     /// One entry for each attachment in the saved outfit, in the inventory's order. None if the
@@ -71,6 +73,13 @@ pub struct Worn {
     pub item: Option<Uuid>,
     /// Where on the body, by Second Life's number.
     pub point: u8,
+    /// How long after the region first reported her it first showed this on her. Zero if it came
+    /// before her or with her.
+    ///
+    /// A repeated report changes nothing. If this came off and went back on, the time is from when
+    /// it came back. In the next region, or if the region removes her and reports her again, all
+    /// times start again from its first report of her there.
+    pub after: Duration,
 }
 
 /// What the region has said, to judge an [`Outfit`] by. All of it is counts.
@@ -139,6 +148,15 @@ impl std::fmt::Display for Outfit {
             self.worn.iter().filter(saved).count(),
             self.worn.iter().filter(|worn| worn.item.is_none()).count(),
         )?;
+        let mut times: Vec<Duration> = self.worn.iter().map(|worn| worn.after).collect();
+        times.sort_unstable();
+        if !times.is_empty() {
+            let times = times
+                .iter()
+                .map(|time| format!("{:.1}", time.as_secs_f64()));
+            let times: Vec<String> = times.collect();
+            writeln!(f, "Shown after: {} s.", times.join(", "))?;
+        }
         write!(f, "{:?}", self.evidence)
     }
 }
@@ -168,6 +186,7 @@ impl std::fmt::Debug for PieceState {
 impl std::fmt::Debug for Worn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut worn = f.debug_struct("Worn");
-        worn.field("point", &self.point).finish_non_exhaustive()
+        worn.field("point", &self.point).field("after", &self.after);
+        worn.finish_non_exhaustive()
     }
 }

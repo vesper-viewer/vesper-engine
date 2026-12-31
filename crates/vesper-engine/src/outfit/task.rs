@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Outfit, Piece, PieceState, Wardrobe};
+use super::{Check, Outfit, Piece, PieceState, Wardrobe};
 use crate::inbox::outfit::{Found, SavedPiece};
 use std::time::Duration;
 use vesper_proto::WearItem;
@@ -80,6 +80,13 @@ impl Task {
             complete: false,
             phase: Phase::Looking,
         }
+    }
+
+    /// A repair of what this check found missing.
+    pub fn after(check: Check, now: Duration) -> Self {
+        let mut task = Self::new(true, now);
+        task.saved(Some(check.saved), check.answered);
+        task
     }
 
     /// What the inventory says the saved outfit is.
@@ -164,7 +171,15 @@ impl Task {
             match wardrobe.is_complete(answered, now) {
                 Ok(()) => {
                     self.complete = true;
-                    if !self.repairs || self.pieces.is_none() {
+                    let Some(pieces) = &self.pieces else {
+                        return Some(Step::Done);
+                    };
+                    if !self.repairs {
+                        wardrobe.keep_check(Check {
+                            saved: pieces.iter().map(|piece| piece.saved.clone()).collect(),
+                            answered,
+                            ended: now,
+                        });
                         return Some(Step::Done);
                     }
                     self.note_worn(wardrobe);

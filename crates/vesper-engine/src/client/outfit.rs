@@ -87,7 +87,7 @@ impl Client {
     /// A teleport, a logout or the end of the session ends it early. The result is then marked as
     /// interrupted.
     pub fn check_outfit(&self) -> Result<SendId, OutfitError> {
-        self.look_at_outfit(false)
+        self.look_at_outfit(false, clock::now())
     }
 
     /// Like [`check_outfit`](Self::check_outfit), and then asks the region for each piece that is
@@ -100,13 +100,21 @@ impl Client {
     /// nothing is missing, and also when a piece that she wore comes off or the region leaves open
     /// what she wears.
     ///
+    /// If a check in this region found something missing less than 20 seconds ago, and nothing on
+    /// her changed since, the repair uses that check and asks at once. Otherwise it reads the
+    /// inventory and waits for the evidence again.
+    ///
     /// Nothing that she wears is asked for, taken off or replaced, and the saved outfit stays as
     /// it is.
     pub fn wear_missing(&self) -> Result<SendId, OutfitError> {
-        self.look_at_outfit(true)
+        self.look_at_outfit(true, clock::now())
     }
 
-    fn look_at_outfit(&self, repairs: bool) -> Result<SendId, OutfitError> {
+    pub(super) fn look_at_outfit(
+        &self,
+        repairs: bool,
+        now: Duration,
+    ) -> Result<SendId, OutfitError> {
         let mut state = lock(&self.state);
         let circuit = state.session.circuit().ok_or(OutfitError::NotActive)?;
         if state.outfit.is_some() || state.session.is_teleporting() {
@@ -116,19 +124,24 @@ impl Client {
         let id = id.map_err(|_| OutfitError::NotActive)?;
         let link = state.link.as_ref().ok_or(OutfitError::NotActive)?;
         let me = Uuid::from_bytes(link.agent.agent_id);
-        let now = clock::now();
-        let mut task = Task::new(repairs, now);
-        if let Some(source) = state.inbox.outfit_source(me) {
-            let shared = std::sync::Arc::downgrade(&self.state);
-            thread::Builder::new()
-                .spawn(move || read(&shared, id, &source))
-                .map_err(|_| OutfitError::System)?;
+        let source = state.inbox.outfit_source(me);
+        let line = state.line_mut(circuit).ok_or(OutfitError::NotActive)?;
+        let check = line.wardrobe.take_check(now).filter(|_| repairs);
+        let task = if let Some(check) = check {
+            Task::after(check, now)
         } else {
-            task.saved(None, now);
-        }
-        if let Some(line) = state.line_mut(circuit) {
             line.wardrobe.ask_again();
-        }
+            let mut task = Task::new(repairs, now);
+            if let Some(source) = source {
+                let shared = std::sync::Arc::downgrade(&self.state);
+                thread::Builder::new()
+                    .spawn(move || read(&shared, id, &source))
+                    .map_err(|_| OutfitError::System)?;
+            } else {
+                task.saved(None, now);
+            }
+            task
+        };
         state.outfit = Some(Request {
             id,
             circuit,
