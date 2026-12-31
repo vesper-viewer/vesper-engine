@@ -668,6 +668,19 @@ fn a_repair_goes_on_from_the_check_that_just_ended() {
 }
 
 #[test]
+fn a_repair_reads_the_inventory_again_if_it_did_not_answer_for_every_piece() {
+    for (found, at_once) in [(Found::Gone, true), (Found::Unanswered, false)] {
+        let mut scene = Scene::dressed(false, &[HAT], &[]);
+        let mut pieces = saved(&[HAT, SCARF, TAIL]);
+        pieces[2].found = found;
+        scene.task.saved(Some(pieces), scene.now);
+        scene.passes(SECOND * 60);
+        scene.ends();
+        assert_eq!(scene.repairs_at_once(), at_once);
+    }
+}
+
+#[test]
 fn a_repair_looks_again_if_anything_on_her_changed_since_the_check() {
     let changes: [fn(&mut Scene); 6] = [
         |scene| scene.puts_on(TAIL),

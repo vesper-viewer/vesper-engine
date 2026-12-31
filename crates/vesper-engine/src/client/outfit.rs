@@ -101,8 +101,9 @@ impl Client {
     /// what she wears.
     ///
     /// If a check in this region found something missing less than 20 seconds ago, and nothing on
-    /// her changed since, the repair uses that check and asks at once. Otherwise it reads the
-    /// inventory and waits for the evidence again.
+    /// her changed since, the repair uses that check and asks at once. Otherwise, or if the
+    /// inventory did not answer for every piece, it reads the inventory and waits for the evidence
+    /// again.
     ///
     /// Nothing that she wears is asked for, taken off or replaced, and the saved outfit stays as
     /// it is.

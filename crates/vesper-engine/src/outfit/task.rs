@@ -175,11 +175,15 @@ impl Task {
                         return Some(Step::Done);
                     };
                     if !self.repairs {
-                        wardrobe.keep_check(Check {
-                            saved: pieces.iter().map(|piece| piece.saved.clone()).collect(),
-                            answered,
-                            ended: now,
-                        });
+                        let saved: Vec<_> = pieces.iter().map(|p| p.saved.clone()).collect();
+                        // The inventory can still answer for the others when it is read again.
+                        if saved.iter().all(|p| !matches!(p.found, Found::Unanswered)) {
+                            wardrobe.keep_check(Check {
+                                saved,
+                                answered,
+                                ended: now,
+                            });
+                        }
                         return Some(Step::Done);
                     }
                     self.note_worn(wardrobe);

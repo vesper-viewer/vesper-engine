@@ -40,6 +40,7 @@ A repair goes on from the last check and asks at once if all of this holds. Othe
 
 - The check was in this region, and no other check or repair began since.
 - It ended less than 20 seconds ago with complete evidence and a piece missing.
+- The inventory answered for every piece, also if the answer was that it has no such item.
 - Nothing on her changed since, and the evidence is still complete.
 
 The repair then uses the saved outfit as that check read it.
@@ -69,7 +70,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | During a repair, the region mentions an object of hers and never describes it | Nothing more is asked for. A piece that was not asked for is `Unknown`. |
 | It is shown late, before that | `Worn` |
 | A repair right after that check | Asked for at once, without reading the inventory |
-| A repair 20 seconds after the check, after a change on her or in the next region | It looks again first |
+| A repair 20 seconds after the check, after a change on her, in the next region or without an answer for every piece | It looks again first |
 | The region reports nothing until it gets an `AgentUpdate` | `Worn` |
 | The avatar, or anything on her, was never reported | `Unknown` after 120 seconds |
 | The inventory cannot be read | `pieces: None`. `worn` still lists what is on her. |
