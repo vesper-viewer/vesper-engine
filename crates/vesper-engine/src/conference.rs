@@ -954,11 +954,12 @@ impl MemberUpdate {
             (false, _) => row.text(),
             (true, false) => None,
             (true, true) => {
-                let Some(transition) = field(row, "transition") else {
+                let mut rows = pairs(row).filter(|(key, _)| *key == Some("transition"));
+                let Some((_, transition)) = rows.next() else {
                     self.report.other += 1;
                     return;
                 };
-                transition.text()
+                transition.text().filter(|_| rows.next().is_none())
             }
         };
         let presence = match transition.map(str::trim) {

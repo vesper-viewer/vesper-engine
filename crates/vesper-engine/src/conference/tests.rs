@@ -832,6 +832,10 @@ fn an_unreadable_update_makes_the_count_unknown() {
     let good = moves(ROOM, &[(BEN, "LEAVE")]);
     for bad in [
         good.replace("LEAVE", "?"),
+        good.replace(
+            "</string></map>",
+            "</string><key>transition</key><string>ENTER</string></map>",
+        ),
         good.replace(&ben, "ben"),
         about(ROOM, ""),
         about(ROOM, "<key>agent_updates</key><array/>"),
