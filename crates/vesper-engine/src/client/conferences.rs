@@ -144,8 +144,7 @@ fn join(shared: &Weak<Shared>, source: &Source, conference: Uuid, attempt: &Atte
     let request = conference::accept_request(conference);
     let answer = catch_unwind(AssertUnwindSafe(|| {
         let answer = source.ask(conference::CAPABILITY, &request, wanted)?;
-        let members = conference::members(&answer);
-        Some(Answer::Admitted { members })
+        Some(Answer::Admitted(conference::members(&answer)))
     }));
     let answer = answer.ok().flatten().unwrap_or(Answer::Unavailable);
     if let Some(shared) = shared.upgrade() {

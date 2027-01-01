@@ -120,7 +120,7 @@ If the engine's network thread panics, every pending send still gets its one out
 
 ## Region events
 
-The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine uses it for [teleports](#teleport) and [conferences](#conferences). It has not been tried on Second Life.
+The optional [`region-events` feature](.agents/skills/verify-engine/features/events.md) lets a program listen to the region's event queue, which Second Life uses for teleport results and conference chat. The engine uses it for [teleports](#teleport) and [conferences](#conferences). Conference invitations have arrived through it on Second Life.
 
 Call `listen_for_region_events` on a new `Client` before you log in. It needs nothing else, such as a region to go to. It applies to every later login on that client. It uses one more thread and one HTTP connection until the session ends, and one more of each while the avatar moves between regions. A client that does not call it never contacts the queue.
 
@@ -268,7 +268,7 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 
 ## Conferences
 
-With the optional `conferences` feature, a program can accept an invitation to a conference, Second Life's private chat with several people. It can then listen, send text, count who is there and leave. This has been tested against a stand-in server only. It has not been tried on Second Life. Public documentation leaves much of it open, so see [what is still a guess](.agents/skills/verify-engine/features/conferences.md#protocol-evidence-and-limits).
+With the optional `conferences` feature, a program can accept an invitation to a conference, Second Life's private chat with several people. It can then listen, send text, count who is there and leave. This is tested against a stand-in server. In two conferences on Second Life a program got in, but the number of people stayed unknown. Counting from member updates was added for that and has not been tried there. Public documentation leaves much of it open, so see [what is still a guess](.agents/skills/verify-engine/features/conferences.md#protocol-evidence-and-limits).
 
 1. Call `listen_for_region_events` before you log in. Invitations arrive there.
 2. Read `Event::Conference(event)`. `event.conference` is the conference's ID and `event.news` is what happened.
@@ -281,6 +281,7 @@ With the optional `conferences` feature, a program can accept an invitation to a
 | `Unclear` | This may be a group chat. It cannot be accepted, and an avatar who is already in leaves. |
 | `Joined(result)` | The one answer to an accepted invitation, in about a minute at most. After `Unavailable`, accept again or leave. |
 | `Listeners(count)` | How many others are there, without the avatar. `None` means that the count is unknown. It follows `Joined(Ok(()))` and every change. |
+| `MemberReport(report)` | What the grid sent about who is there. It follows `Joined(Ok(()))` and comes once more if the first member update arrives later. Print it to see why a count is unknown. |
 | `Message { from, text }` | Someone else said this. Identify speakers by `from.id`. |
 | `Refused` | The grid says that something the avatar did here failed. It does not say what. |
 | `Ended` | The conference closed or the invitation was withdrawn. |
@@ -290,7 +291,11 @@ With the optional `conferences` feature, a program can accept an invitation to a
 - **Teleport.** The avatar stays in her conferences, and the count carries over. While she crosses, accepting and sending return `NotActive`. A line still waiting when she arrives becomes `Unconfirmed`.
 - **Logout and reconnecting.** `log_out` leaves every conference first. The grid may still count her in if a teleport is just moving her between regions, or if it lets her in only after the leave. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
 - **Repeats.** An event that the region sends twice changes nothing. `Refused` can be reported again. A later conference can have the same ID, so do not take a known ID for a repeat. Most events carry no date, so for ten minutes the engine takes the same close for a repeat. If someone who left seems to return in the same way as before, the count is `None` until they speak or a new update names them.
-- **Counting.** The count is the last word from the grid when you read it. Someone can enter before your next line arrives.
+- **Counting.** The count is the last word from the grid when you read it. Someone can enter before your next line arrives. It starts from a list in the answer to the accept or in a member update. A list that may leave someone out does not count, and the count stays `None`:
+  - Every list must name someone besides the avatar. It must also name the inviter, unless the grid said that the inviter left.
+  - A member update must also say that the avatar entered and name everyone who spoke or entered before it. It must not say that anyone left.
+  - If she comes back within ten minutes and the update names the same people as before, it may be a repeat of the old one.
+- **Member report.** Its `Display` text has fixed names and counts only, so you can log it. `herself` and `inviter` say whether the list names them.
 - `Debug` output of a `ConferenceEvent` hides IDs, names and text. None of them appear in errors or logs.
 
 ## Development

@@ -24,7 +24,11 @@ The [rule tests](../../../../crates/vesper-engine/src/conference/tests.rs) run w
 | The same invitation arrives again, even after she left | No news. Without a timestamp, this holds for ten minutes. |
 | An old close arrives again after she joined the next conference with that ID | Nothing for ten minutes |
 | An old member update arrives again after someone left | The count is `None` until they speak or a new update names them. |
-| The accept lists no members | The count stays `None`. |
+| The answer to the accept has no list, and then a member update says that the avatar, the inviter and others entered | The count is `None`, then the number of others. |
+| A list names nobody but the avatar, or leaves out an inviter who has not left | The count stays `None`. |
+| A member update does not name the avatar, says that someone left, or leaves out someone who spoke or entered before | It changes who is there. It is not taken for the whole list. |
+| One update says that someone both entered and left | The count is `None` until they speak or a new update names them. |
+| She comes back within ten minutes, and the list arrives in an update that names the same people | The count stays `None` for that visit, and the report ends with `seen before`. |
 | An invitation, member update or list is unreadable | An invitation is ignored. After an unreadable update the count is `None`. |
 | The grid refuses the accept or does not answer | `Joined(Err(Unavailable))`. She can accept again. |
 | She leaves during the accept | `Joined(Err(Closed))` at once. The grid hears that she left after it answers. |
@@ -47,8 +51,9 @@ OpenSimulator has no conferences and the disposable region has no groups. `scrip
 3. Dee enters and speaks, and the next answer has the new count.
 4. The same invitations and the latest member update arrive again under new numbers. Nothing happens.
 5. The conference closes while a line is waiting. The line still gets its one result.
-6. Ben invites her again, twice. She leaves once when asked and once by signing out. Each time the server must receive the leave before anything else.
-7. The output at trace level contains no name, text, ID, address, password or hash.
+6. Ben invites her again, twice. The first time the answer has no list, and a member update in the form of the recorded event gives the count. She leaves once when asked and once by signing out. Each time the server must receive the leave before anything else.
+7. Each join prints one `MemberReport`, and one more when the first member update arrives.
+8. The output at trace level contains no name, text, ID, address, password or hash.
 
 ## Protocol evidence and limits
 
@@ -59,6 +64,7 @@ Second Life's documentation settles little of this. The engine was written from 
 - The [message template](https://github.com/secondlife/master-message-template/blob/master/message_template.msg) describes `AgentDataUpdateRequest` as asking for an update without changing anything.
 - The fields and the accept request come from [LibreMetaverse](https://github.com/cinderblocks/libremetaverse/tree/549a2458fd6579b56f9bfa9375e7da4035916fba) and [node-metaverse](https://github.com/CasperTech/node-metaverse/tree/9c0652c876aa405f1b587912fd8426e99eb9b549), and the event shapes also from [OpenSimulator](https://github.com/opensim/opensim/tree/1f4a6dd1d3ff653ecc2748a7764106c30ac4ef9d).
 
+- LibreMetaverse's [message source](https://github.com/cinderblocks/libremetaverse/blob/549a2458fd6579b56f9bfa9375e7da4035916fba/LibreMetaverse.Protocol/Messages/LindenMessages.cs#L3627) quotes a recorded `ChatterBoxSessionAgentListUpdates` and calls it the first one after joining. It gives two people as `ENTER`, in both `agent_updates` and `updates`. The next event has a row without a transition.
 - [SLNG](https://github.com/ClifHofmann/SLNG/tree/4ab6689e8d9575253051f53a8591c251dbf2666a), an MIT-licensed client, reports from Second Life that lines reached nobody without the region's ID and a one-byte bucket. It sends lines and leaves to the inviter and leaves before it logs out, because the grid kept old members.
 
 These are guesses until someone checks them on Second Life.
@@ -67,7 +73,9 @@ These are guesses until someone checks them on Second Life.
 | --- | --- |
 | The region answers `AgentDataUpdateRequest` with a complete, current `AgentGroupDataUpdate`, also for an avatar without groups | Every invitation is `Unclear` |
 | An invitation to a conference has `from_group` unset | Conferences are `Unclear` |
-| The accept request is right, and its answer lists the members | `Unavailable`, or the count is always `None` |
+| The accept request is right | `Unavailable` |
+| The list arrives in the answer, or in one member update that also says the avatar entered | The count is always `None` |
+| A list that names the avatar, the inviter and everyone who spoke or entered before it names everyone else too | The count is too low until the others speak or an update names them |
 | Lines and leaves need the region's ID, a one-byte bucket and the inviter's address | The region acknowledges them and nobody sees them |
 | The grid can send one line both as an invitation and as a message, seconds apart | The second of two equal lines can be lost |
 | Member updates arrive for everyone who enters or leaves, also after a teleport | The count is wrong |
@@ -81,4 +89,4 @@ After a crash, a lost connection or a logout in the moment between two regions, 
 
 An old group list that the region repeats just after the engine asked looks like the answer. If she joined a group since then, a conference with that group's ID could be accepted until the real list arrives, and then she leaves.
 
-Nothing here has contacted Second Life.
+None of these checks contacts Second Life.

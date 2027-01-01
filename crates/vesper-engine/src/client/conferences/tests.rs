@@ -59,6 +59,17 @@ pub(crate) fn said(text: &str) -> Event {
     news(ConferenceNews::Message { from, text })
 }
 
+/// The report that says why the count is known or not.
+pub(crate) fn report(event: Event) -> String {
+    let Event::Conference(event) = event else {
+        panic!("{event:?}");
+    };
+    let ConferenceNews::MemberReport(report) = event.news else {
+        panic!("{event:?}");
+    };
+    report.to_string()
+}
+
 pub(crate) fn line(from: Uuid, text: &str) -> Message {
     Message::ImprovedInstantMessage(InstantMessage {
         agent: vesper_proto::AgentData {
@@ -159,6 +170,7 @@ impl Visit {
         ));
         assert_eq!(visit.next(), news(Joined(Ok(()))));
         assert_eq!(visit.next(), news(Listeners(Some(1))));
+        assert!(report(visit.next()).ends_with("First member update: none yet."));
         (visit, held)
     }
 }
@@ -283,6 +295,7 @@ fn she_joins_hears_sends_and_leaves() {
         news(Listeners(Some(2))),
         "her own line is left out"
     );
+    assert!(report(visit.next()).contains("agents 1, unreadable 0"));
     visit.client.accept_conference(ROOM).unwrap();
     visit.client.leave_conference(ROOM).unwrap();
     sent(&visit.hears(), LEAVE, "");
@@ -346,9 +359,10 @@ fn a_refused_accept_can_be_tried_again() {
     while !matches!(visit.hears().message, Message::ChatFromViewer { .. }) {}
     assert_eq!(visit.next(), Event::Acknowledged(id));
     request.respond(Response::from_string("odd")).unwrap();
-    for expected in [news(Joined(Ok(()))), news(Listeners(None)), said("hi")] {
-        assert_eq!(visit.next(), expected);
-    }
+    assert_eq!(visit.next(), news(Joined(Ok(()))));
+    assert_eq!(visit.next(), news(Listeners(None)));
+    assert!(report(visit.next()).contains("agents missing, unreadable 1"));
+    assert_eq!(visit.next(), said("hi"));
 }
 
 #[test]

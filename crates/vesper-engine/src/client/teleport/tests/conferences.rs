@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     ConferenceError, ConferenceNews,
-    client::conferences::tests::{BEN, ROOM, invite, invited, line, news, no_groups, said},
+    client::conferences::tests::{BEN, ROOM, invite, invited, line, news, no_groups, report, said},
 };
 
 fn events(id: i32, list: &[(&str, String)]) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -36,6 +36,7 @@ fn she_stays_in_the_conference_and_a_pending_line_is_unconfirmed() {
     trip.harbor.let_in(&members);
     assert_eq!(trip.next(), news(ConferenceNews::Joined(Ok(()))));
     assert_eq!(trip.next(), news(ConferenceNews::Listeners(Some(1))));
+    report(trip.next());
 
     let pending = trip.client.send_to_conference(ROOM, "pending").unwrap();
     receive_reliable(&trip.harbor.socket);
