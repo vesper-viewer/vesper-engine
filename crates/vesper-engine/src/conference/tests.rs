@@ -781,6 +781,29 @@ fn an_unreadable_update_before_she_joined_hides_nobody() {
 }
 
 #[test]
+fn someone_named_again_after_leaving_may_be_back() {
+    let name = "ChatterBoxSessionAgentListUpdates";
+    let info = about(
+        ROOM,
+        &format!("<key>agent_updates</key><map>{}</map>", info_row(BEN)),
+    );
+    let mut world = World::joined(None);
+    world.moved(&[(BEN, "LEAVE")]);
+    world.event(name, &info);
+    assert_eq!(world.moved(&[(ME, "ENTER"), (CAL, "ENTER")]), []);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    world.moved(&[(BEN, "LEAVE")]);
+    world.moved(&[(BEN, "ENTER"), (CAL, "?")]);
+    world.answer(&attempt, Answer::Unavailable);
+    let attempt = world.accept();
+    let news = world.admitted(&attempt, Some(&[ME, DEE]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+}
+
+#[test]
 fn a_repeat_before_she_joined_hides_nobody() {
     for (first, then) in [("ENTER", "LEAVE"), ("LEAVE", "ENTER")] {
         let mut world = World::invited_and_sorted();

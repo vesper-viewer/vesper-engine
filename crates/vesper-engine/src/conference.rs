@@ -352,8 +352,11 @@ impl Roster {
         for id in mentioned {
             if self.complete {
                 self.present.entry(id).or_insert(Presence::Doubtful);
-            } else {
-                self.seen.insert(id);
+                continue;
+            }
+            self.seen.insert(id);
+            if let Some(gone @ Presence::Gone) = self.present.get_mut(&id) {
+                *gone = Presence::Doubtful;
             }
         }
         let enters = |id: &Uuid| changes.get(id) == Some(&Presence::Here);
