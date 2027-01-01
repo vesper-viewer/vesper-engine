@@ -47,6 +47,9 @@ pub enum ConferenceNews {
     /// follows each successful [`Joined`](Self::Joined) and every later change. None means the
     /// grid has not said, or said something unreadable or doubtful.
     Listeners(Option<usize>),
+    /// Why the count is known or not. It follows each successful [`Joined`](Self::Joined), and
+    /// comes once more if the first member update arrives after that.
+    MemberReport(MemberReport),
     /// Someone else said this. The avatar's own lines are left out.
     Message { from: Person, text: String },
     /// The grid says that something the avatar did here failed, such as passing on a line. It does
@@ -55,6 +58,39 @@ pub enum ConferenceNews {
     /// The grid closed the conference, or withdrew the invitation. Sending no longer works. A send
     /// under way still gets its own result.
     Ended,
+}
+
+/// What the grid said about who is in a conference. `Display` and `Debug` give fixed names and
+/// counts only, so you can log them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MemberReport {
+    answer: AnswerReport,
+    first_update: Option<UpdateReport>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct AnswerReport {
+    agent_info: Option<usize>,
+    agents: Option<usize>,
+    unreadable: usize,
+    other_fields: usize,
+    herself: bool,
+    left_out: usize,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct UpdateReport {
+    agent_updates: Option<usize>,
+    updates: Option<usize>,
+    entered: usize,
+    left: usize,
+    contradictory: usize,
+    other: usize,
+    unreadable: usize,
+    other_fields: usize,
+    herself: bool,
+    left_out: usize,
+    repeat: bool,
 }
 
 /// Why an accepted invitation did not lead into the conference.
@@ -81,10 +117,67 @@ impl std::fmt::Debug for ConferenceNews {
             Self::Unclear => f.write_str("Unclear"),
             Self::Joined(result) => f.debug_tuple("Joined").field(result).finish(),
             Self::Listeners(count) => f.debug_tuple("Listeners").field(count).finish(),
+            Self::MemberReport(report) => f.debug_tuple("MemberReport").field(report).finish(),
             Self::Message { .. } => f.write_str("Message([hidden])"),
             Self::Refused => f.write_str("Refused"),
             Self::Ended => f.write_str("Ended"),
         }
+    }
+}
+
+impl std::fmt::Display for MemberReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rows = |rows: Option<usize>| rows.map_or("missing".into(), |rows| rows.to_string());
+        let included = |who| if who { "included" } else { "missing" };
+        let AnswerReport {
+            agent_info,
+            agents,
+            unreadable,
+            other_fields,
+            herself,
+            left_out,
+        } = self.answer;
+        write!(
+            f,
+            "Join answer: agent_info {}, agents {}, unreadable {unreadable}, \
+             other fields {other_fields}, herself {}, known people left out {left_out}. \
+             First member update: ",
+            rows(agent_info),
+            rows(agents),
+            included(herself),
+        )?;
+        let Some(update) = &self.first_update else {
+            return f.write_str("none yet.");
+        };
+        let UpdateReport {
+            agent_updates,
+            updates,
+            entered,
+            left,
+            contradictory,
+            other,
+            unreadable,
+            other_fields,
+            herself,
+            left_out,
+            repeat,
+        } = *update;
+        write!(
+            f,
+            "agent_updates {}, updates {}, {entered} entered, {left} left, \
+             {contradictory} contradictory, {other} other, {unreadable} unreadable, \
+             other fields {other_fields}, herself {}, known people left out {left_out}{}.",
+            rows(agent_updates),
+            rows(updates),
+            included(herself),
+            if repeat { ", seen before" } else { "" },
+        )
+    }
+}
+
+impl std::fmt::Debug for MemberReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
     }
 }
 
@@ -136,7 +229,7 @@ impl PartialEq for Attempt {
 pub(crate) struct NotInvited;
 
 pub(crate) enum Answer {
-    Admitted { members: Option<Vec<Uuid>> },
+    Admitted(MemberList),
     Unavailable,
 }
 
@@ -161,6 +254,8 @@ pub(crate) enum Request {
 
 struct Conference {
     inviter: Uuid,
+    /// Everyone who seemed to be there before she joined.
+    seen: BTreeSet<Uuid>,
     stage: Stage,
     join_requested: bool,
     lines: VecDeque<(Duration, Path, u64)>,
@@ -207,32 +302,84 @@ enum Presence {
     Doubtful,
 }
 
+/// The members in the answer to an accept.
+#[derive(Default)]
+pub(crate) struct MemberList {
+    people: BTreeSet<Uuid>,
+    /// It has an entry for someone without a readable ID.
+    unnamed: bool,
+    report: AnswerReport,
+}
+
+#[derive(Default)]
+struct MemberUpdate {
+    changes: BTreeMap<Uuid, Presence>,
+    /// Named without a readable word on whether they came or went.
+    mentioned: BTreeSet<Uuid>,
+    report: UpdateReport,
+}
+
 #[derive(Default)]
 struct Roster {
+    me: Uuid,
+    seen: BTreeSet<Uuid>,
     present: BTreeMap<Uuid, Presence>,
     complete: bool,
     unreadable: bool,
     told: Option<Option<usize>>,
+    report: MemberReport,
 }
 
 impl Roster {
     /// Someone who returns causes the same update as a repeat of an old one.
-    fn change(&mut self, changes: Option<Vec<(Uuid, Presence)>>, repeat: bool) {
-        let Some(changes) = changes else {
-            self.unreadable = true;
-            return;
-        };
+    fn change(&mut self, update: MemberUpdate, repeat: bool) {
+        let MemberUpdate {
+            changes,
+            mentioned,
+            report,
+        } = update;
+        let readable = report.unreadable == 0;
+        self.unreadable |= !readable;
         let unlisted = if self.complete {
             Presence::Gone
         } else {
             Presence::Doubtful
         };
-        for (id, new) in changes {
+        for (&id, &new) in changes.iter().filter(|_| readable) {
             let known = self.present.entry(id).or_insert(unlisted);
             if *known != new {
                 *known = if repeat { Presence::Doubtful } else { new };
             }
         }
+        for id in mentioned {
+            if self.complete && readable {
+                self.present.entry(id).or_insert(Presence::Doubtful);
+                continue;
+            }
+            self.seen.insert(id);
+            if let Some(gone @ Presence::Gone) = self.present.get_mut(&id) {
+                *gone = Presence::Doubtful;
+            }
+        }
+        let enters = |id: &Uuid| changes.get(id) == Some(&Presence::Here);
+        let known = self.present.keys().chain(&self.seen);
+        let left_out: BTreeSet<_> = known
+            .filter(|id| self.is_expected(id) && !enters(id))
+            .collect();
+        let left_out = left_out.len();
+        // An update can also report a few changes, so it must look like the whole list.
+        let whole = changes.len() > 1 && enters(&self.me) && changes.keys().all(enters);
+        self.complete |= readable && !repeat && whole && left_out == 0;
+        self.report.first_update.get_or_insert(UpdateReport {
+            herself: enters(&self.me),
+            left_out,
+            repeat,
+            ..report
+        });
+    }
+
+    fn is_expected(&self, id: &Uuid) -> bool {
+        *id != self.me && self.present.get(id) != Some(&Presence::Gone)
     }
 
     fn spoke(&mut self, id: Uuid) {
@@ -242,17 +389,32 @@ impl Roster {
         }
     }
 
-    /// The grid may have made this list before the latest changes.
-    fn start_from(&mut self, list: Vec<Uuid>) {
-        for id in list {
+    /// The grid may have made this list before the latest changes, so nobody who entered or spoke
+    /// since she asked to join shows that it is partial.
+    fn start_from(&mut self, list: MemberList) {
+        let MemberList {
+            people,
+            unnamed,
+            report,
+        } = list;
+        self.unreadable |= unnamed;
+        for &id in &people {
             self.present.entry(id).or_insert(Presence::Here);
         }
-        self.complete = true;
+        let seen = self.seen.iter().filter(|id| self.is_expected(id));
+        let left_out = seen.filter(|id| !people.contains(id)).count();
+        let others = people.iter().any(|id| *id != self.me);
+        self.complete |= report.unreadable == 0 && others && left_out == 0;
+        self.report.answer = AnswerReport {
+            herself: people.contains(&self.me),
+            left_out,
+            ..report
+        };
     }
 
-    fn news(&mut self, me: Uuid) -> Option<ConferenceNews> {
+    fn news(&mut self) -> Option<ConferenceNews> {
         let others = |wanted| {
-            let others = self.present.iter().filter(|(id, _)| **id != me);
+            let others = self.present.iter().filter(|(id, _)| **id != self.me);
             others.filter(|(_, presence)| **presence == wanted).count()
         };
         let sure = self.complete && !self.unreadable && others(Presence::Doubtful) == 0;
@@ -262,6 +424,17 @@ impl Roster {
 }
 
 impl Conference {
+    /// A repeat may be old, so it takes nobody away.
+    fn saw(&mut self, changes: BTreeMap<Uuid, Presence>, repeat: bool) {
+        for (id, presence) in changes {
+            if presence != Presence::Gone {
+                self.seen.insert(id);
+            } else if !repeat {
+                self.seen.remove(&id);
+            }
+        }
+    }
+
     fn is_copy_from_other_path(
         &mut self,
         path: Path,
@@ -311,7 +484,7 @@ impl Conferences {
             "AgentGroupDataUpdate" => self.learn_groups(body),
             "ChatterBoxSessionAgentListUpdates" => {
                 if let Some(conference) = field(body, "session_id").and_then(id) {
-                    self.roster_changed(conference, transitions(body), now);
+                    self.roster_changed(conference, MemberUpdate::read(body), now);
                 }
             }
             "ForceCloseChatterBoxSession" => {
@@ -355,11 +528,13 @@ impl Conferences {
         if repeat {
             return;
         }
-        let stage = self
-            .known
-            .get_mut(&conference)
-            .map(|entry| &mut entry.stage);
-        if let Some(Stage::LeftWhileJoining { invited_again, .. }) = stage {
+        if let Some(entry) = self.known.get_mut(&conference)
+            && let Stage::LeftWhileJoining { invited_again, .. } = &mut entry.stage
+        {
+            if invited_again.is_empty() {
+                entry.seen.clear();
+            }
+            entry.seen.insert(invitation.from.id);
             invited_again.push(invitation);
         } else {
             self.take_in(invitation, now);
@@ -381,6 +556,7 @@ impl Conferences {
             }
             Conference {
                 inviter,
+                seen: BTreeSet::new(),
                 stage: Stage::Unsorted {
                     until: now + crate::REQUEST_TIMEOUT,
                     asked: false,
@@ -398,6 +574,7 @@ impl Conferences {
         if entry.is_copy_from_other_path(Path::Invitation, &from, &text, now) {
             return;
         }
+        entry.seen.insert(from.id);
         match &mut entry.stage {
             Stage::Unsorted {
                 lines,
@@ -416,11 +593,12 @@ impl Conferences {
         let Some(entry) = self.known.get_mut(&conference) else {
             return;
         };
+        if from.id == self.me {
+            return;
+        }
+        entry.seen.insert(from.id);
         let inside = matches!(entry.stage, Stage::Joining { .. } | Stage::Joined(_));
-        if inside
-            && from.id != self.me
-            && !entry.is_copy_from_other_path(Path::Message, &from, &text, now)
-        {
+        if inside && !entry.is_copy_from_other_path(Path::Message, &from, &text, now) {
             self.said(conference, from, text);
         }
     }
@@ -437,7 +615,7 @@ impl Conferences {
             }
             Some(Stage::Joined(roster)) => {
                 roster.spoke(from.id);
-                let count = roster.news(self.me);
+                let count = roster.news();
                 for news in count
                     .into_iter()
                     .chain([ConferenceNews::Message { from, text }])
@@ -572,7 +750,11 @@ impl Conferences {
                 entry.join_requested = true;
                 entry.stage = Stage::Joining {
                     attempt: attempt.clone(),
-                    roster: Roster::default(),
+                    roster: Roster {
+                        me: self.me,
+                        seen: entry.seen.clone(),
+                        ..Roster::default()
+                    },
                     heard: Vec::new(),
                 };
                 Ok(Some(attempt))
@@ -598,6 +780,7 @@ impl Conferences {
             } if left == attempt => {
                 let inviter = entry.inviter;
                 let invited_again = std::mem::take(invited_again);
+                let seen = std::mem::take(&mut entry.seen);
                 self.known.remove(&conference);
                 self.leaves.push_back(Address {
                     conference,
@@ -605,6 +788,9 @@ impl Conferences {
                 });
                 for invitation in invited_again {
                     self.take_in(invitation, now);
+                }
+                if let Some(entry) = self.known.get_mut(&conference) {
+                    entry.seen = seen;
                 }
                 return;
             }
@@ -615,7 +801,9 @@ impl Conferences {
             } if current == attempt => (std::mem::take(roster), std::mem::take(heard)),
             _ => return,
         };
-        let Answer::Admitted { members } = answer else {
+        let Answer::Admitted(members) = answer else {
+            entry.seen = roster.seen;
+            entry.saw(roster.present, false);
             entry.stage = Stage::Invited;
             self.tell(
                 conference,
@@ -623,40 +811,41 @@ impl Conferences {
             );
             return;
         };
-        if let Some(members) = members {
-            roster.start_from(members);
-        }
-        let count = roster.news(self.me);
+        roster.start_from(members);
+        let report = roster.report.clone();
+        let count = roster.news();
         entry.stage = Stage::Joined(roster);
         self.tell(conference, ConferenceNews::Joined(Ok(())));
         if let Some(count) = count {
             self.tell(conference, count);
         }
+        self.tell(conference, ConferenceNews::MemberReport(report));
         for (from, text) in heard {
             self.tell(conference, ConferenceNews::Message { from, text });
         }
     }
 
-    fn roster_changed(
-        &mut self,
-        conference: Uuid,
-        changes: Option<Vec<(Uuid, Presence)>>,
-        now: Duration,
-    ) {
-        let repeat = self.recent.is_repeat((conference, &changes), now);
-        let stage = self
-            .known
-            .get_mut(&conference)
-            .map(|entry| &mut entry.stage);
-        match stage {
-            Some(Stage::Joining { roster, .. }) => roster.change(changes, repeat),
-            Some(Stage::Joined(roster)) => {
-                roster.change(changes, repeat);
-                if let Some(count) = roster.news(self.me) {
-                    self.tell(conference, count);
+    fn roster_changed(&mut self, conference: Uuid, update: MemberUpdate, now: Duration) {
+        let repeat = self
+            .recent
+            .is_repeat((conference, &update.changes, update.report.unreadable), now);
+        let Some(entry) = self.known.get_mut(&conference) else {
+            return;
+        };
+        match &mut entry.stage {
+            Stage::Unsorted { .. } | Stage::Invited | Stage::LeftWhileJoining { .. } => {
+                entry.saw(update.changes, repeat);
+                entry.seen.extend(update.mentioned);
+            }
+            Stage::Joining { roster, .. } => roster.change(update, repeat),
+            Stage::Joined(roster) => {
+                let first = roster.report.first_update.is_none();
+                roster.change(update, repeat);
+                let report = first.then(|| ConferenceNews::MemberReport(roster.report.clone()));
+                for news in roster.news().into_iter().chain(report) {
+                    self.tell(conference, news);
                 }
             }
-            _ => {}
         }
     }
 
@@ -761,36 +950,96 @@ fn pairs<'a>(map: Node<'a, 'a>) -> impl Iterator<Item = (Option<&'a str>, Node<'
     keys.filter_map(|key| Some((key.text(), key.next_sibling_element()?)))
 }
 
+fn is_map(value: Node<'_, '_>) -> bool {
+    let nodes: Vec<_> = value.children().filter(Node::is_element).collect();
+    let mut rows = nodes.chunks(2);
+    value.has_tag_name("map")
+        && rows.all(|row| matches!(row, [key, value] if key.has_tag_name("key") && !value.has_tag_name("key")))
+}
+
+/// A key can name someone even if its value is missing.
+fn keys<'a>(map: Node<'a, 'a>) -> impl Iterator<Item = Option<&'a str>> {
+    let keys = map.children().filter(|node| node.has_tag_name("key"));
+    keys.map(|key| key.text())
+}
+
 fn avatar(key: Option<&str>) -> Option<Uuid> {
     Uuid::parse_str(key?).ok().filter(|id| !id.is_nil())
 }
 
-/// A row can also be about something else, such as a moderator.
-fn transitions(body: Node<'_, '_>) -> Option<Vec<(Uuid, Presence)>> {
-    let detailed = field(body, "agent_updates");
-    let rows = detailed.or_else(|| field(body, "updates"));
-    let rows = rows.filter(|rows| rows.has_tag_name("map"))?;
-    let mut changes = Vec::new();
-    for (key, row) in pairs(rows) {
-        let transition = if detailed.is_some() {
-            field(
-                Some(row).filter(|row| row.has_tag_name("map"))?,
-                "transition",
-            )
-        } else {
-            Some(row)
-        };
-        let Some(transition) = transition else {
-            continue;
-        };
-        let presence = match transition.text().map(str::trim) {
-            Some("ENTER") => Presence::Here,
-            Some("LEAVE") => Presence::Gone,
-            _ => return None,
-        };
-        changes.push((avatar(key)?, presence));
+impl MemberUpdate {
+    /// The grid can give the same changes in both fields. A row can also be about something else,
+    /// such as a moderator.
+    fn read(body: Node<'_, '_>) -> Self {
+        let mut update = Self::default();
+        update.report.unreadable = usize::from(!is_map(body));
+        for (key, value) in pairs(body) {
+            let rows = match key {
+                Some("session_id") => continue,
+                Some("agent_updates") => &mut update.report.agent_updates,
+                Some("updates") => &mut update.report.updates,
+                _ => {
+                    update.report.other_fields += 1;
+                    continue;
+                }
+            };
+            update.report.unreadable += usize::from(!is_map(value));
+            if !value.has_tag_name("map") {
+                continue;
+            }
+            *rows = Some(keys(value).count());
+            update.mentioned.extend(keys(value).filter_map(avatar));
+            let detailed = key == Some("agent_updates");
+            for (id, row) in pairs(value) {
+                update.read_row(id, row, detailed);
+            }
+        }
+        let report = &mut update.report;
+        if (report.agent_updates, report.updates) == (None, None) && report.unreadable == 0 {
+            report.unreadable = 1;
+        }
+        let count = |wanted| update.changes.values().filter(|it| **it == wanted).count();
+        if report.unreadable == 0 {
+            let changes = &update.changes;
+            update.mentioned.retain(|id| !changes.contains_key(id));
+        }
+        report.entered = count(Presence::Here);
+        report.left = count(Presence::Gone);
+        report.contradictory = count(Presence::Doubtful);
+        update
     }
-    Some(changes)
+
+    fn read_row(&mut self, id: Option<&str>, row: Node<'_, '_>, detailed: bool) {
+        let Some(id) = avatar(id) else {
+            self.report.unreadable += 1;
+            return;
+        };
+        let transition = match (detailed, is_map(row)) {
+            (false, _) => row.text(),
+            (true, false) => None,
+            (true, true) => {
+                let mut rows = pairs(row).filter(|(key, _)| *key == Some("transition"));
+                let Some((_, transition)) = rows.next() else {
+                    self.report.other += 1;
+                    return;
+                };
+                transition.text().filter(|_| rows.next().is_none())
+            }
+        };
+        let presence = match transition.map(str::trim) {
+            Some("ENTER") => Some(Presence::Here),
+            Some("LEAVE") => Some(Presence::Gone),
+            _ => None,
+        };
+        let Some(presence) = presence else {
+            self.report.unreadable += 1;
+            return;
+        };
+        let known = self.changes.entry(id).or_insert(presence);
+        if *known != presence {
+            *known = Presence::Doubtful;
+        }
+    }
 }
 
 pub(crate) fn accept_request(conference: Uuid) -> String {
@@ -800,13 +1049,42 @@ pub(crate) fn accept_request(conference: Uuid) -> String {
     )
 }
 
-pub(crate) fn members(answer: &str) -> Option<Vec<Uuid>> {
-    let document = Document::parse(answer).ok()?;
-    let map = child(document.root_element(), "map")?;
-    if let Some(info) = field(map, "agent_info").filter(|info| info.has_tag_name("map")) {
-        return pairs(info).map(|(key, _)| avatar(key)).collect();
+pub(crate) fn members(answer: &str) -> MemberList {
+    let mut list = MemberList::default();
+    let document = Document::parse(answer).ok();
+    let map = document
+        .as_ref()
+        .and_then(|document| child(document.root_element(), "map"));
+    let Some(map) = map else {
+        list.report.unreadable = 1;
+        return list;
+    };
+    list.report.unreadable = usize::from(!is_map(map));
+    for (key, value) in pairs(map) {
+        let (rows, ids): (_, Vec<_>) = match (key, value.tag_name().name()) {
+            (Some("agent_info"), "map") => {
+                list.report.unreadable += usize::from(!is_map(value));
+                let ids = keys(value).map(avatar).collect();
+                (&mut list.report.agent_info, ids)
+            }
+            (Some("agents"), "array") => {
+                let rows = value.children().filter(Node::is_element);
+                (&mut list.report.agents, rows.map(id).collect())
+            }
+            (Some("agent_info" | "agents"), _) => {
+                list.report.unreadable += 1;
+                continue;
+            }
+            _ => {
+                list.report.other_fields += 1;
+                continue;
+            }
+        };
+        *rows = Some(ids.len());
+        let unnamed = ids.iter().filter(|id| id.is_none()).count();
+        list.unnamed |= unnamed > 0;
+        list.report.unreadable += unnamed;
+        list.people.extend(ids.into_iter().flatten());
     }
-    let agents = field(map, "agents").filter(|agents| agents.has_tag_name("array"))?;
-    let rows = agents.children().filter(Node::is_element);
-    rows.map(id).collect()
+    list
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use ConferenceNews::{Ended, Invited, Joined, Listeners, Refused, Unclear};
+use ConferenceNews::{Ended, Invited, Joined, Listeners, MemberReport, Refused, Unclear};
 
 const ME: Uuid = Uuid::from_u128(1);
 const BEN: Uuid = Uuid::from_u128(2);
@@ -54,8 +54,13 @@ pub(crate) fn about(conference: Uuid, more: &str) -> String {
     format!("<map><key>session_id</key><uuid>{conference}</uuid>{more}</map>")
 }
 
+fn admit(fields: &str) -> Answer {
+    Answer::Admitted(members(&format!("<llsd><map>{fields}</map></llsd>")))
+}
+
 struct World {
     known: Conferences,
+    reports: Vec<String>,
     now: Duration,
 }
 
@@ -63,6 +68,7 @@ impl World {
     fn new() -> Self {
         Self {
             known: Conferences::new(ME),
+            reports: Vec::new(),
             now: SECOND,
         }
     }
@@ -74,7 +80,15 @@ impl World {
     }
 
     fn news(&mut self) -> Vec<ConferenceNews> {
-        self.known.news.drain(..).map(|event| event.news).collect()
+        let mut news: Vec<_> = self.known.news.drain(..).map(|event| event.news).collect();
+        news.retain(|news| match news {
+            MemberReport(report) => {
+                self.reports.push(report.to_string());
+                false
+            }
+            _ => true,
+        });
+        news
     }
 
     fn invited(&mut self, from: Uuid, text: &str) -> Vec<ConferenceNews> {
@@ -111,8 +125,14 @@ impl World {
     }
 
     fn admitted(&mut self, attempt: &Attempt, members: Option<&[Uuid]>) -> Vec<ConferenceNews> {
-        let members = members.map(<[_]>::to_vec);
-        self.answer(attempt, Answer::Admitted { members })
+        let rows = members.map(|members| {
+            let rows = members.iter().map(|id| format!("<uuid>{id}</uuid>"));
+            format!(
+                "<key>agents</key><array>{}</array>",
+                rows.collect::<String>()
+            )
+        });
+        self.answer(attempt, admit(&rows.unwrap_or_default()))
     }
 
     fn answer(&mut self, attempt: &Attempt, answer: Answer) -> Vec<ConferenceNews> {
@@ -133,6 +153,13 @@ impl World {
         let news = world.admitted(&attempt, members);
         assert_eq!(news, [Joined(Ok(())), Listeners(count)]);
         world.now += COPY_WINDOW;
+        world
+    }
+
+    fn invited_and_sorted() -> Self {
+        let mut world = Self::new();
+        world.invited(BEN, "come");
+        world.list(&[]);
         world
     }
 
@@ -574,7 +601,7 @@ fn a_repeat_from_her_last_visit_does_not_settle_who_is_there() {
         world.moved(&[(DEE, "ENTER")]);
         world.moved(&[(DEE, "LEAVE")]);
         let attempt = again(&mut world);
-        world.admitted(&attempt, Some(&[ME, BEN]));
+        world.admitted(&attempt, Some(&[ME, BEN, CAL]));
         assert_eq!(world.moved(&[(DEE, repeat)]), news);
     }
     for speaks in [false, true] {
@@ -600,6 +627,537 @@ fn an_update_during_the_accept_beats_the_older_list() {
     assert_eq!(world.moved(&[(BEN, "LEAVE")]), []);
     let news = world.admitted(&attempt, Some(&[ME, BEN, CAL]));
     assert_eq!(news, [Joined(Ok(())), Listeners(Some(1))]);
+}
+
+const EVERYONE: [(Uuid, &str); 3] = [(ME, "ENTER"), (BEN, "ENTER"), (CAL, "ENTER")];
+
+#[test]
+fn an_update_that_names_everyone_is_the_list() {
+    let mut world = World::joined(None);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+    assert_eq!(world.moved(&[(CAL, "LEAVE")]), [Listeners(Some(1))]);
+    assert_eq!(world.hear(CAL, "late"), [said(CAL, "late")], "he left");
+    assert_eq!(world.moved(&[(CAL, "ENTER")]), [Listeners(Some(2))]);
+    assert_eq!(world.moved(&[(DEE, "ENTER")]), [Listeners(Some(3))]);
+    assert_eq!(world.moved(&EVERYONE), [], "a repeat");
+}
+
+#[test]
+fn an_update_during_the_accept_can_be_the_list() {
+    for members in [None, Some(&[][..]), Some(&[ME]), Some(&[ME, BEN, CAL])] {
+        let mut world = World::invited_and_sorted();
+        let attempt = world.accept();
+        assert_eq!(world.moved(&EVERYONE), []);
+        assert_eq!(world.moved(&[(CAL, "LEAVE"), (DEE, "ENTER")]), []);
+        assert_eq!(world.moved(&[(DEE, "LEAVE")]), []);
+        let news = world.admitted(&attempt, members);
+        assert_eq!(news, [Joined(Ok(())), Listeners(Some(1))], "{members:?}");
+    }
+}
+
+#[test]
+fn an_update_that_may_leave_someone_out_is_not_the_list() {
+    let entering = |ids: &[Uuid]| ids.iter().map(|id| (*id, "ENTER")).collect::<Vec<_>>();
+    for partial in [
+        entering(&[ME]),
+        entering(&[BEN, CAL]),
+        entering(&[ME, CAL]),
+        vec![(ME, "LEAVE"), (BEN, "ENTER")],
+        vec![(ME, "ENTER"), (BEN, "ENTER"), (DEE, "LEAVE")],
+        vec![(ME, "ENTER"), (BEN, "LEAVE")],
+    ] {
+        let mut world = World::joined(None);
+        assert_eq!(world.moved(&partial), [], "{partial:?}");
+        assert_eq!(world.moved(&[(DEE, "ENTER")]), [], "{partial:?}");
+    }
+    let mut world = World::joined(None);
+    world.hear(CAL, "hi");
+    assert_eq!(world.moved(&entering(&[ME, BEN])), [], "Cal is there too");
+    let all = entering(&[ME, BEN, CAL, DEE]);
+    assert_eq!(world.moved(&all), [Listeners(Some(3))], "now it is whole");
+
+    let mut world = World::joined(None);
+    world.moved(&[(BEN, "LEAVE")]);
+    let without_ben = entering(&[ME, CAL]);
+    assert_eq!(world.moved(&without_ben), [Listeners(Some(1))], "he left");
+}
+
+fn info_row(id: Uuid) -> String {
+    format!("<key>{id}</key><map><key>info</key><map/></map>")
+}
+
+#[test]
+fn someone_named_without_a_transition_may_be_there() {
+    let with_info = |list: &[(Uuid, &str)], id| {
+        let end = "</map></map>";
+        let update = moves(ROOM, list);
+        let start = update.strip_suffix(end).unwrap();
+        format!("{start}{}{end}", info_row(id))
+    };
+    let name = "ChatterBoxSessionAgentListUpdates";
+    let mut world = World::joined(None);
+    assert_eq!(world.event(name, &with_info(&EVERYONE[..2], CAL)), []);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+    assert_eq!(world.event(name, &with_info(&[], CAL)), [], "known");
+    assert_eq!(world.event(name, &with_info(&[], DEE)), [Listeners(None)]);
+    assert_eq!(world.hear(DEE, "hi")[0], Listeners(Some(3)));
+
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    world.event(name, &with_info(&[], CAL));
+    let news = world.admitted(&attempt, Some(&[ME, BEN, CAL]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(Some(2))]);
+}
+
+#[test]
+fn a_list_must_name_everyone_she_heard_of_before_she_joined() {
+    let lines = |world: &mut World| _ = world.invited(CAL, "me too");
+    let enters = |world: &mut World| _ = world.moved(&[(CAL, "ENTER")]);
+    let fails = |world: &mut World| {
+        let attempt = world.accept();
+        world.hear(CAL, "hi");
+        world.answer(&attempt, Answer::Unavailable);
+    };
+    let muted = |world: &mut World| {
+        let update = format!("<key>agent_updates</key><map>{}</map>", info_row(CAL));
+        world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &update));
+    };
+    let muted_after_dee = |world: &mut World| {
+        let update = format!("<key>agent_updates</key><map>{}</map>", info_row(DEE));
+        world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &update));
+        world.moved(&[(DEE, "LEAVE")]);
+        muted(world);
+    };
+    let speaks = |world: &mut World| assert_eq!(world.hear(CAL, "hi"), [], "not in yet");
+    let cut_off = |world: &mut World| {
+        let rows = format!("<key>{CAL}</key><string>ENTER</string><key>{BEN}</key>");
+        let update = about(ROOM, &format!("<key>updates</key><map>{rows}</map>"));
+        world.event("ChatterBoxSessionAgentListUpdates", &update);
+    };
+    let fails_after_an_odd_update = |world: &mut World| {
+        let attempt = world.accept();
+        world.moved(&[(CAL, "ENTER"), (BEN, "?")]);
+        world.answer(&attempt, Answer::Unavailable);
+    };
+    let sources: [&dyn Fn(&mut World); 8] = [
+        &lines,
+        &enters,
+        &fails,
+        &muted,
+        &muted_after_dee,
+        &speaks,
+        &cut_off,
+        &fails_after_an_odd_update,
+    ];
+    for hears_of_cal in sources {
+        let visit = |leaves: bool, members| {
+            let mut world = World::invited_and_sorted();
+            hears_of_cal(&mut world);
+            if leaves {
+                world.moved(&[(CAL, "LEAVE")]);
+            }
+            let attempt = world.accept();
+            let news = world.admitted(&attempt, members);
+            (world, news[1].clone())
+        };
+        let (mut world, _) = visit(false, None);
+        assert_eq!(world.moved(&EVERYONE[..2]), [], "where is Cal?");
+        assert_eq!(visit(false, Some(&[ME, BEN])).1, Listeners(None));
+        let (mut world, _) = visit(false, None);
+        assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+        let (mut world, _) = visit(true, None);
+        assert_eq!(world.moved(&EVERYONE[..2]), [Listeners(Some(1))]);
+        assert_eq!(visit(true, Some(&[ME, BEN])).1, Listeners(Some(1)));
+    }
+}
+
+#[test]
+fn an_unreadable_update_before_she_joined_hides_nobody() {
+    let mut world = World::invited_and_sorted();
+    world.moved(&[(BEN, "LEAVE"), (CAL, "?")]);
+    let attempt = world.accept();
+    let news = world.admitted(&attempt, Some(&[ME, DEE]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+}
+
+#[test]
+fn someone_named_again_after_leaving_may_be_back() {
+    let name = "ChatterBoxSessionAgentListUpdates";
+    let info = about(
+        ROOM,
+        &format!("<key>agent_updates</key><map>{}</map>", info_row(BEN)),
+    );
+    let mut world = World::joined(None);
+    world.moved(&[(BEN, "LEAVE")]);
+    world.event(name, &info);
+    assert_eq!(world.moved(&[(ME, "ENTER"), (CAL, "ENTER")]), []);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    world.moved(&[(BEN, "LEAVE")]);
+    world.moved(&[(BEN, "ENTER"), (CAL, "?")]);
+    world.answer(&attempt, Answer::Unavailable);
+    let attempt = world.accept();
+    let news = world.admitted(&attempt, Some(&[ME, DEE]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+}
+
+#[test]
+fn a_repeat_before_she_joined_hides_nobody() {
+    for (first, then) in [("ENTER", "LEAVE"), ("LEAVE", "ENTER")] {
+        let mut world = World::invited_and_sorted();
+        for to in [first, then, first] {
+            world.moved(&[(CAL, to)]);
+        }
+        let attempt = world.accept();
+        world.admitted(&attempt, None);
+        assert_eq!(world.moved(&EVERYONE[..2]), [], "did Cal return?");
+    }
+}
+
+#[test]
+fn names_in_a_partly_unreadable_answer_still_count_against_a_partial_list() {
+    for answer in [
+        format!(
+            "<key>agents</key><array><uuid>{BEN}</uuid><uuid>{CAL}</uuid></array>\
+             <key>agent_info</key><array/>"
+        ),
+        format!("<key>agent_info</key><map><key>{BEN}</key><map/><key>{CAL}</key></map>"),
+    ] {
+        let mut world = World::invited_and_sorted();
+        let attempt = world.accept();
+        let news = world.answer(&attempt, admit(&answer));
+        assert_eq!(news, [Joined(Ok(())), Listeners(None)], "{answer}");
+        assert_eq!(world.moved(&EVERYONE[..2]), [], "{answer}");
+        assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))], "{answer}");
+    }
+}
+
+#[test]
+fn an_answer_without_the_inviter_may_leave_others_out_too() {
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    let news = world.admitted(&attempt, Some(&[ME, CAL]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+}
+
+#[test]
+fn a_member_list_in_two_fields_is_one_list() {
+    let both = |detailed: &[(Uuid, &str)], short: &[(Uuid, &str)]| {
+        let rows = short.iter();
+        let rows = rows.map(|(id, to)| format!("<key>{id}</key><string>{to}</string>"));
+        let rows = rows.collect::<String>();
+        let update = moves(ROOM, detailed);
+        let end = update.len() - "</map>".len();
+        format!(
+            "{}<key>updates</key><map>{rows}</map></map>",
+            &update[..end]
+        )
+    };
+    let seen = |detailed: &[_], short: &[_]| {
+        let mut world = World::joined(None);
+        world.event("ChatterBoxSessionAgentListUpdates", &both(detailed, short))
+    };
+    assert_eq!(seen(&EVERYONE, &EVERYONE), [Listeners(Some(2))]);
+    assert_eq!(seen(&EVERYONE[..2], &EVERYONE), [Listeners(Some(2))]);
+    assert_eq!(seen(&EVERYONE, &[]), [Listeners(Some(2))]);
+    assert_eq!(seen(&EVERYONE, &[(CAL, "LEAVE")]), [], "contradictory");
+    let twice = [EVERYONE[0], EVERYONE[1], EVERYONE[2], EVERYONE[2]];
+    assert_eq!(seen(&twice, &[]), [Listeners(Some(2))]);
+
+    let mut world = World::joined(Some(&[ME, BEN, CAL]));
+    let doubtful = world.moved(&[(CAL, "ENTER"), (CAL, "LEAVE")]);
+    assert_eq!(doubtful, [Listeners(None)]);
+    assert_eq!(world.hear(CAL, "hi")[0], Listeners(Some(2)));
+}
+
+#[test]
+fn a_new_visit_needs_its_own_list() {
+    let again = |waits| {
+        let mut world = World::joined(None);
+        assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+        world.known.leave(ROOM);
+        world.now += waits;
+        world.invited(BEN, "again");
+        world.list(&[]);
+        let attempt = world.accept();
+        let news = world.admitted(&attempt, None);
+        assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+        world
+    };
+    let more = [&EVERYONE[..], &[(DEE, "ENTER")]].concat();
+    assert_eq!(again(SECOND).moved(&more), [Listeners(Some(3))]);
+    assert_eq!(again(REPLAY_WINDOW).moved(&EVERYONE), [Listeners(Some(2))]);
+    let mut world = again(SECOND);
+    assert_eq!(world.moved(&EVERYONE), [], "it may be the old list");
+    world.hear(BEN, "hi");
+    assert_eq!(world.hear(CAL, "hi"), [said(CAL, "hi")], "still unknown");
+    assert!(world.reports.last().unwrap().ends_with(", seen before."));
+}
+
+#[test]
+fn the_report_counts_what_the_grid_sent() {
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    world.answer(&attempt, admit("<key>secret</key><string>secret</string>"));
+    let answer = "Join answer: agent_info missing, agents missing, unreadable 0, other fields 1, \
+                  herself missing, known people left out 1. First member update: ";
+    assert_eq!(world.reports, [format!("{answer}none yet.")]);
+    world.moved(&EVERYONE);
+    world.moved(&[(CAL, "LEAVE")]);
+    let update = "agent_updates 3, updates missing, 3 entered, 0 left, 0 contradictory, 0 other, \
+                  0 unreadable, other fields 0, herself included, known people left out 0.";
+    assert_eq!(world.reports[1..], [format!("{answer}{update}")]);
+
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    let row = |id: Uuid, row: &str| format!("<key>{id}</key><map>{row}</map>");
+    let to = |to: &str| format!("<key>transition</key><string>{to}</string>");
+    let rows = [
+        row(BEN, &to("LEAVE")),
+        row(CAL, &to("secret")),
+        row(DEE, "<key>info</key><map/>"),
+    ];
+    let odd = format!(
+        "<key>agent_updates</key><map>{}</map><key>updates</key><array/><key>secret</key><map/>",
+        rows.concat()
+    );
+    world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &odd));
+    let list = format!(
+        "<key>agent_info</key><map><key>{ME}</key><map/><key>secret</key><map/></map>\
+         <key>agents</key><string>secret</string>"
+    );
+    world.answer(&attempt, admit(&list));
+    let expected = "Join answer: agent_info 2, agents missing, unreadable 2, other fields 0, \
+                    herself included, known people left out 3. First member update: agent_updates 3, \
+                    updates missing, 0 entered, 1 left, 0 contradictory, 1 other, 2 unreadable, \
+                    other fields 1, herself missing, known people left out 3.";
+    assert_eq!(world.reports, [expected]);
+
+    for unreadable in ["not XML", "<llsd><undef/></llsd>"] {
+        let mut world = World::invited_and_sorted();
+        let attempt = world.accept();
+        let news = world.answer(&attempt, Answer::Admitted(members(unreadable)));
+        assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+        assert!(world.reports[0].contains("agents missing, unreadable 1, other fields 0"));
+        assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Accept,
+    Fail,
+    Answer(&'static [Uuid]),
+    OddAnswer,
+    AnswerWithSomeoneUnnamed,
+    Update(&'static [(Uuid, &'static str)]),
+    OddUpdate,
+    Mention,
+    Line,
+    Invitation(Uuid),
+    Leave,
+}
+
+const STEPS: [Step; 18] = [
+    Step::Accept,
+    Step::Fail,
+    Step::Answer(&[]),
+    Step::Answer(&[ME, BEN]),
+    Step::Answer(&[ME, BEN, CAL]),
+    Step::OddAnswer,
+    Step::AnswerWithSomeoneUnnamed,
+    Step::Update(&[(CAL, "ENTER")]),
+    Step::Update(&[(CAL, "LEAVE")]),
+    Step::Update(&[(BEN, "LEAVE")]),
+    Step::Update(&[(ME, "ENTER"), (BEN, "ENTER")]),
+    Step::Update(&EVERYONE),
+    Step::OddUpdate,
+    Step::Mention,
+    Step::Line,
+    Step::Invitation(CAL),
+    Step::Invitation(BEN),
+    Step::Leave,
+];
+
+const STARTS: [&[Step]; 5] = [
+    &[],
+    &[Step::Accept, Step::Update(&EVERYONE)],
+    &[
+        Step::Accept,
+        Step::Update(&EVERYONE),
+        Step::Update(&[(CAL, "LEAVE")]),
+    ],
+    &[
+        Step::Accept,
+        Step::Update(&EVERYONE),
+        Step::Update(&[(CAL, "LEAVE")]),
+        Step::OddUpdate,
+    ],
+    &[
+        Step::Accept,
+        Step::Leave,
+        Step::Invitation(BEN),
+        Step::Update(&[(CAL, "ENTER")]),
+    ],
+];
+
+/// Everyone the steps show to be there, from the steps alone.
+#[derive(Default)]
+struct Evidence {
+    there: BTreeSet<Uuid>,
+    left: BTreeSet<Uuid>,
+    left_since_accept: BTreeSet<Uuid>,
+}
+
+impl Evidence {
+    fn returns(&mut self, id: Uuid) {
+        self.left.remove(&id);
+        self.left_since_accept.remove(&id);
+        self.there.insert(id);
+    }
+
+    /// Once she asked to join, a late line or a row about something else brings nobody back.
+    fn is_named(&mut self, id: Uuid, asked: bool) {
+        if !asked || !self.left.contains(&id) {
+            self.returns(id);
+        }
+    }
+
+    /// The answer can be older than the updates since the accept.
+    fn is_listed(&mut self, id: Uuid) {
+        if !self.left_since_accept.contains(&id) {
+            self.returns(id);
+        }
+    }
+
+    fn leaves(&mut self, id: Uuid) {
+        self.there.remove(&id);
+        self.left.insert(id);
+        self.left_since_accept.insert(id);
+    }
+}
+
+/// Plays the steps. None means that the last one is impossible there.
+fn play(steps: &[Step], wait: Duration) -> Option<(Option<usize>, usize)> {
+    let mut world = World::invited_and_sorted();
+    let mut seen = Evidence::default();
+    seen.is_named(BEN, false);
+    let (mut attempt, mut closing, mut count) = (None, None, None);
+    let (mut joined, mut invited) = (false, true);
+    for (index, step) in steps.iter().enumerate() {
+        world.now += wait;
+        let asked = attempt.is_some() || joined;
+        let news = match *step {
+            Step::Accept if invited && !asked && closing.is_none() => {
+                attempt = Some(world.accept());
+                seen.left_since_accept.clear();
+                Vec::new()
+            }
+            Step::Fail => {
+                let attempt = attempt.take().or_else(|| closing.take())?;
+                let mut news = world.answer(&attempt, Answer::Unavailable);
+                news.extend(world.list(&[]));
+                news
+            }
+            Step::Answer(members) => {
+                members.iter().for_each(|id| seen.is_listed(*id));
+                joined = true;
+                world.admitted(&attempt.take()?, Some(members))
+            }
+            Step::OddAnswer => {
+                seen.is_listed(CAL);
+                joined = true;
+                let rows = format!("<key>agent_info</key><map><key>{CAL}</key></map>");
+                world.answer(&attempt.take()?, admit(&rows))
+            }
+            Step::AnswerWithSomeoneUnnamed => {
+                [ME, BEN].into_iter().for_each(|id| seen.is_listed(id));
+                seen.returns(DEE);
+                joined = true;
+                let rows = format!("<uuid>{ME}</uuid><uuid>{BEN}</uuid><integer>4</integer>");
+                let rows = format!("<key>agents</key><array>{rows}</array>");
+                world.answer(&attempt.take()?, admit(&rows))
+            }
+            Step::Update(changes) => {
+                let repeat = wait < REPLAY_WINDOW && steps[..index].contains(step);
+                for (id, to) in changes {
+                    match *to {
+                        "ENTER" => seen.returns(*id),
+                        _ if repeat => {}
+                        _ => seen.leaves(*id),
+                    }
+                }
+                world.moved(changes)
+            }
+            Step::OddUpdate => {
+                [BEN, CAL].into_iter().for_each(|id| seen.returns(id));
+                world.moved(&[(CAL, "ENTER"), (BEN, "?")])
+            }
+            Step::Mention => {
+                seen.is_named(CAL, asked);
+                let rows = format!("<key>agent_updates</key><map>{}</map>", info_row(CAL));
+                world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &rows))
+            }
+            Step::Line => {
+                seen.is_named(CAL, asked);
+                world.hear(CAL, "hi")
+            }
+            Step::Invitation(by) => {
+                invited = true;
+                seen.is_named(by, asked);
+                let mut news = world.invited(by, &format!("come {index}"));
+                news.extend(world.list(&[]));
+                news
+            }
+            Step::Leave if invited && closing.is_none() => {
+                assert!(world.known.leave(ROOM));
+                closing = attempt.take();
+                (joined, invited, count) = (false, false, None);
+                world.news()
+            }
+            Step::Accept | Step::Leave => return None,
+        };
+        if !invited {
+            seen = Evidence::default();
+        }
+        for news in news {
+            if let Listeners(now) = news {
+                count = now;
+            }
+        }
+    }
+    let there = seen.there.iter().filter(|id| **id != ME).count();
+    Some((count.filter(|_| joined), there))
+}
+
+#[test]
+fn no_short_story_ends_with_too_few_people() {
+    const STEPS_MORE: usize = 3;
+    let waits = [SECOND, REPLAY_WINDOW];
+    for (wait, start) in waits
+        .into_iter()
+        .flat_map(|wait| STARTS.map(|start| (wait, start)))
+    {
+        let mut counted = 0;
+        let mut stories = vec![start.to_vec()];
+        while let Some(story) = stories.pop() {
+            for step in STEPS {
+                let story = [&story[..], &[step]].concat();
+                let Some((count, there)) = play(&story, wait) else {
+                    continue;
+                };
+                assert!(count.is_none_or(|count| count >= there), "{story:?}");
+                counted += usize::from(count.is_some());
+                if story.len() < start.len() + STEPS_MORE {
+                    stories.push(story);
+                }
+            }
+        }
+        assert!(counted > 0, "nothing was counted");
+    }
 }
 
 #[test]
@@ -641,6 +1199,10 @@ fn an_unreadable_update_makes_the_count_unknown() {
     let good = moves(ROOM, &[(BEN, "LEAVE")]);
     for bad in [
         good.replace("LEAVE", "?"),
+        good.replace(
+            "</string></map>",
+            "</string><key>transition</key><string>ENTER</string></map>",
+        ),
         good.replace(&ben, "ben"),
         about(ROOM, ""),
         about(ROOM, "<key>agent_updates</key><array/>"),
@@ -655,6 +1217,12 @@ fn an_unreadable_update_makes_the_count_unknown() {
         assert_eq!(news, [Listeners(None)], "{bad}");
         assert_eq!(world.moved(&[(BEN, "LEAVE")]), []);
     }
+    let cut_off = format!("<key>{CAL}</key></map></map>");
+    let cut_off =
+        moves(ROOM, &EVERYONE[..2]).replace("</map></map></map>", &format!("</map>{cut_off}"));
+    let mut world = World::joined(None);
+    let news = world.event("ChatterBoxSessionAgentListUpdates", &cut_off);
+    assert_eq!(news, [], "{cut_off}");
     let mut world = World::joined(Some(&[ME, BEN]));
     let muted = format!(
         "<key>agent_updates</key><map><key>{ben}</key><map><key>info</key><map/></map></map>"
@@ -671,19 +1239,46 @@ fn an_unreadable_update_makes_the_count_unknown() {
 
 #[test]
 fn members_come_as_a_map_or_a_list() {
-    let answer = |body: &str| members(&format!("<llsd><map>{body}</map></llsd>"));
+    let others = |fields: &str| {
+        let mut world = World::invited_and_sorted();
+        let attempt = world.accept();
+        let news = world.answer(&attempt, admit(fields));
+        let [Joined(Ok(())), Listeners(count)] = news[..] else {
+            panic!("{news:?}");
+        };
+        count
+    };
     let map =
         format!("<key>agent_info</key><map><key>{BEN}</key><map/><key>{CAL}</key><map/></map>");
-    assert_eq!(answer(&map), Some(vec![BEN, CAL]));
     let list = format!("<key>agents</key><array><uuid>{BEN}</uuid><string>{CAL}</string></array>");
-    assert_eq!(answer(&list), Some(vec![BEN, CAL]));
-    assert_eq!(answer(&list.replace(&CAL.to_string(), "cal")), None);
-    assert_eq!(answer(&map.replace(&CAL.to_string(), "cal")), None);
+    let cal = CAL.to_string();
     let nil = Uuid::nil().to_string();
-    assert_eq!(answer(&map.replace(&CAL.to_string(), &nil)), None);
-    assert_eq!(answer(""), None);
-    assert_eq!(members("<llsd><undef/></llsd>"), None);
-    assert_eq!(members("not XML"), None);
+    assert_eq!(others(&map), Some(2));
+    assert_eq!(others(&list), Some(2));
+    assert_eq!(
+        others(&format!("<key>agent_info</key><map/>{list}")),
+        Some(2)
+    );
+    let dee = list.replace(&cal, &DEE.to_string());
+    assert_eq!(
+        others(&(map.clone() + &dee)),
+        Some(3),
+        "neither hides anyone"
+    );
+    for partial in [
+        String::new(),
+        "<key>agent_info</key><map/>".into(),
+        "<key>agents</key><array/>".into(),
+        "<key>agents</key><map/>".into(),
+        format!("<key>agents</key><array><uuid>{ME}</uuid></array>"),
+        map.replace(&BEN.to_string(), &ME.to_string()),
+        map.replace(&cal, "cal"),
+        map.replace(&cal, &nil),
+        list.replace(&cal, "cal"),
+        map.clone() + &list.replace(&cal, "cal"),
+    ] {
+        assert_eq!(others(&partial), None, "{partial}");
+    }
 }
 
 #[test]
@@ -714,6 +1309,7 @@ fn debug_hides_ids_names_and_text() {
         Joined(Ok(())),
         Joined(Err(JoinError::Unavailable)),
         Listeners(Some(3)),
+        MemberReport(Default::default()),
         said(BEN, "come"),
         Refused,
         Ended,

@@ -70,7 +70,7 @@ pub use client::{
     Speaker, SpeakerKind, Visit, Volume,
 };
 #[cfg(feature = "conferences")]
-pub use conference::{ConferenceEvent, ConferenceNews, JoinError};
+pub use conference::{ConferenceEvent, ConferenceNews, JoinError, MemberReport};
 pub use inbox::Friend;
 #[cfg(feature = "chat-rehearsal")]
 pub use login::Fixture;

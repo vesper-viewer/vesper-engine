@@ -68,9 +68,10 @@ def groups(*ids):
 
 
 def roster(**changes):
-    names = dict(ben=BEN, cal=CAL, dee=DEE)
-    rows = {names[name]: dict(info={}, transition=t) for name, t in changes.items()}
-    body = dict(session_id=ROOM, agent_updates=rows)
+    names = dict(ada=ADA, ben=BEN, cal=CAL, dee=DEE)
+    changes = {names[name]: transition for name, transition in changes.items()}
+    rows = {who: dict(info={}, transition=to) for who, to in changes.items()}
+    body = dict(session_id=ROOM, agent_updates=rows, updates=changes)
     return "ChatterBoxSessionAgentListUpdates", body
 
 
@@ -145,7 +146,7 @@ class Region:
             ).groups()
             assert method == "accept invitation"
             self.joins.put(uuid.UUID(conference))
-            return dict(agents=self.members)
+            return dict(agents=self.members) if self.members else {}
         assert path == f"/{self.secret}/EventQueueGet", "an unknown service"
         batch = self.batches.get()
         if batch is None:
@@ -251,6 +252,28 @@ def listeners(count):
     return news(f"Listeners(Some({count}))")
 
 
+def report(answer, update="none yet"):
+    return news(f"MemberReport(Join answer: {answer}. First member update: {update}.)")
+
+
+LISTED = (
+    "agent_info missing, agents 3, unreadable 0, other fields 0, "
+    "herself included, known people left out 0"
+)
+UNLISTED = (
+    "agent_info missing, agents missing, unreadable 0, other fields 0, "
+    "herself missing, known people left out 1"
+)
+
+
+def update(entered, herself, left_out):
+    return (
+        f"agent_updates {entered}, updates {entered}, {entered} entered, 0 left, "
+        f"0 contradictory, 0 other, 0 unreadable, other fields 0, "
+        f"herself {herself}, known people left out {left_out}"
+    )
+
+
 def converse(region, output):
     now = int(time.time())
     first = invitation(ROOM, "come in", now)
@@ -266,7 +289,7 @@ def converse(region, output):
     region.queue(groups(GROUP))
     unclear = news("Unclear")
     output.expect(*sorted([INVITED, unclear], reverse=ROOM > ODD))
-    output.expect(JOINED, listeners(2))
+    output.expect(JOINED, listeners(2), report(LISTED))
     assert region.joins.get(timeout=WAIT) == ROOM
     print("Passed joins the conference and neither group")
 
@@ -277,7 +300,7 @@ def converse(region, output):
     output.expect("Acknowledged(ID)")
     region.say(ADA, text)
     region.queue(roster(dee="ENTER"))
-    output.expect(listeners(3))
+    output.expect(listeners(3), report(LISTED, update(1, "missing", 2)))
     region.say(DEE, "hi all")
     output.expect(MESSAGE)
     assert region.line()[1:] == (SAY, "Ben said hi all to 3")
@@ -302,10 +325,17 @@ def converse(region, output):
     print("Passed a line under way when the conference closes gets one result")
 
     for number, last in enumerate(("leave", "sign out"), 1):
+        region.members = [] if last == "leave" else [ADA, BEN, CAL]
         region.queue(invitation(ROOM, "come back", now + number))
         region.hear("ffff0182")
         region.queue(groups(GROUP))
-        output.expect(INVITED, JOINED, listeners(2))
+        output.expect(INVITED, JOINED)
+        if region.members:
+            output.expect(listeners(2), report(LISTED))
+        else:
+            output.expect(news("Listeners(None)"), report(UNLISTED))
+            region.queue(roster(ada="ENTER", ben="ENTER", cal="ENTER"))
+            output.expect(listeners(2), report(UNLISTED, update(3, "included", 0)))
         assert region.joins.get(timeout=WAIT) == ROOM
         region.say(BEN, last)
         output.expect(MESSAGE)
@@ -315,6 +345,7 @@ def converse(region, output):
     region.send(bytes.fromhex("ffff00fd") + AGENT + b"\0")
     output.expect("Closed(LoggedOut)")
     assert region.joins.empty()
+    print("Passed counts from a member update when the answer has no list")
     print("Passed leaves when asked and before it signs out")
 
 
