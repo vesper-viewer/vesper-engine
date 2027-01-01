@@ -21,14 +21,16 @@ A piece is **worn** when the region describes an object that names the piece's i
 
 A piece is **missing** only if it is not worn and all of this holds. Otherwise it is **unknown**.
 
-- The region described her at least 60 seconds ago, and at least one attachment on her.
-- Nothing on her changed for 20 seconds, and the inventory answered at least 20 seconds ago.
+- The region described her at least 10 seconds ago, and at least one attachment on her. While the region's own list of what she wears names more than it has shown, it takes 60 seconds.
+- Nothing on her changed for 5 seconds, and the inventory answered at least 5 seconds ago.
 - Each attachment on her names its item.
 - Every object of hers that the region only mentioned was described when asked, or removed. The engine asks twice, 10 seconds apart.
 - No report was unreadable, and there was room to keep all of them.
 - The region has not removed her since it first described her.
 
 A check that finds every piece ends at once. Otherwise it ends as soon as the evidence is complete, or after 120 seconds without it. The program can read what was lacking in `Outfit::evidence`.
+
+The [live sign-ins](#protocol-evidence-and-limits) below are the basis for 10 and 5 seconds. The last piece that came by itself was there after 4 seconds, and the longest gap between two was 2 seconds. Each wait is 2.5 times that. Every new piece starts the 5 seconds again, so a slow region gets more time. If the region's list is ahead, a piece is probably on its way, and a program that compares the two would not repair anything.
 
 `Worn::after` is the time from the region's first report of her to its first report of the object on her. A repeated report keeps it, also when it adds the item or changes the attachment point. A piece that comes off and goes back on gets the later time. If it is the same object with the same number and the report of its removal arrives last, it keeps the earlier time. In the next region, or after the region removed her, all times start again. `Display` prints them sorted, for example `Shown after: 0.3, 0.9, 81.2 s.`.
 
@@ -45,13 +47,15 @@ A repair goes on from the last check and asks at once if all of this holds. Othe
 
 The repair then uses the saved outfit as that check read it. If the region mentioned objects and never described them, the engine first asks about them again, as above.
 
-It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that she wore comes off. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
+It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that it did not ask for comes off. A piece that it did ask for and that comes off again is asked for in the next round if there is one and it is still off, three times at most. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
 
 Before each request, the engine has the region describe everything that it only mentioned, as above. If an object that could be on her stays undescribed, the repair ends without asking for more.
 
 If the region removes her after it has described her, the engine no longer knows for certain what is on her. Nothing is called missing or asked for until she arrives in a region again, even if she is reported again.
 
 Reports can arrive in another order than the region sent them. Whether a piece is `Missing` depends on the order in which they were sent. After a removal of her, a piece that she wears can still read `Unknown` when the removal arrives last.
+
+A piece can also arrive by itself after she asked for it. She then wears it, and it is not asked for again. If the region adds a second copy, it is one piece in `pieces` and two entries in `worn`. If the region swaps one copy for another, the repair goes on.
 
 An attempt is sent once and never resent by the packet layer. No message that removes an attachment or changes the inventory exists in the engine.
 
@@ -69,6 +73,12 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | One piece is not shown | `Missing` once the evidence is complete |
 | During a repair, the region mentions an object of hers and never describes it | Nothing more is asked for. A piece that was not asked for is `Unknown`. |
 | It is shown late, before that | `Worn` |
+| Pieces keep arriving | Nothing is missing or asked for until 5 seconds after the last one, and not in the first 10 seconds |
+| The region first reports her after 40 seconds | The 10 seconds start then |
+| The region's list names a piece that it has not shown | It gets up to 60 seconds |
+| A missing piece arrives by itself during a repair | `Worn`, and not asked for if it was not its turn yet |
+| A piece that was asked for arrives twice, or is swapped for another copy | One piece, `Worn`. The repair goes on. |
+| A piece that was asked for comes off again, each time | `CameOff` after three requests |
 | A repair right after that check | Asked for at once, without reading the inventory |
 | The same, and the region mentioned an object without describing it | It is asked about first. A piece that turns out to be worn is not asked for. |
 | A repair 20 seconds after the check, after a change on her, in the next region or without an answer for every piece | It looks again first |
@@ -79,7 +89,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | An alert has words about attaching and about sitting, such as `Cannot attach Sit HUD.`, while a request to sit waits too | It refuses neither. Each ends by its own answer or time limit. |
 | The region says nothing | `NoAnswer` after three requests |
 | It answers during a pause | `Worn` |
-| A piece she wore comes off during a repair | `CameOff`. The repair ends and does not put it back. |
+| A piece that was not asked for comes off during a repair | `CameOff`. The repair ends and does not put it back. |
 | A link leads to an item that no longer exists | `Gone`. It is never asked for. |
 | Two links lead to one item | One piece |
 | The saved outfit has clothing, body parts, gestures, animations or folders | Left out |
@@ -120,7 +130,7 @@ cargo run --locked -p vesper-engine --example outfit \
 
 The numbers follow the inventory's order. They stay the same between runs while the saved outfit does, as long as the inventory keeps its order. Add `--wear` to ask for what is missing after the first report. `second-life` in place of the address signs in to the live service. That needs the account owner's approval each time.
 
-Compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful. The example then asks for nothing, even with `--wear`. The example compares only the report it has just printed. `wear_missing` never compares the two, so a program has to do that itself, and a list that arrives later stops nothing. If `listed` is `None`, the report had no such cross-check.
+Compare two numbers in the evidence line. `listed` is the region's own count of what she wears. If it is higher than `listed_and_worn`, treat every `Missing` as doubtful. The example then asks for nothing, even with `--wear`. The example compares only the report it has just printed. The engine compares the two only to wait longer, up to 60 seconds after her first report. After that `wear_missing` asks anyway, and a list that arrives once it has begun to ask stops nothing. A program that does not want that has to compare them itself. If `listed` is `None`, the report had no such cross-check.
 
 | Report | Meaning |
 | --- | --- |
@@ -151,13 +161,18 @@ A removal of her can also go unnoticed. The region would have to describe her, r
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
-- Whether Second Life describes the avatar and her attachments to this engine now. A view of one meter is known to be enough for another client to see its own avatar. Whether it is enough for attachments is unknown. If she is reported and `worn` is empty, widen the view before anything else. Without reports, every piece not shown is `Unknown`.
-- Whether `listed` has a value now. The region held it back while the reply to its handshake had no flag.
-- Whether 60 and 20 seconds are long enough for a slow region. The `Shown after` lines of live checks help to judge that. A piece that comes after the check is not in its line, only in that of a later report, so one short list does not prove that the waits are long enough.
+- Whether the region's own list is ever ahead of what it shows. At one sign-in it had one entry fewer than was shown, before and after the repair.
+- Whether 10 and 5 seconds are long enough for a slow region. The `Shown after` lines of live checks help to judge that. A piece that comes after the check is not in its line, only in that of a later report, so one short list does not prove that the waits are long enough.
 - Whether the region reports `AttachItemID` for every attachment.
 - Whether the region ever sends only one of the two reports above for something that she wears.
-- Whether the region restores the whole outfit by itself, or leaves part of that to the viewer. Viewers can ask for missing pieces themselves.
-- Whether the region attaches a piece again that it believes she already wears.
+- Whether the region always leaves part of the outfit to the viewer. Another viewer's [measured sign-ins](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/1209) had the region put back one object for each attachment point and nothing that was added on top.
+- What the region does when asked for a piece that is on its way. No public page says. For scripts, [attaching what is already attached](https://wiki.secondlife.com/wiki/LlAttachToAvatar) does nothing. OpenSimulator ignores the request. The same measured sign-ins had two problems with requests during the region's own restore: many at once were partly refused, and the region took off an object that was added to a point before its own. She waits for quiet and asks for one piece at a time.
+- Whether a piece stays on after the repair has ended. If the region takes it off later, only another check shows that.
 - How it words a refusal, and whether it uses `AlertMessage`. The engine does not read `AgentAlertMessage`. An unrecognized refusal ends as `NoAnswer`. An alert about something else that mentions wearing or attaching ends the current attempt as `Refused`.
 
-A check has run on Second Life once, before the engine sent any `AgentUpdate`. The region reported neither the avatar nor any object in two minutes, and `listed` was `None`. This version is unverified there.
+Before the engine sent any `AgentUpdate`, a check on Second Life got no report of the avatar in two minutes. Since then, three sign-ins showed 5 of 8 saved attachments, and a repair put back the other 3 each time. Two of them were timed with the earlier wait of 60 seconds. The last three times are the pieces that were asked for, and they came within about 1.3 seconds.
+
+- `Shown after: 0.0, 2.0, 2.4, 2.8, 4.0, 61.0, 61.1, 61.3 s.`
+- `Shown after: 0.0, 0.0, 0.3, 0.3, 0.3, 60.2, 60.4, 60.6 s.`
+
+The same three pieces were missing both times. This version with the shorter waits is unverified there.

@@ -8,9 +8,14 @@ use std::{
 use uuid::Uuid;
 use vesper_proto::{ItemId, ObjectId, ObjectReport, SceneObject};
 
-/// Regions report attachments one by one after her. How long Second Life takes is a guess.
-const ARRIVING: Duration = Duration::from_secs(60);
-const QUIET: Duration = Duration::from_secs(20);
+/// Regions report attachments one by one after her. At two sign-ins on Second Life the last one
+/// came 4 seconds after her and the longest gap was 2 seconds. Both waits are 2.5 times that.
+const ARRIVING: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_secs(5);
+/// Instead of [`ARRIVING`] while the region lists more on her than it has shown.
+const ARRIVING_LISTED: Duration = Duration::from_secs(60);
+/// How long a repair can go on from a check.
+const CHECK_LASTS: Duration = Duration::from_secs(20);
 
 /// Second Life allows 38.
 const MOST_WORN: usize = 256;
@@ -415,7 +420,13 @@ impl Wardrobe {
         if !self.is_certain() {
             return Err(None);
         }
-        let due = (her.since + ARRIVING).max(self.changed.max(answered) + QUIET);
+        let listed = self.listed.as_ref().map_or(0, Vec::len);
+        let arriving = if listed > self.listed_and_worn() {
+            ARRIVING_LISTED
+        } else {
+            ARRIVING
+        };
+        let due = (her.since + arriving).max(self.changed.max(answered) + QUIET);
         if due <= now { Ok(()) } else { Err(Some(due)) }
     }
 
@@ -423,12 +434,11 @@ impl Wardrobe {
         self.check = Some(check);
     }
 
-    /// The last check, if a repair can go on from it. A change on her since then is younger than
-    /// the check, so it counts as too recent for complete evidence.
+    /// The last check, if a repair can go on from it.
     pub fn take_check(&mut self, now: Duration) -> Option<Check> {
         let check = self.check.take()?;
-        let is_recent = now < check.ended + QUIET;
-        (is_recent && self.is_complete(check.answered, now).is_ok()).then_some(check)
+        let is_current = self.changed < check.ended && now < check.ended + CHECK_LASTS;
+        (is_current && self.is_complete(check.answered, now).is_ok()).then_some(check)
     }
 
     /// The items she wears and where.
@@ -466,20 +476,24 @@ impl Wardrobe {
         worn.collect()
     }
 
-    pub fn evidence(&self, complete: bool) -> Evidence {
+    fn listed_and_worn(&self) -> usize {
         let shown = self.worn.values().flat_map(|worn| {
             let item = worn.item.map(|ItemId(item)| item);
             [Some(worn.id.0), item].into_iter().flatten()
         });
         let shown: BTreeSet<_> = shown.collect();
         let listed = self.listed.iter().flatten();
+        listed.filter(|id| shown.contains(&id.0)).count()
+    }
+
+    pub fn evidence(&self, complete: bool) -> Evidence {
         Evidence {
             complete,
             avatar_reported: self.avatar.is_some(),
             undescribed: self.announced.len(),
             lost_track: self.lost_track,
             listed: self.listed.as_ref().map(Vec::len),
-            listed_and_worn: listed.filter(|id| shown.contains(&id.0)).count(),
+            listed_and_worn: self.listed_and_worn(),
         }
     }
 }

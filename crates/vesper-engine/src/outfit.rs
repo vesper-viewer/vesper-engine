@@ -57,7 +57,8 @@ pub enum PieceState {
     Refused(String),
     /// It was asked for, and the region neither showed it on her nor said anything about it.
     NoAnswer,
-    /// She wore it when the repair began or during it, and then no longer. The repair stopped.
+    /// She wore it when the repair began or during it, and then no longer. If the repair had not
+    /// asked for it, it stopped. Otherwise it went on, and asked again if a round was left.
     CameOff,
     /// The saved outfit names it, and the inventory no longer has it.
     Gone,
@@ -87,8 +88,10 @@ pub struct Worn {
 pub struct Evidence {
     /// True if it was enough to call a piece missing. That takes all of this:
     ///
-    /// - The region reported her at least 60 seconds ago, and at least one attachment on her.
-    /// - Nothing on her changed for 20 seconds, which also passed since the inventory answered.
+    /// - The region reported her at least 10 seconds ago, and at least one attachment on her. While
+    ///   [`listed`](Self::listed) is higher than [`listed_and_worn`](Self::listed_and_worn), it
+    ///   takes 60 seconds.
+    /// - Nothing on her changed for 5 seconds, which also passed since the inventory answered.
     /// - Each attachment on her names its item.
     /// - No report was unreadable or too much to keep, and the region has not removed her.
     /// - Nothing of hers waits in [`undescribed`](Self::undescribed).

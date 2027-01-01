@@ -96,14 +96,15 @@ impl Client {
     ///
     /// Pieces are asked for one at a time, where they were last worn and next to what is there.
     /// Each gets ten seconds to appear. What is still missing is asked for again after 30 seconds
-    /// and once more 90 seconds after that. It all takes less than 20 minutes. It ends as soon as
-    /// nothing is missing, and also when a piece that she wore comes off or the region leaves open
-    /// what she wears.
+    /// and once more 90 seconds after that. That includes a piece that came and went again, if it is
+    /// not there when the next round begins. It all takes less than 20 minutes. It ends as soon as
+    /// nothing is missing, and also when a piece that it did not ask for comes off or the region
+    /// leaves open what she wears.
     ///
     /// If a check in this region found something missing less than 20 seconds ago, and nothing on
-    /// her changed since, the repair uses that check and asks at once. Otherwise, or if the
-    /// inventory did not answer for every piece, it reads the inventory and waits for the evidence
-    /// again.
+    /// her changed since, the repair uses that check and asks at once. Otherwise, or if the evidence
+    /// is no longer complete or the inventory did not answer for every piece, it reads the inventory
+    /// and waits for the evidence again.
     ///
     /// Nothing that she wears is asked for, taken off or replaced, and the saved outfit stays as
     /// it is.

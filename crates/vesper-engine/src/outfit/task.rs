@@ -29,6 +29,7 @@ struct Tried {
     saved: SavedPiece,
     asks: u8,
     refusal: Option<String>,
+    is_on: bool,
     was_on: bool,
 }
 
@@ -55,7 +56,7 @@ pub(crate) enum Step {
 
 impl Tried {
     fn can_be_asked_for(&self) -> bool {
-        !self.was_on && matches!(self.saved.found, Found::Item(_))
+        !self.is_on && matches!(self.saved.found, Found::Item(_))
     }
 
     fn absent(&self, complete: bool) -> PieceState {
@@ -97,6 +98,7 @@ impl Task {
                 saved,
                 asks: 0,
                 refusal: None,
+                is_on: false,
                 was_on: false,
             });
             pieces.collect()
@@ -137,7 +139,7 @@ impl Task {
                     return Step::Done;
                 }
                 let asked = self.pieces.iter().flatten().nth(piece);
-                if until > now && asked.is_some_and(|piece| !piece.was_on) {
+                if until > now && asked.is_some_and(|piece| !piece.is_on) {
                     return wardrobe.wait(until, now);
                 }
                 (round, piece + 1)
@@ -233,7 +235,8 @@ impl Task {
         wardrobe.wait(until, now)
     }
 
-    /// Whether the repair ends, because nothing is missing, something came off or it took too long.
+    /// Whether the repair ends, because nothing is missing, something that it did not ask for came
+    /// off or it took too long.
     fn is_settled(&mut self, wardrobe: &Wardrobe, now: Duration) -> bool {
         let came_off = self.note_worn(wardrobe);
         came_off || !self.is_something_missing() || self.is_too_late(now)
@@ -248,13 +251,15 @@ impl Task {
         pieces.any(Tried::can_be_asked_for)
     }
 
+    /// Whether something came off that the repair did not ask for. The region itself can take off a
+    /// piece that was asked for, when it puts back one of its own at the same point.
     fn note_worn(&mut self, wardrobe: &Wardrobe) -> bool {
         let worn = wardrobe.items();
         let mut came_off = false;
         for piece in self.pieces.iter_mut().flatten() {
-            let is_on = worn.contains_key(&piece.saved.item);
-            came_off |= piece.was_on && !is_on;
-            piece.was_on |= is_on;
+            piece.is_on = worn.contains_key(&piece.saved.item);
+            piece.was_on |= piece.is_on;
+            came_off |= piece.was_on && !piece.is_on && piece.asks == 0;
         }
         came_off
     }

@@ -242,11 +242,11 @@ Call `sit(object)` with the ID of an object in the avatar's region. It returns a
 
 ## Missing attachments
 
-With the optional `outfit` feature, a program can compare the [saved outfit](GLOSSARY.md) with what the region shows on the avatar, and ask for the attachments that are missing. This works on a local OpenSimulator region. On Second Life one check got no evidence, so see [what is still a guess](.agents/skills/verify-engine/features/outfit.md#protocol-evidence-and-limits).
+With the optional `outfit` feature, a program can compare the [saved outfit](GLOSSARY.md) with what the region shows on the avatar, and ask for the attachments that are missing. This works on a local OpenSimulator region, and it put missing attachments back at three sign-ins on Second Life. Some of it is [still a guess](.agents/skills/verify-engine/features/outfit.md#protocol-evidence-and-limits).
 
 1. Call `check_outfit()` while the session is active. It returns a request ID, or an error if nothing was asked. Only one check or repair runs at a time, and none during a teleport. It changes nothing.
-2. Read `Event::Outfit { request, outfit }`. It arrives once, at once if everything is worn and within about two minutes otherwise. `outfit.pieces` lists the attachments in the saved outfit, and `outfit.worn` what the region shows on her.
-3. If a piece is `Missing`, call `wear_missing()`. It asks for the missing pieces only, up to three times each. Right after a check it asks at once, unless the region mentioned an object without describing it. Then it asks about that object first. The whole check runs again after 20 seconds, if anything on her changed, in another region or if the inventory did not answer for every piece. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
+2. Read `Event::Outfit { request, outfit }`. It arrives once, at once if everything is worn. Otherwise it usually takes about ten seconds after she arrives, longer while attachments still appear, and two minutes at most. `outfit.pieces` lists the attachments in the saved outfit, and `outfit.worn` what the region shows on her.
+3. If a piece is `Missing`, call `wear_missing()`. It asks for the missing pieces only, up to three times each. Right after a check it asks at once, unless the region mentioned an object without describing it. Then it asks about that object first. The whole check runs again after 20 seconds, if anything on her changed, if the region's own list got ahead of what it shows, in another region or if the inventory did not answer for every piece. Its one `Event::Outfit` has the result for each piece, in less than 20 minutes.
 
 | `PieceState` | Meaning |
 | --- | --- |
@@ -254,7 +254,7 @@ With the optional `outfit` feature, a program can compare the [saved outfit](GLO
 | `Missing` | The region has shown what she wears, and this was not part of it. After `wear_missing()`, it also means that the repair stopped before it asked for this one. |
 | `Refused(reason)` | The region said this when it was asked. The reason can contain an item's name, so do not log it. |
 | `NoAnswer` | It was asked for and did not appear. |
-| `CameOff` | It was on her and came off during the repair, which stopped. Someone may be changing her clothes. |
+| `CameOff` | It was on her and came off during the repair. If the engine had not asked for it, the repair stopped, because someone may be changing her clothes. If `asks` is above zero, the engine asked for it, three times at most, and it did not stay. |
 | `Gone` | The saved outfit names an item that the inventory no longer has. |
 | `Unknown` | Not seen, but the region has not said enough to call it missing. `outfit.evidence` says what is lacking. |
 

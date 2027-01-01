@@ -109,6 +109,15 @@ impl Scene {
         self.hears(ObjectReport::Removed(vec![attached(item, 0).number]));
     }
 
+    /// The region's own list of what she wears.
+    fn lists(&mut self, items: &[u128]) {
+        let ids = items
+            .iter()
+            .map(|item| ObjectId(Uuid::from_u128(*item).into_bytes()));
+        let her = ObjectId(ME.into_bytes());
+        self.wardrobe.listed(her, Some(ids.collect()));
+    }
+
     fn step(&mut self) -> Step {
         self.task.step(&mut self.wardrobe, self.now)
     }
@@ -188,19 +197,83 @@ fn an_outfit_that_is_all_there_is_reported_at_once() {
 #[test]
 fn a_piece_is_missing_only_after_the_region_had_time_to_show_it() {
     let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
-    scene.waits_for(SECOND * 60);
-    scene.passes(SECOND * 50);
+    scene.waits_for(SECOND * 10);
+    scene.passes(SECOND * 8);
     scene.puts_on(TAIL);
-    scene.waits_for(SECOND * 20);
-    scene.passes(SECOND * 20);
+    scene.waits_for(SECOND * 5);
+    scene.passes(SECOND * 5);
     let evidence = scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
     assert!(evidence.complete && evidence.avatar_reported);
 
     let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
-    scene.passes(SECOND * 59);
+    scene.passes(SECOND * 9);
     scene.waits_for(SECOND);
     scene.puts_on(SCARF);
     scene.ends_with(&[(WORN, 0), (WORN, 0)]);
+}
+
+#[test]
+fn nothing_is_asked_for_while_pieces_still_arrive() {
+    let mut measured = Scene::dressed(true, &[10], &[10, 11, 12, 13, 14, SCARF]);
+    for (item, gap) in [(11, 2000), (12, 400), (13, 400), (14, 1200)] {
+        measured.passes(Duration::from_millis(gap));
+        measured.puts_on(item);
+    }
+    measured.waits_for(SECOND * 6);
+    measured.passes(SECOND * 6);
+    measured.asks_for(SCARF);
+
+    let mut slow = Scene::dressed(true, &[10], &[SCARF]);
+    for item in 11..30 {
+        slow.passes(SECOND * 4);
+        slow.puts_on(item);
+        assert!(matches!(slow.step(), Step::Wait(_)));
+    }
+    slow.waits_for(SECOND * 5);
+    slow.passes(SECOND * 5);
+    slow.asks_for(SCARF);
+}
+
+#[test]
+fn a_region_that_reports_her_late_gets_the_same_time() {
+    let mut scene = Scene::new(true);
+    scene.task.saved(Some(saved(&[HAT, SCARF])), scene.now);
+    scene.passes(SECOND * 40);
+    scene.waits_for(SECOND * 80);
+    scene.shows(vec![avatar(ME, HER_NUMBER)]);
+    scene.passes(SECOND * 20);
+    scene.waits_for(SECOND * 60);
+    scene.puts_on(HAT);
+    scene.waits_for(SECOND * 5);
+
+    let mut scene = Scene::new(true);
+    scene.task.saved(Some(saved(&[HAT, SCARF])), scene.now);
+    scene.passes(SECOND * 40);
+    scene.shows(vec![avatar(ME, HER_NUMBER), attached(HAT, HER_NUMBER)]);
+    scene.waits_for(SECOND * 10);
+    scene.passes(SECOND * 10);
+    scene.asks_for(SCARF);
+}
+
+#[test]
+fn a_piece_that_the_region_lists_and_has_not_shown_gets_more_time() {
+    let mut scene = Scene::dressed(true, &[HAT], &[HAT, SCARF, TAIL]);
+    scene.lists(&[HAT, SCARF]);
+    scene.waits_for(SECOND * 60);
+    scene.passes(SECOND * 30);
+    scene.puts_on(SCARF);
+    scene.waits_for(SECOND * 5);
+    scene.passes(SECOND * 5);
+    scene.asks_for(TAIL);
+
+    let mut never_shown = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
+    never_shown.lists(&[HAT, SCARF]);
+    never_shown.passes(SECOND * 60);
+    never_shown.ends_with(&[(WORN, 0), (MISSING, 0)]);
+
+    let mut listed_after_the_check = checked();
+    listed_after_the_check.lists(&[HAT, SCARF]);
+    assert!(!listed_after_the_check.repairs_at_once());
 }
 
 #[test]
@@ -211,8 +284,8 @@ fn the_inventory_can_answer_last() {
     scene.waits_for(SECOND * 120);
     scene.passes(SECOND * 58);
     scene.task.saved(Some(saved(&[HAT, SCARF])), scene.now);
-    scene.waits_for(SECOND * 20);
-    scene.passes(SECOND * 20);
+    scene.waits_for(SECOND * 5);
+    scene.passes(SECOND * 5);
     scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
 }
 
@@ -256,8 +329,8 @@ fn an_outfit_that_cannot_be_read_still_says_what_she_wears() {
     scene.shows(vec![avatar(ME, HER_NUMBER)]);
     scene.puts_on(HAT);
     scene.task.saved(None, scene.now);
-    scene.waits_for(SECOND * 60);
-    scene.passes(SECOND * 60);
+    scene.waits_for(SECOND * 10);
+    scene.passes(SECOND * 10);
     let outfit = scene.ends();
     assert_eq!(outfit.pieces, None);
     assert_eq!(outfit.worn.len(), 1);
@@ -427,7 +500,7 @@ fn the_region_s_own_list_is_counted() {
 
 fn missing_scarf_and_tail() -> Scene {
     let mut scene = Scene::dressed(true, &[HAT], &[SCARF, HAT, TAIL]);
-    scene.passes(SECOND * 60);
+    scene.passes(SECOND * 10);
     scene
 }
 
@@ -514,7 +587,7 @@ fn a_late_removal_of_her_counts_too() {
     scene.ends_with(&[(WORN, 0), (UNKNOWN, 0)]);
 }
 
-/// What a minute's evidence says about the scarf when these reports arrive in this order.
+/// What ten seconds of evidence say about the scarf when these reports arrive in this order.
 fn verdict(history: &[&ObjectReport], order: [usize; 4]) -> PieceState {
     let mut wardrobe = Wardrobe::new(ME);
     for index in order {
@@ -523,7 +596,7 @@ fn verdict(history: &[&ObjectReport], order: [usize; 4]) -> PieceState {
     }
     if wardrobe.items().contains_key(&Uuid::from_u128(SCARF)) {
         WORN
-    } else if wardrobe.is_complete(SECOND, SECOND * 61).is_ok() {
+    } else if wardrobe.is_complete(SECOND, SECOND * 11).is_ok() {
         MISSING
     } else {
         UNKNOWN
@@ -645,7 +718,7 @@ fn a_silent_region_is_asked_three_times_with_pauses() {
 
 fn checked() -> Scene {
     let mut scene = Scene::dressed(false, &[HAT], &[HAT, SCARF]);
-    scene.passes(SECOND * 60);
+    scene.passes(SECOND * 10);
     scene.ends_with(&[(WORN, 0), (MISSING, 0)]);
     scene
 }
@@ -794,6 +867,74 @@ fn a_piece_that_comes_off_ends_the_repair() {
     scene.takes_off(HAT);
     scene.puts_on(SCARF);
     scene.ends_with(&[(WORN, 1), (PieceState::CameOff, 0), (MISSING, 0)]);
+}
+
+#[test]
+fn a_piece_that_arrives_by_itself_after_a_request_is_not_asked_for() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.puts_on(TAIL);
+    scene.waits_for(SECOND * 10);
+    scene.puts_on(SCARF);
+    scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 0)]);
+}
+
+/// The region shows an object for this item that is not the one it showed before.
+fn another(item: u128) -> SceneObject {
+    SceneObject {
+        item: attached(item, 0).item,
+        ..attached(item + 50, HER_NUMBER)
+    }
+}
+
+#[test]
+fn a_piece_that_arrives_twice_counts_once() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.puts_on(SCARF);
+    scene.asks_for(TAIL);
+    scene.shows(vec![another(SCARF)]);
+    scene.waits_for(SECOND * 10);
+    scene.takes_off(SCARF);
+    scene.waits_for(SECOND * 10);
+    scene.puts_on(SCARF);
+    scene.puts_on(TAIL);
+    let outfit = scene.ends();
+    assert_eq!(outfit.worn.len(), 4, "the region shows both");
+    scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
+}
+
+#[test]
+fn a_piece_that_the_region_swaps_for_another_copy_does_not_end_the_repair() {
+    let mut scene = missing_scarf_and_tail();
+    scene.asks_for(SCARF);
+    scene.puts_on(SCARF);
+    scene.asks_for(TAIL);
+    scene.takes_off(SCARF);
+    scene.waits_for(SECOND * 10);
+    scene.shows(vec![another(SCARF)]);
+    scene.waits_for(SECOND * 10);
+    scene.puts_on(TAIL);
+    scene.ends_with(&[(WORN, 1), (WORN, 0), (WORN, 1)]);
+}
+
+#[test]
+fn a_piece_it_asked_for_that_comes_off_is_asked_for_three_times_at_most() {
+    let mut scene = missing_scarf_and_tail();
+    for pause in [30, 90, 20] {
+        scene.asks_for(SCARF);
+        scene.puts_on(SCARF);
+        scene.asks_for(TAIL);
+        scene.takes_off(SCARF);
+        scene.passes(SECOND * 10);
+        scene.waits_for(SECOND * pause);
+        scene.passes(SECOND * pause);
+    }
+    scene.ends_with(&[
+        (PieceState::CameOff, 3),
+        (WORN, 0),
+        (PieceState::NoAnswer, 3),
+    ]);
 }
 
 #[test]
