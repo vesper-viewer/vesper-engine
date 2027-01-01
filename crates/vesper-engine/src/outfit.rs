@@ -58,7 +58,7 @@ pub enum PieceState {
     /// It was asked for, and the region neither showed it on her nor said anything about it.
     NoAnswer,
     /// She wore it when the repair began or during it, and then no longer. If the repair had not
-    /// asked for it, it stopped. Otherwise it asked again, up to three times in all.
+    /// asked for it, it stopped. Otherwise it went on, and asked again if a round was left.
     CameOff,
     /// The saved outfit names it, and the inventory no longer has it.
     Gone,

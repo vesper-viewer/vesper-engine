@@ -47,7 +47,7 @@ A repair goes on from the last check and asks at once if all of this holds. Othe
 
 The repair then uses the saved outfit as that check read it. If the region mentioned objects and never described them, the engine first asks about them again, as above.
 
-It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that it did not ask for comes off. A piece that it did ask for and that comes off again is asked for in the next round, three times in all. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
+It asks for one missing piece at a time with `RezSingleAttachmentFromInv`, at the attachment point where the piece was last worn. The flag `0x80` tells the region to add it to what is there. Each piece gets 10 seconds. After a round over the missing pieces there is a pause of 30 seconds, a second round, 90 seconds, a third round and 20 seconds for late answers. A repair ends early when nothing is missing or when a piece of the saved outfit that it did not ask for comes off. A piece that it did ask for and that comes off again is asked for in the next round if there is one and it is still off, three times at most. It asks for nothing later than 17 minutes after it began. These times are product choices. Second Life publishes none.
 
 Before each request, the engine has the region describe everything that it only mentioned, as above. If an object that could be on her stays undescribed, the repair ends without asking for more.
 
@@ -73,7 +73,7 @@ The [rules](../../../../crates/vesper-engine/src/outfit/tests.rs) run without a 
 | One piece is not shown | `Missing` once the evidence is complete |
 | During a repair, the region mentions an object of hers and never describes it | Nothing more is asked for. A piece that was not asked for is `Unknown`. |
 | It is shown late, before that | `Worn` |
-| Pieces keep arriving | Nothing is missing or asked for until 5 seconds after the last one |
+| Pieces keep arriving | Nothing is missing or asked for until 5 seconds after the last one, and not in the first 10 seconds |
 | The region first reports her after 40 seconds | The 10 seconds start then |
 | The region's list names a piece that it has not shown | It gets up to 60 seconds |
 | A missing piece arrives by itself during a repair | `Worn`, and not asked for if it was not its turn yet |
