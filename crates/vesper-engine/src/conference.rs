@@ -306,6 +306,8 @@ enum Presence {
 #[derive(Default)]
 pub(crate) struct MemberList {
     people: BTreeSet<Uuid>,
+    /// It has an entry for someone without a readable ID.
+    unnamed: bool,
     report: AnswerReport,
 }
 
@@ -390,7 +392,12 @@ impl Roster {
     /// The grid may have made this list before the latest changes, so nobody who entered or spoke
     /// since she asked to join shows that it is partial.
     fn start_from(&mut self, list: MemberList) {
-        let MemberList { people, report } = list;
+        let MemberList {
+            people,
+            unnamed,
+            report,
+        } = list;
+        self.unreadable |= unnamed;
         for &id in &people {
             self.present.entry(id).or_insert(Presence::Here);
         }
@@ -1074,7 +1081,9 @@ pub(crate) fn members(answer: &str) -> MemberList {
             }
         };
         *rows = Some(ids.len());
-        list.report.unreadable += ids.iter().filter(|id| id.is_none()).count();
+        let unnamed = ids.iter().filter(|id| id.is_none()).count();
+        list.unnamed |= unnamed > 0;
+        list.report.unreadable += unnamed;
         list.people.extend(ids.into_iter().flatten());
     }
     list

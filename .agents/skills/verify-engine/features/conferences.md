@@ -29,7 +29,7 @@ The [rule tests](../../../../crates/vesper-engine/src/conference/tests.rs) run w
 | A member update does not name the avatar, says that someone left, or leaves out someone who spoke or entered before | It changes who is there. It is not taken for the whole list. |
 | One update says that someone both entered and left | The count is `None` until they speak or a new update names them. |
 | She comes back within ten minutes, and the list arrives in an update that names the same people | The count stays `None` until an update with a different whole list arrives. The report ends with `seen before`. |
-| An invitation, member update or list is unreadable | An invitation is ignored. After an unreadable update the count is `None`. |
+| An invitation, member update or list is unreadable | An invitation is ignored. After an unreadable update, or an answer that lists someone without a readable ID, the count is `None`. An answer with another unreadable shape counts as one without a list. |
 | The grid refuses the accept or does not answer | `Joined(Err(Unavailable))`. She can accept again. |
 | She leaves during the accept | `Joined(Err(Closed))` at once. The grid hears that she left after it answers. |
 | The conference closes, or she leaves, during a send | The send still gets its one result. |

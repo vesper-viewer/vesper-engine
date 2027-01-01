@@ -942,15 +942,17 @@ fn the_report_counts_what_the_grid_sent() {
         let news = world.answer(&attempt, Answer::Admitted(members(unreadable)));
         assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
         assert!(world.reports[0].contains("agents missing, unreadable 1, other fields 0"));
+        assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Accept,
     Fail,
     Answer(&'static [Uuid]),
     OddAnswer,
+    AnswerWithSomeoneUnnamed,
     Update(&'static [(Uuid, &'static str)]),
     OddUpdate,
     Mention,
@@ -959,13 +961,14 @@ enum Step {
     Leave,
 }
 
-const STEPS: [Step; 17] = [
+const STEPS: [Step; 18] = [
     Step::Accept,
     Step::Fail,
     Step::Answer(&[]),
     Step::Answer(&[ME, BEN]),
     Step::Answer(&[ME, BEN, CAL]),
     Step::OddAnswer,
+    Step::AnswerWithSomeoneUnnamed,
     Step::Update(&[(CAL, "ENTER")]),
     Step::Update(&[(CAL, "LEAVE")]),
     Step::Update(&[(BEN, "LEAVE")]),
@@ -1070,17 +1073,27 @@ fn play(steps: &[Step], wait: Duration) -> Option<(Option<usize>, usize)> {
                 let rows = format!("<key>agent_info</key><map><key>{CAL}</key></map>");
                 world.answer(&attempt.take()?, admit(&rows))
             }
+            Step::AnswerWithSomeoneUnnamed => {
+                [ME, BEN].into_iter().for_each(|id| seen.is_listed(id));
+                seen.returns(DEE);
+                joined = true;
+                let rows = format!("<uuid>{ME}</uuid><uuid>{BEN}</uuid><integer>4</integer>");
+                let rows = format!("<key>agents</key><array>{rows}</array>");
+                world.answer(&attempt.take()?, admit(&rows))
+            }
             Step::Update(changes) => {
+                let repeat = wait < REPLAY_WINDOW && steps[..index].contains(step);
                 for (id, to) in changes {
                     match *to {
                         "ENTER" => seen.returns(*id),
+                        _ if repeat => {}
                         _ => seen.leaves(*id),
                     }
                 }
                 world.moved(changes)
             }
             Step::OddUpdate => {
-                seen.returns(CAL);
+                [BEN, CAL].into_iter().for_each(|id| seen.returns(id));
                 world.moved(&[(CAL, "ENTER"), (BEN, "?")])
             }
             Step::Mention => {
