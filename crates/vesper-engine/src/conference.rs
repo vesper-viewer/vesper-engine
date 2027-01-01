@@ -521,11 +521,13 @@ impl Conferences {
         if repeat {
             return;
         }
-        let stage = self
-            .known
-            .get_mut(&conference)
-            .map(|entry| &mut entry.stage);
-        if let Some(Stage::LeftWhileJoining { invited_again, .. }) = stage {
+        if let Some(entry) = self.known.get_mut(&conference)
+            && let Stage::LeftWhileJoining { invited_again, .. } = &mut entry.stage
+        {
+            if invited_again.is_empty() {
+                entry.seen.clear();
+            }
+            entry.seen.insert(invitation.from.id);
             invited_again.push(invitation);
         } else {
             self.take_in(invitation, now);
@@ -771,6 +773,7 @@ impl Conferences {
             } if left == attempt => {
                 let inviter = entry.inviter;
                 let invited_again = std::mem::take(invited_again);
+                let seen = std::mem::take(&mut entry.seen);
                 self.known.remove(&conference);
                 self.leaves.push_back(Address {
                     conference,
@@ -778,6 +781,9 @@ impl Conferences {
                 });
                 for invitation in invited_again {
                     self.take_in(invitation, now);
+                }
+                if let Some(entry) = self.known.get_mut(&conference) {
+                    entry.seen = seen;
                 }
                 return;
             }
@@ -820,7 +826,7 @@ impl Conferences {
             return;
         };
         match &mut entry.stage {
-            Stage::Unsorted { .. } | Stage::Invited => {
+            Stage::Unsorted { .. } | Stage::Invited | Stage::LeftWhileJoining { .. } => {
                 entry.saw(update.changes, repeat);
                 entry.seen.extend(update.mentioned);
             }
@@ -833,7 +839,6 @@ impl Conferences {
                     self.tell(conference, news);
                 }
             }
-            _ => {}
         }
     }
 

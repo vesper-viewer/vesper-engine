@@ -955,10 +955,11 @@ enum Step {
     OddUpdate,
     Mention,
     Line,
-    Invitation,
+    Invitation(Uuid),
+    Leave,
 }
 
-const STEPS: [Step; 15] = [
+const STEPS: [Step; 17] = [
     Step::Accept,
     Step::Fail,
     Step::Answer(&[]),
@@ -973,10 +974,12 @@ const STEPS: [Step; 15] = [
     Step::OddUpdate,
     Step::Mention,
     Step::Line,
-    Step::Invitation,
+    Step::Invitation(CAL),
+    Step::Invitation(BEN),
+    Step::Leave,
 ];
 
-const STARTS: [&[Step]; 4] = [
+const STARTS: [&[Step]; 5] = [
     &[],
     &[Step::Accept, Step::Update(&EVERYONE)],
     &[
@@ -989,6 +992,12 @@ const STARTS: [&[Step]; 4] = [
         Step::Update(&EVERYONE),
         Step::Update(&[(CAL, "LEAVE")]),
         Step::OddUpdate,
+    ],
+    &[
+        Step::Accept,
+        Step::Leave,
+        Step::Invitation(BEN),
+        Step::Update(&[(CAL, "ENTER")]),
     ],
 ];
 
@@ -1007,10 +1016,10 @@ impl Evidence {
         self.there.insert(id);
     }
 
-    /// A late line or a row about something else does not bring someone back.
-    fn is_named(&mut self, id: Uuid) {
-        if !self.left.contains(&id) {
-            self.there.insert(id);
+    /// Once she asked to join, a late line or a row about something else brings nobody back.
+    fn is_named(&mut self, id: Uuid, asked: bool) {
+        if !asked || !self.left.contains(&id) {
+            self.returns(id);
         }
     }
 
@@ -1032,17 +1041,24 @@ impl Evidence {
 fn play(steps: &[Step], wait: Duration) -> Option<(Option<usize>, usize)> {
     let mut world = World::invited_and_sorted();
     let mut seen = Evidence::default();
-    seen.is_named(BEN);
-    let (mut attempt, mut joined, mut count) = (None, false, None);
-    for step in steps {
+    seen.is_named(BEN, false);
+    let (mut attempt, mut closing, mut count) = (None, None, None);
+    let (mut joined, mut invited) = (false, true);
+    for (index, step) in steps.iter().enumerate() {
         world.now += wait;
+        let asked = attempt.is_some() || joined;
         let news = match *step {
-            Step::Accept if attempt.is_none() && !joined => {
+            Step::Accept if invited && !asked && closing.is_none() => {
                 attempt = Some(world.accept());
                 seen.left_since_accept.clear();
                 Vec::new()
             }
-            Step::Fail => world.answer(&attempt.take()?, Answer::Unavailable),
+            Step::Fail => {
+                let attempt = attempt.take().or_else(|| closing.take())?;
+                let mut news = world.answer(&attempt, Answer::Unavailable);
+                news.extend(world.list(&[]));
+                news
+            }
             Step::Answer(members) => {
                 members.iter().for_each(|id| seen.is_listed(*id));
                 joined = true;
@@ -1068,20 +1084,32 @@ fn play(steps: &[Step], wait: Duration) -> Option<(Option<usize>, usize)> {
                 world.moved(&[(CAL, "ENTER"), (BEN, "?")])
             }
             Step::Mention => {
-                seen.is_named(CAL);
+                seen.is_named(CAL, asked);
                 let rows = format!("<key>agent_updates</key><map>{}</map>", info_row(CAL));
                 world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &rows))
             }
             Step::Line => {
-                seen.is_named(CAL);
+                seen.is_named(CAL, asked);
                 world.hear(CAL, "hi")
             }
-            Step::Invitation => {
-                seen.is_named(CAL);
-                world.invited(CAL, "me too")
+            Step::Invitation(by) => {
+                invited = true;
+                seen.is_named(by, asked);
+                let mut news = world.invited(by, &format!("come {index}"));
+                news.extend(world.list(&[]));
+                news
             }
-            Step::Accept => return None,
+            Step::Leave if invited && closing.is_none() => {
+                assert!(world.known.leave(ROOM));
+                closing = attempt.take();
+                (joined, invited, count) = (false, false, None);
+                world.news()
+            }
+            Step::Accept | Step::Leave => return None,
         };
+        if !invited {
+            seen = Evidence::default();
+        }
         for news in news {
             if let Listeners(now) = news {
                 count = now;
