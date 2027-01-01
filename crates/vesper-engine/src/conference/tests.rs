@@ -603,6 +603,16 @@ fn an_update_during_the_accept_beats_the_older_list() {
 }
 
 #[test]
+fn an_update_that_names_everyone_is_the_list() {
+    let everyone = [(ME, "ENTER"), (BEN, "ENTER"), (CAL, "ENTER")];
+    let mut world = World::joined(None);
+    assert_eq!(world.moved(&everyone), [Listeners(Some(2))]);
+    assert_eq!(world.moved(&[(CAL, "LEAVE")]), [Listeners(Some(1))]);
+    assert_eq!(world.moved(&[(CAL, "ENTER")]), [Listeners(Some(2))]);
+    assert_eq!(world.moved(&[(DEE, "ENTER")]), [Listeners(Some(3))]);
+}
+
+#[test]
 fn without_a_list_the_count_stays_unknown() {
     let mut world = World::joined(None);
     assert_eq!(world.moved(&[(DEE, "ENTER")]), []);
