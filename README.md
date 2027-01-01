@@ -295,7 +295,7 @@ With the optional `conferences` feature, a program can accept an invitation to a
   - Every list must name someone besides the avatar. It must also name everyone the engine heard of before she accepted, such as the inviter, unless the grid said that they left.
   - A member update must also say that the avatar entered and name everyone who spoke, entered or was mentioned since she accepted. It must not say that anyone left.
   - An update that names the same people as one from the last ten minutes may be a repeat of it, for example after she left and came back.
-- **Member report.** Its `Display` text has fixed names and counts only, so you can log it. For an update, `herself` says whether it reports that she entered. `known people left out` counts those the engine had heard of and the list or update does not name as there. For the answer it leaves out people who spoke or entered after she accepted, because the answer can be older. Only a list with 0 can start the count.
+- **Member report.** Its `Display` text has fixed names and counts only, so you can log it. For an update, `herself` says whether it reports that she entered. `known people left out` counts the people that the engine has heard of, in that update too, and that the list or update does not name as there. For the answer it leaves out people who spoke or entered after she accepted, because the answer can be older. Only a list with 0 can start the count.
 - `Debug` output of a `ConferenceEvent` hides IDs, names and text. None of them appear in errors or logs.
 
 ## Development

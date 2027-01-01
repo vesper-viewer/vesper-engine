@@ -772,6 +772,15 @@ fn a_list_must_name_everyone_she_heard_of_before_she_joined() {
 }
 
 #[test]
+fn an_unreadable_update_before_she_joined_hides_nobody() {
+    let mut world = World::invited_and_sorted();
+    world.moved(&[(BEN, "LEAVE"), (CAL, "?")]);
+    let attempt = world.accept();
+    let news = world.admitted(&attempt, Some(&[ME, DEE]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+}
+
+#[test]
 fn a_repeat_before_she_joined_hides_nobody() {
     for (first, then) in [("ENTER", "LEAVE"), ("LEAVE", "ENTER")] {
         let mut world = World::invited_and_sorted();
