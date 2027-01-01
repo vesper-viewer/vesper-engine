@@ -312,7 +312,7 @@ pub(crate) struct MemberList {
 #[derive(Default)]
 struct MemberUpdate {
     changes: BTreeMap<Uuid, Presence>,
-    /// Named without a word on whether they came or went.
+    /// Named without a readable word on whether they came or went.
     mentioned: BTreeSet<Uuid>,
     report: UpdateReport,
 }
@@ -581,11 +581,12 @@ impl Conferences {
         let Some(entry) = self.known.get_mut(&conference) else {
             return;
         };
+        if from.id == self.me {
+            return;
+        }
+        entry.seen.insert(from.id);
         let inside = matches!(entry.stage, Stage::Joining { .. } | Stage::Joined(_));
-        if inside
-            && from.id != self.me
-            && !entry.is_copy_from_other_path(Path::Message, &from, &text, now)
-        {
+        if inside && !entry.is_copy_from_other_path(Path::Message, &from, &text, now) {
             self.said(conference, from, text);
         }
     }
@@ -941,6 +942,12 @@ fn is_map(value: Node<'_, '_>) -> bool {
         && rows.all(|row| matches!(row, [key, value] if key.has_tag_name("key") && !value.has_tag_name("key")))
 }
 
+/// A key can name someone even if its value is missing.
+fn keys<'a>(map: Node<'a, 'a>) -> impl Iterator<Item = Option<&'a str>> {
+    let keys = map.children().filter(|node| node.has_tag_name("key"));
+    keys.map(|key| key.text())
+}
+
 fn avatar(key: Option<&str>) -> Option<Uuid> {
     Uuid::parse_str(key?).ok().filter(|id| !id.is_nil())
 }
@@ -961,11 +968,12 @@ impl MemberUpdate {
                     continue;
                 }
             };
-            if !is_map(value) {
-                update.report.unreadable += 1;
+            update.report.unreadable += usize::from(!is_map(value));
+            if !value.has_tag_name("map") {
                 continue;
             }
-            *rows = Some(pairs(value).count());
+            *rows = Some(keys(value).count());
+            update.mentioned.extend(keys(value).filter_map(avatar));
             let detailed = key == Some("agent_updates");
             for (id, row) in pairs(value) {
                 update.read_row(id, row, detailed);
@@ -976,8 +984,10 @@ impl MemberUpdate {
             report.unreadable = 1;
         }
         let count = |wanted| update.changes.values().filter(|it| **it == wanted).count();
-        let changes = &update.changes;
-        update.mentioned.retain(|id| !changes.contains_key(id));
+        if report.unreadable == 0 {
+            let changes = &update.changes;
+            update.mentioned.retain(|id| !changes.contains_key(id));
+        }
         report.entered = count(Presence::Here);
         report.left = count(Presence::Gone);
         report.contradictory = count(Presence::Doubtful);
@@ -996,7 +1006,6 @@ impl MemberUpdate {
                 let mut rows = pairs(row).filter(|(key, _)| *key == Some("transition"));
                 let Some((_, transition)) = rows.next() else {
                     self.report.other += 1;
-                    self.mentioned.insert(id);
                     return;
                 };
                 transition.text().filter(|_| rows.next().is_none())
@@ -1040,7 +1049,7 @@ pub(crate) fn members(answer: &str) -> MemberList {
         let (rows, ids): (_, Vec<_>) = match (key, value.tag_name().name()) {
             (Some("agent_info"), "map") => {
                 list.report.unreadable += usize::from(!is_map(value));
-                let ids = pairs(value).map(|(key, _)| avatar(key)).collect();
+                let ids = keys(value).map(avatar).collect();
                 (&mut list.report.agent_info, ids)
             }
             (Some("agents"), "array") => {
