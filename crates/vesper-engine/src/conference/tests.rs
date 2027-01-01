@@ -722,7 +722,13 @@ fn a_list_must_name_everyone_she_heard_of_before_she_joined() {
         let update = format!("<key>agent_updates</key><map>{}</map>", info_row(CAL));
         world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &update));
     };
-    let sources: [&dyn Fn(&mut World); 4] = [&lines, &enters, &fails, &muted];
+    let muted_after_dee = |world: &mut World| {
+        let update = format!("<key>agent_updates</key><map>{}</map>", info_row(DEE));
+        world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &update));
+        world.moved(&[(DEE, "LEAVE")]);
+        muted(world);
+    };
+    let sources: [&dyn Fn(&mut World); 5] = [&lines, &enters, &fails, &muted, &muted_after_dee];
     for hears_of_cal in sources {
         let visit = |leaves: bool, members| {
             let mut world = World::invited_and_sorted();
@@ -742,6 +748,19 @@ fn a_list_must_name_everyone_she_heard_of_before_she_joined() {
         let (mut world, _) = visit(true, None);
         assert_eq!(world.moved(&EVERYONE[..2]), [Listeners(Some(1))]);
         assert_eq!(visit(true, Some(&[ME, BEN])).1, Listeners(Some(1)));
+    }
+}
+
+#[test]
+fn a_repeat_before_she_joined_hides_nobody() {
+    for (first, then) in [("ENTER", "LEAVE"), ("LEAVE", "ENTER")] {
+        let mut world = World::invited_and_sorted();
+        for to in [first, then, first] {
+            world.moved(&[(CAL, to)]);
+        }
+        let attempt = world.accept();
+        world.admitted(&attempt, None);
+        assert_eq!(world.moved(&EVERYONE[..2]), [], "did Cal return?");
     }
 }
 

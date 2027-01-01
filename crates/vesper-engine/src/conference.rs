@@ -414,12 +414,13 @@ impl Roster {
 }
 
 impl Conference {
-    fn saw(&mut self, changes: BTreeMap<Uuid, Presence>) {
+    /// A repeat may be old, so it takes nobody away.
+    fn saw(&mut self, changes: BTreeMap<Uuid, Presence>, repeat: bool) {
         for (id, presence) in changes {
-            if presence == Presence::Gone {
-                self.seen.remove(&id);
-            } else {
+            if presence != Presence::Gone {
                 self.seen.insert(id);
+            } else if !repeat {
+                self.seen.remove(&id);
             }
         }
     }
@@ -785,7 +786,7 @@ impl Conferences {
         };
         let Answer::Admitted(members) = answer else {
             entry.seen = roster.seen;
-            entry.saw(roster.present);
+            entry.saw(roster.present, false);
             entry.stage = Stage::Invited;
             self.tell(
                 conference,
@@ -815,8 +816,8 @@ impl Conferences {
             return;
         };
         match &mut entry.stage {
-            Stage::Unsorted { .. } | Stage::Invited if !repeat => {
-                entry.saw(update.changes);
+            Stage::Unsorted { .. } | Stage::Invited => {
+                entry.saw(update.changes, repeat);
                 entry.seen.extend(update.mentioned);
             }
             Stage::Joining { roster, .. } => roster.change(update, repeat),
