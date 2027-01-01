@@ -945,6 +945,180 @@ fn the_report_counts_what_the_grid_sent() {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Accept,
+    Fail,
+    Answer(&'static [Uuid]),
+    OddAnswer,
+    Update(&'static [(Uuid, &'static str)]),
+    OddUpdate,
+    Mention,
+    Line,
+    Invitation,
+}
+
+const STEPS: [Step; 15] = [
+    Step::Accept,
+    Step::Fail,
+    Step::Answer(&[]),
+    Step::Answer(&[ME, BEN]),
+    Step::Answer(&[ME, BEN, CAL]),
+    Step::OddAnswer,
+    Step::Update(&[(CAL, "ENTER")]),
+    Step::Update(&[(CAL, "LEAVE")]),
+    Step::Update(&[(BEN, "LEAVE")]),
+    Step::Update(&[(ME, "ENTER"), (BEN, "ENTER")]),
+    Step::Update(&EVERYONE),
+    Step::OddUpdate,
+    Step::Mention,
+    Step::Line,
+    Step::Invitation,
+];
+
+const STARTS: [&[Step]; 4] = [
+    &[],
+    &[Step::Accept, Step::Update(&EVERYONE)],
+    &[
+        Step::Accept,
+        Step::Update(&EVERYONE),
+        Step::Update(&[(CAL, "LEAVE")]),
+    ],
+    &[
+        Step::Accept,
+        Step::Update(&EVERYONE),
+        Step::Update(&[(CAL, "LEAVE")]),
+        Step::OddUpdate,
+    ],
+];
+
+/// Everyone the steps show to be there, from the steps alone.
+#[derive(Default)]
+struct Evidence {
+    there: BTreeSet<Uuid>,
+    left: BTreeSet<Uuid>,
+    left_since_accept: BTreeSet<Uuid>,
+}
+
+impl Evidence {
+    fn returns(&mut self, id: Uuid) {
+        self.left.remove(&id);
+        self.left_since_accept.remove(&id);
+        self.there.insert(id);
+    }
+
+    /// A late line or a row about something else does not bring someone back.
+    fn is_named(&mut self, id: Uuid) {
+        if !self.left.contains(&id) {
+            self.there.insert(id);
+        }
+    }
+
+    /// The answer can be older than the updates since the accept.
+    fn is_listed(&mut self, id: Uuid) {
+        if !self.left_since_accept.contains(&id) {
+            self.returns(id);
+        }
+    }
+
+    fn leaves(&mut self, id: Uuid) {
+        self.there.remove(&id);
+        self.left.insert(id);
+        self.left_since_accept.insert(id);
+    }
+}
+
+/// Plays the steps. None means that the last one is impossible there.
+fn play(steps: &[Step], wait: Duration) -> Option<(Option<usize>, usize)> {
+    let mut world = World::invited_and_sorted();
+    let mut seen = Evidence::default();
+    seen.is_named(BEN);
+    let (mut attempt, mut joined, mut count) = (None, false, None);
+    for step in steps {
+        world.now += wait;
+        let news = match *step {
+            Step::Accept if attempt.is_none() && !joined => {
+                attempt = Some(world.accept());
+                seen.left_since_accept.clear();
+                Vec::new()
+            }
+            Step::Fail => world.answer(&attempt.take()?, Answer::Unavailable),
+            Step::Answer(members) => {
+                members.iter().for_each(|id| seen.is_listed(*id));
+                joined = true;
+                world.admitted(&attempt.take()?, Some(members))
+            }
+            Step::OddAnswer => {
+                seen.is_listed(CAL);
+                joined = true;
+                let rows = format!("<key>agent_info</key><map><key>{CAL}</key></map>");
+                world.answer(&attempt.take()?, admit(&rows))
+            }
+            Step::Update(changes) => {
+                for (id, to) in changes {
+                    match *to {
+                        "ENTER" => seen.returns(*id),
+                        _ => seen.leaves(*id),
+                    }
+                }
+                world.moved(changes)
+            }
+            Step::OddUpdate => {
+                seen.returns(CAL);
+                world.moved(&[(CAL, "ENTER"), (BEN, "?")])
+            }
+            Step::Mention => {
+                seen.is_named(CAL);
+                let rows = format!("<key>agent_updates</key><map>{}</map>", info_row(CAL));
+                world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &rows))
+            }
+            Step::Line => {
+                seen.is_named(CAL);
+                world.hear(CAL, "hi")
+            }
+            Step::Invitation => {
+                seen.is_named(CAL);
+                world.invited(CAL, "me too")
+            }
+            Step::Accept => return None,
+        };
+        for news in news {
+            if let Listeners(now) = news {
+                count = now;
+            }
+        }
+    }
+    let there = seen.there.iter().filter(|id| **id != ME).count();
+    Some((count.filter(|_| joined), there))
+}
+
+#[test]
+fn no_short_story_ends_with_too_few_people() {
+    const STEPS_MORE: usize = 3;
+    let waits = [SECOND, REPLAY_WINDOW];
+    for (wait, start) in waits
+        .into_iter()
+        .flat_map(|wait| STARTS.map(|start| (wait, start)))
+    {
+        let mut counted = 0;
+        let mut stories = vec![start.to_vec()];
+        while let Some(story) = stories.pop() {
+            for step in STEPS {
+                let story = [&story[..], &[step]].concat();
+                let Some((count, there)) = play(&story, wait) else {
+                    continue;
+                };
+                assert!(count.is_none_or(|count| count >= there), "{story:?}");
+                counted += usize::from(count.is_some());
+                if story.len() < start.len() + STEPS_MORE {
+                    stories.push(story);
+                }
+            }
+        }
+        assert!(counted > 0, "nothing was counted");
+    }
+}
+
 #[test]
 fn without_a_list_the_count_stays_unknown() {
     let mut world = World::joined(None);

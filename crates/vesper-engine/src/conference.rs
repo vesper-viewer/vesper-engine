@@ -350,7 +350,7 @@ impl Roster {
             }
         }
         for id in mentioned {
-            if self.complete {
+            if self.complete && readable {
                 self.present.entry(id).or_insert(Presence::Doubtful);
                 continue;
             }
