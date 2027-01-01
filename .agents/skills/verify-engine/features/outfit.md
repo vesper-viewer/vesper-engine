@@ -161,8 +161,7 @@ A removal of her can also go unnoticed. The region would have to describe her, r
 
 Public documentation does not settle the following. Treat each as a guess until a live check.
 
-- Whether Second Life describes the avatar and her attachments to this engine now. A view of one meter is known to be enough for another client to see its own avatar. Whether it is enough for attachments is unknown. If she is reported and `worn` is empty, widen the view before anything else. Without reports, every piece not shown is `Unknown`.
-- Whether `listed` has a value now. The region held it back while the reply to its handshake had no flag.
+- Whether the region's own list is ever ahead of what it shows. At one sign-in it had one entry fewer than was shown, before and after the repair.
 - Whether 10 and 5 seconds are long enough for a slow region. The `Shown after` lines of live checks help to judge that. A piece that comes after the check is not in its line, only in that of a later report, so one short list does not prove that the waits are long enough.
 - Whether the region reports `AttachItemID` for every attachment.
 - Whether the region ever sends only one of the two reports above for something that she wears.
