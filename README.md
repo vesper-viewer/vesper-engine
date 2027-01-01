@@ -292,10 +292,10 @@ With the optional `conferences` feature, a program can accept an invitation to a
 - **Logout and reconnecting.** `log_out` leaves every conference first. The grid may still count her in if a teleport is just moving her between regions, or if it lets her in only after the leave. `Closed` ends them all without an `Ended`. After a new login she needs a new invitation.
 - **Repeats.** An event that the region sends twice changes nothing. `Refused` can be reported again. A later conference can have the same ID, so do not take a known ID for a repeat. Most events carry no date, so for ten minutes the engine takes the same close for a repeat. If someone who left seems to return in the same way as before, the count is `None` until they speak or a new update names them.
 - **Counting.** The count is the last word from the grid when you read it. Someone can enter before your next line arrives. It starts from a list in the answer to the accept or in a member update. A list that may leave someone out does not count, and the count stays `None`:
-  - Every list must name someone besides the avatar. It must also name the inviter, unless the grid said that the inviter left.
-  - A member update must also say that the avatar entered and name everyone who spoke or entered before it. It must not say that anyone left.
-  - If she comes back within ten minutes and the update names the same people as before, it may be a repeat of the old one.
-- **Member report.** Its `Display` text has fixed names and counts only, so you can log it. `herself` and `inviter` say whether the list names them.
+  - Every list must name someone besides the avatar. It must also name everyone the engine heard of before she accepted, such as the inviter, unless the grid said that they left.
+  - A member update must also say that the avatar entered and name everyone who spoke, entered or was mentioned since she accepted. It must not say that anyone left.
+  - An update that names the same people as one from the last ten minutes may be a repeat of it, for example after she left and came back.
+- **Member report.** Its `Display` text has fixed names and counts only, so you can log it. For an update, `herself` says whether it reports that she entered. `known people left out` counts those the engine had heard of and the list or update does not name as there. Only a list with 0 can start the count.
 - `Debug` output of a `ConferenceEvent` hides IDs, names and text. None of them appear in errors or logs.
 
 ## Development

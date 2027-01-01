@@ -682,6 +682,83 @@ fn an_update_that_may_leave_someone_out_is_not_the_list() {
     assert_eq!(world.moved(&without_ben), [Listeners(Some(1))], "he left");
 }
 
+fn info_row(id: Uuid) -> String {
+    format!("<key>{id}</key><map><key>info</key><map/></map>")
+}
+
+#[test]
+fn someone_named_without_a_transition_may_be_there() {
+    let with_info = |list: &[(Uuid, &str)], id| {
+        let end = "</map></map>";
+        let update = moves(ROOM, list);
+        let start = update.strip_suffix(end).unwrap();
+        format!("{start}{}{end}", info_row(id))
+    };
+    let name = "ChatterBoxSessionAgentListUpdates";
+    let mut world = World::joined(None);
+    assert_eq!(world.event(name, &with_info(&EVERYONE[..2], CAL)), []);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+    assert_eq!(world.event(name, &with_info(&[], CAL)), [], "known");
+    assert_eq!(world.event(name, &with_info(&[], DEE)), [Listeners(None)]);
+    assert_eq!(world.hear(DEE, "hi")[0], Listeners(Some(3)));
+
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    world.event(name, &with_info(&[], CAL));
+    let news = world.admitted(&attempt, Some(&[ME, BEN, CAL]));
+    assert_eq!(news, [Joined(Ok(())), Listeners(Some(2))]);
+}
+
+#[test]
+fn a_list_must_name_everyone_she_heard_of_before_she_joined() {
+    let lines = |world: &mut World| _ = world.invited(CAL, "me too");
+    let enters = |world: &mut World| _ = world.moved(&[(CAL, "ENTER")]);
+    let fails = |world: &mut World| {
+        let attempt = world.accept();
+        world.hear(CAL, "hi");
+        world.answer(&attempt, Answer::Unavailable);
+    };
+    let muted = |world: &mut World| {
+        let update = format!("<key>agent_updates</key><map>{}</map>", info_row(CAL));
+        world.event("ChatterBoxSessionAgentListUpdates", &about(ROOM, &update));
+    };
+    let sources: [&dyn Fn(&mut World); 4] = [&lines, &enters, &fails, &muted];
+    for hears_of_cal in sources {
+        let visit = |leaves: bool, members| {
+            let mut world = World::invited_and_sorted();
+            hears_of_cal(&mut world);
+            if leaves {
+                world.moved(&[(CAL, "LEAVE")]);
+            }
+            let attempt = world.accept();
+            let news = world.admitted(&attempt, members);
+            (world, news[1].clone())
+        };
+        let (mut world, _) = visit(false, None);
+        assert_eq!(world.moved(&EVERYONE[..2]), [], "where is Cal?");
+        assert_eq!(visit(false, Some(&[ME, BEN])).1, Listeners(None));
+        let (mut world, _) = visit(false, None);
+        assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+        let (mut world, _) = visit(true, None);
+        assert_eq!(world.moved(&EVERYONE[..2]), [Listeners(Some(1))]);
+        assert_eq!(visit(true, Some(&[ME, BEN])).1, Listeners(Some(1)));
+    }
+}
+
+#[test]
+fn names_in_a_partly_unreadable_answer_still_count_against_a_partial_list() {
+    let mut world = World::invited_and_sorted();
+    let attempt = world.accept();
+    let answer = format!(
+        "<key>agents</key><array><uuid>{BEN}</uuid><uuid>{CAL}</uuid></array>\
+         <key>agent_info</key><array/>"
+    );
+    let news = world.answer(&attempt, admit(&answer));
+    assert_eq!(news, [Joined(Ok(())), Listeners(None)]);
+    assert_eq!(world.moved(&EVERYONE[..2]), []);
+    assert_eq!(world.moved(&EVERYONE), [Listeners(Some(2))]);
+}
+
 #[test]
 fn an_answer_without_the_inviter_may_leave_others_out_too() {
     let mut world = World::invited_and_sorted();
@@ -751,12 +828,12 @@ fn the_report_counts_what_the_grid_sent() {
     let attempt = world.accept();
     world.answer(&attempt, admit("<key>secret</key><string>secret</string>"));
     let answer = "Join answer: agent_info missing, agents missing, unreadable 0, other fields 1, \
-                  herself missing, inviter missing. First member update: ";
+                  herself missing, known people left out 1. First member update: ";
     assert_eq!(world.reports, [format!("{answer}none yet.")]);
     world.moved(&EVERYONE);
     world.moved(&[(CAL, "LEAVE")]);
     let update = "agent_updates 3, updates missing, 3 entered, 0 left, 0 contradictory, 0 other, \
-                  0 unreadable, other fields 0, herself included, inviter included.";
+                  0 unreadable, other fields 0, herself included, known people left out 0.";
     assert_eq!(world.reports[1..], [format!("{answer}{update}")]);
 
     let mut world = World::invited_and_sorted();
@@ -779,9 +856,9 @@ fn the_report_counts_what_the_grid_sent() {
     );
     world.answer(&attempt, admit(&list));
     let expected = "Join answer: agent_info 2, agents missing, unreadable 2, other fields 0, \
-                    herself included, inviter missing. First member update: agent_updates 3, \
+                    herself included, known people left out 2. First member update: agent_updates 3, \
                     updates missing, 0 entered, 1 left, 0 contradictory, 1 other, 2 unreadable, \
-                    other fields 1, herself missing, inviter missing.";
+                    other fields 1, herself missing, known people left out 2.";
     assert_eq!(world.reports, [expected]);
 
     for unreadable in ["not XML", "<llsd><undef/></llsd>"] {
@@ -850,6 +927,12 @@ fn an_unreadable_update_makes_the_count_unknown() {
         assert_eq!(news, [Listeners(None)], "{bad}");
         assert_eq!(world.moved(&[(BEN, "LEAVE")]), []);
     }
+    let cut_off = format!("<key>{CAL}</key></map></map>");
+    let cut_off =
+        moves(ROOM, &EVERYONE[..2]).replace("</map></map></map>", &format!("</map>{cut_off}"));
+    let mut world = World::joined(None);
+    let news = world.event("ChatterBoxSessionAgentListUpdates", &cut_off);
+    assert_eq!(news, [], "{cut_off}");
     let mut world = World::joined(Some(&[ME, BEN]));
     let muted = format!(
         "<key>agent_updates</key><map><key>{ben}</key><map><key>info</key><map/></map></map>"

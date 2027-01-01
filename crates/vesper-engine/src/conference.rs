@@ -75,7 +75,7 @@ struct AnswerReport {
     unreadable: usize,
     other_fields: usize,
     herself: bool,
-    inviter: bool,
+    left_out: usize,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -89,7 +89,7 @@ struct UpdateReport {
     unreadable: usize,
     other_fields: usize,
     herself: bool,
-    inviter: bool,
+    left_out: usize,
     repeat: bool,
 }
 
@@ -135,16 +135,16 @@ impl std::fmt::Display for MemberReport {
             unreadable,
             other_fields,
             herself,
-            inviter,
+            left_out,
         } = self.answer;
         write!(
             f,
             "Join answer: agent_info {}, agents {}, unreadable {unreadable}, \
-             other fields {other_fields}, herself {}, inviter {}. First member update: ",
+             other fields {other_fields}, herself {}, known people left out {left_out}. \
+             First member update: ",
             rows(agent_info),
             rows(agents),
             included(herself),
-            included(inviter),
         )?;
         let Some(update) = &self.first_update else {
             return f.write_str("none yet.");
@@ -159,18 +159,17 @@ impl std::fmt::Display for MemberReport {
             unreadable,
             other_fields,
             herself,
-            inviter,
+            left_out,
             repeat,
         } = *update;
         write!(
             f,
             "agent_updates {}, updates {}, {entered} entered, {left} left, \
              {contradictory} contradictory, {other} other, {unreadable} unreadable, \
-             other fields {other_fields}, herself {}, inviter {}{}.",
+             other fields {other_fields}, herself {}, known people left out {left_out}{}.",
             rows(agent_updates),
             rows(updates),
             included(herself),
-            included(inviter),
             if repeat { ", seen before" } else { "" },
         )
     }
@@ -255,6 +254,8 @@ pub(crate) enum Request {
 
 struct Conference {
     inviter: Uuid,
+    /// Everyone who seemed to be there before she joined.
+    seen: BTreeSet<Uuid>,
     stage: Stage,
     join_requested: bool,
     lines: VecDeque<(Duration, Path, u64)>,
@@ -311,13 +312,15 @@ pub(crate) struct MemberList {
 #[derive(Default)]
 struct MemberUpdate {
     changes: BTreeMap<Uuid, Presence>,
+    /// Named without a word on whether they came or went.
+    mentioned: BTreeSet<Uuid>,
     report: UpdateReport,
 }
 
 #[derive(Default)]
 struct Roster {
     me: Uuid,
-    inviter: Uuid,
+    seen: BTreeSet<Uuid>,
     present: BTreeMap<Uuid, Presence>,
     complete: bool,
     unreadable: bool,
@@ -328,45 +331,50 @@ struct Roster {
 impl Roster {
     /// Someone who returns causes the same update as a repeat of an old one.
     fn change(&mut self, update: MemberUpdate, repeat: bool) {
-        let MemberUpdate { changes, report } = update;
-        let unreadable = report.unreadable > 0;
-        self.report.first_update.get_or_insert(UpdateReport {
-            herself: changes.get(&self.me) == Some(&Presence::Here),
-            inviter: changes.get(&self.inviter) == Some(&Presence::Here),
-            repeat,
-            ..report
-        });
-        if unreadable {
-            self.unreadable = true;
-            return;
-        }
+        let MemberUpdate {
+            changes,
+            mentioned,
+            report,
+        } = update;
+        let readable = report.unreadable == 0;
+        self.unreadable |= !readable;
         let unlisted = if self.complete {
             Presence::Gone
         } else {
             Presence::Doubtful
         };
-        for (&id, &new) in &changes {
+        for (&id, &new) in changes.iter().filter(|_| readable) {
             let known = self.present.entry(id).or_insert(unlisted);
             if *known != new {
                 *known = if repeat { Presence::Doubtful } else { new };
             }
         }
-        self.complete |= !repeat && self.is_everyone(&changes);
+        for id in mentioned {
+            if self.complete {
+                self.present.entry(id).or_insert(Presence::Doubtful);
+            } else {
+                self.seen.insert(id);
+            }
+        }
+        let enters = |id: &Uuid| changes.get(id) == Some(&Presence::Here);
+        let known = self.present.keys().chain(&self.seen);
+        let left_out: BTreeSet<_> = known
+            .filter(|id| self.is_expected(id) && !enters(id))
+            .collect();
+        let left_out = left_out.len();
+        // An update can also report a few changes, so it must look like the whole list.
+        let whole = changes.len() > 1 && enters(&self.me) && changes.keys().all(enters);
+        self.complete |= readable && !repeat && whole && left_out == 0;
+        self.report.first_update.get_or_insert(UpdateReport {
+            herself: enters(&self.me),
+            left_out,
+            repeat,
+            ..report
+        });
     }
 
-    /// An update can also report a few changes. It is the whole list only if the avatar and
-    /// someone else enter, nobody leaves and nobody known to be there is left out.
-    fn is_everyone(&self, changes: &BTreeMap<Uuid, Presence>) -> bool {
-        let mut known = self.present.iter();
-        changes.len() > 1
-            && changes.values().all(|presence| *presence == Presence::Here)
-            && changes.contains_key(&self.me)
-            && (changes.contains_key(&self.inviter) || self.inviter_left())
-            && known.all(|(id, presence)| *presence == Presence::Gone || changes.contains_key(id))
-    }
-
-    fn inviter_left(&self) -> bool {
-        self.present.get(&self.inviter) == Some(&Presence::Gone)
+    fn is_expected(&self, id: &Uuid) -> bool {
+        *id != self.me && self.present.get(id) != Some(&Presence::Gone)
     }
 
     fn spoke(&mut self, id: Uuid) {
@@ -376,21 +384,20 @@ impl Roster {
         }
     }
 
-    /// The grid may have made this list before the latest changes. It may be partial if it leaves
-    /// out the inviter or names nobody but the avatar.
+    /// The grid may have made this list before the latest changes, so nobody who entered or spoke
+    /// since she asked to join shows that it is partial.
     fn start_from(&mut self, list: MemberList) {
         let MemberList { people, report } = list;
-        let inviter = people.contains(&self.inviter);
-        if report.unreadable == 0 {
-            for &id in &people {
-                self.present.entry(id).or_insert(Presence::Here);
-            }
-            let others = people.iter().any(|id| *id != self.me);
-            self.complete |= others && (inviter || self.inviter_left());
+        for &id in &people {
+            self.present.entry(id).or_insert(Presence::Here);
         }
+        let seen = self.seen.iter().filter(|id| self.is_expected(id));
+        let left_out = seen.filter(|id| !people.contains(id)).count();
+        let others = people.iter().any(|id| *id != self.me);
+        self.complete |= report.unreadable == 0 && others && left_out == 0;
         self.report.answer = AnswerReport {
             herself: people.contains(&self.me),
-            inviter,
+            left_out,
             ..report
         };
     }
@@ -407,6 +414,16 @@ impl Roster {
 }
 
 impl Conference {
+    fn saw(&mut self, changes: BTreeMap<Uuid, Presence>) {
+        for (id, presence) in changes {
+            if presence == Presence::Gone {
+                self.seen.remove(&id);
+            } else {
+                self.seen.insert(id);
+            }
+        }
+    }
+
     fn is_copy_from_other_path(
         &mut self,
         path: Path,
@@ -526,6 +543,7 @@ impl Conferences {
             }
             Conference {
                 inviter,
+                seen: BTreeSet::new(),
                 stage: Stage::Unsorted {
                     until: now + crate::REQUEST_TIMEOUT,
                     asked: false,
@@ -543,6 +561,7 @@ impl Conferences {
         if entry.is_copy_from_other_path(Path::Invitation, &from, &text, now) {
             return;
         }
+        entry.seen.insert(from.id);
         match &mut entry.stage {
             Stage::Unsorted {
                 lines,
@@ -719,7 +738,7 @@ impl Conferences {
                     attempt: attempt.clone(),
                     roster: Roster {
                         me: self.me,
-                        inviter: entry.inviter,
+                        seen: entry.seen.clone(),
                         ..Roster::default()
                     },
                     heard: Vec::new(),
@@ -765,6 +784,8 @@ impl Conferences {
             _ => return,
         };
         let Answer::Admitted(members) = answer else {
+            entry.seen = roster.seen;
+            entry.saw(roster.present);
             entry.stage = Stage::Invited;
             self.tell(
                 conference,
@@ -790,13 +811,16 @@ impl Conferences {
         let repeat = self
             .recent
             .is_repeat((conference, &update.changes, update.report.unreadable), now);
-        let stage = self
-            .known
-            .get_mut(&conference)
-            .map(|entry| &mut entry.stage);
-        match stage {
-            Some(Stage::Joining { roster, .. }) => roster.change(update, repeat),
-            Some(Stage::Joined(roster)) => {
+        let Some(entry) = self.known.get_mut(&conference) else {
+            return;
+        };
+        match &mut entry.stage {
+            Stage::Unsorted { .. } | Stage::Invited if !repeat => {
+                entry.saw(update.changes);
+                entry.seen.extend(update.mentioned);
+            }
+            Stage::Joining { roster, .. } => roster.change(update, repeat),
+            Stage::Joined(roster) => {
                 let first = roster.report.first_update.is_none();
                 roster.change(update, repeat);
                 let report = first.then(|| ConferenceNews::MemberReport(roster.report.clone()));
@@ -909,6 +933,13 @@ fn pairs<'a>(map: Node<'a, 'a>) -> impl Iterator<Item = (Option<&'a str>, Node<'
     keys.filter_map(|key| Some((key.text(), key.next_sibling_element()?)))
 }
 
+fn is_map(value: Node<'_, '_>) -> bool {
+    let nodes: Vec<_> = value.children().filter(Node::is_element).collect();
+    let mut rows = nodes.chunks(2);
+    value.has_tag_name("map")
+        && rows.all(|row| matches!(row, [key, value] if key.has_tag_name("key") && !value.has_tag_name("key")))
+}
+
 fn avatar(key: Option<&str>) -> Option<Uuid> {
     Uuid::parse_str(key?).ok().filter(|id| !id.is_nil())
 }
@@ -918,6 +949,7 @@ impl MemberUpdate {
     /// such as a moderator.
     fn read(body: Node<'_, '_>) -> Self {
         let mut update = Self::default();
+        update.report.unreadable = usize::from(!is_map(body));
         for (key, value) in pairs(body) {
             let rows = match key {
                 Some("session_id") => continue,
@@ -928,7 +960,7 @@ impl MemberUpdate {
                     continue;
                 }
             };
-            if !value.has_tag_name("map") {
+            if !is_map(value) {
                 update.report.unreadable += 1;
                 continue;
             }
@@ -943,6 +975,8 @@ impl MemberUpdate {
             report.unreadable = 1;
         }
         let count = |wanted| update.changes.values().filter(|it| **it == wanted).count();
+        let changes = &update.changes;
+        update.mentioned.retain(|id| !changes.contains_key(id));
         report.entered = count(Presence::Here);
         report.left = count(Presence::Gone);
         report.contradictory = count(Presence::Doubtful);
@@ -950,13 +984,18 @@ impl MemberUpdate {
     }
 
     fn read_row(&mut self, id: Option<&str>, row: Node<'_, '_>, detailed: bool) {
-        let transition = match (detailed, row.has_tag_name("map")) {
+        let Some(id) = avatar(id) else {
+            self.report.unreadable += 1;
+            return;
+        };
+        let transition = match (detailed, is_map(row)) {
             (false, _) => row.text(),
             (true, false) => None,
             (true, true) => {
                 let mut rows = pairs(row).filter(|(key, _)| *key == Some("transition"));
                 let Some((_, transition)) = rows.next() else {
                     self.report.other += 1;
+                    self.mentioned.insert(id);
                     return;
                 };
                 transition.text().filter(|_| rows.next().is_none())
@@ -967,7 +1006,7 @@ impl MemberUpdate {
             Some("LEAVE") => Some(Presence::Gone),
             _ => None,
         };
-        let (Some(id), Some(presence)) = (avatar(id), presence) else {
+        let Some(presence) = presence else {
             self.report.unreadable += 1;
             return;
         };
@@ -995,9 +1034,11 @@ pub(crate) fn members(answer: &str) -> MemberList {
         list.report.unreadable = 1;
         return list;
     };
+    list.report.unreadable = usize::from(!is_map(map));
     for (key, value) in pairs(map) {
         let (rows, ids): (_, Vec<_>) = match (key, value.tag_name().name()) {
             (Some("agent_info"), "map") => {
+                list.report.unreadable += usize::from(!is_map(value));
                 let ids = pairs(value).map(|(key, _)| avatar(key)).collect();
                 (&mut list.report.agent_info, ids)
             }

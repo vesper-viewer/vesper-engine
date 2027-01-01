@@ -25,10 +25,10 @@ The [rule tests](../../../../crates/vesper-engine/src/conference/tests.rs) run w
 | An old close arrives again after she joined the next conference with that ID | Nothing for ten minutes |
 | An old member update arrives again after someone left | The count is `None` until they speak or a new update names them. |
 | The answer to the accept has no list, and then a member update says that the avatar, the inviter and others entered | The count is `None`, then the number of others. |
-| A list names nobody but the avatar, or leaves out an inviter who has not left | The count stays `None`. |
+| A list names nobody but the avatar, or leaves out someone who invited her, spoke or entered before she accepted and has not left | The count stays `None`. |
 | A member update does not name the avatar, says that someone left, or leaves out someone who spoke or entered before | It changes who is there. It is not taken for the whole list. |
 | One update says that someone both entered and left | The count is `None` until they speak or a new update names them. |
-| She comes back within ten minutes, and the list arrives in an update that names the same people | The count stays `None` for that visit, and the report ends with `seen before`. |
+| She comes back within ten minutes, and the list arrives in an update that names the same people | The count stays `None` until an update with a different whole list arrives. The report ends with `seen before`. |
 | An invitation, member update or list is unreadable | An invitation is ignored. After an unreadable update the count is `None`. |
 | The grid refuses the accept or does not answer | `Joined(Err(Unavailable))`. She can accept again. |
 | She leaves during the accept | `Joined(Err(Closed))` at once. The grid hears that she left after it answers. |
@@ -75,7 +75,7 @@ These are guesses until someone checks them on Second Life.
 | An invitation to a conference has `from_group` unset | Conferences are `Unclear` |
 | The accept request is right | `Unavailable` |
 | The list arrives in the answer, or in one member update that also says the avatar entered | The count is always `None` |
-| A list that names the avatar, the inviter and everyone who spoke or entered before it names everyone else too | The count is too low until the others speak or an update names them |
+| A list that names everyone the engine has heard of names everyone else too | The count is too low until the others speak or an update names them |
 | Lines and leaves need the region's ID, a one-byte bucket and the inviter's address | The region acknowledges them and nobody sees them |
 | The grid can send one line both as an invitation and as a message, seconds apart | The second of two equal lines can be lost |
 | Member updates arrive for everyone who enters or leaves, also after a teleport | The count is wrong |
